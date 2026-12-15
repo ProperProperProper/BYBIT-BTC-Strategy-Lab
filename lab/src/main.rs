@@ -183,8 +183,7 @@ fn exit_labels(exits: &[GridExitFamily]) -> Vec<String> {
 }
 
 fn valid_multi_exit_candidate(params: &AlternativeGridParams) -> bool {
-    params.validate().is_ok()
-        && params.entries.len() == 1
+    params.validate_for_promotion().is_ok()
         && params.exits == canonical_exit_stack(&params.exits)
         && matches!(
             params.exits.last(),
@@ -548,7 +547,7 @@ mod tests {
 
     #[test]
     fn eligibility_rejects_weak_or_invalid_windows() {
-        assert!(!eligible(&metrics(3, 20.0, 5.0)));
+        assert!(!eligible(&metrics(MIN_BACKTEST_TRADES - 1, 20.0, 5.0)));
         assert!(!eligible(&metrics(20, 0.0, 5.0)));
         assert!(eligible(&metrics(MIN_BACKTEST_TRADES, 20.0, 14.999)));
         assert!(eligible(&metrics(MIN_BACKTEST_TRADES, 20.0, 15.0)));
@@ -777,7 +776,7 @@ mod tests {
             ]),
             ..AlternativeGridParams::default()
         };
-        assert_eq!(candidate.entries.len(), 1);
+        assert!((3..=6).contains(&candidate.entries.len()));
         assert!(candidate.validate().is_ok());
         assert!(
             candidate
