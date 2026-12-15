@@ -216,7 +216,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   <div class="card" style="margin-bottom:16px">
     <div class="label">Top Research Candidates (Latest Staged Report)</div>
     <table>
-      <thead><tr><th>#</th><th>Return</th><th>Max DD</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Entries</th><th>Exits</th></tr></thead>
+      <thead><tr><th>#</th><th>Return</th><th>Max DD</th><th>Cum Loss</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Entries</th><th>Exits</th></tr></thead>
       <tbody id="candidates-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody>
     </table>
   </div>
@@ -287,10 +287,10 @@ async function refresh() {
     if (cands.length > 0) {
       cbody.innerHTML = cands.map((c, idx) => {
         const cls = c.return_pct >= 0 ? 'pos' : 'neg';
-        return `<tr><td>${idx+1}</td><td class="${cls}">${c.return_pct >= 0 ? '+' : ''}${c.return_pct.toFixed(2)}%</td><td>${c.drawdown_pct.toFixed(2)}%</td><td>${c.profit_factor.toFixed(2)}</td><td>${c.win_rate_pct.toFixed(1)}%</td><td>${c.campaigns}</td><td>${c.entries}</td><td>${c.exits}</td></tr>`;
+        return `<tr><td>${idx+1}</td><td class="${cls}">${c.return_pct >= 0 ? '+' : ''}${c.return_pct.toFixed(2)}%</td><td>${c.drawdown_pct.toFixed(2)}%</td><td>${(c.cum_loss_pct || 0).toFixed(2)}%</td><td>${c.profit_factor.toFixed(2)}</td><td>${c.win_rate_pct.toFixed(1)}%</td><td>${c.campaigns}</td><td>${c.entries}</td><td>${c.exits}</td></tr>`;
       }).join('');
     } else {
-      cbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No candidates yet</td></tr>';
+      cbody.innerHTML = '<tr><td colspan="9" style="color:var(--muted)">No candidates yet</td></tr>';
     }
     if (s.trader_24h) {
       const t = s.trader_24h;
@@ -388,6 +388,13 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
                             let pf = m.get("profit_factor")?.as_f64()?;
                             let wr = m.get("win_rate_pct")?.as_f64()?;
                             let camp = m.get("campaign_count")?.as_u64()?;
+                            let cum_loss_pct = if pf > 1.0 && ret > 0.0 {
+                                ret / (pf - 1.0)
+                            } else if pf < 1.0 && ret < 0.0 {
+                                ret.abs() / (1.0 - pf)
+                            } else {
+                                0.0
+                            };
                             let p = c.get("params")?;
                             let entries = summarize_variants(p.get("entries")?.as_array()?);
                             let exits = summarize_variants(p.get("exits")?.as_array()?);
@@ -396,6 +403,7 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
                                 serde_json::json!({
                                     "return_pct": ret,
                                     "drawdown_pct": dd,
+                                    "cum_loss_pct": cum_loss_pct,
                                     "profit_factor": pf,
                                     "win_rate_pct": wr,
                                     "campaigns": camp,
