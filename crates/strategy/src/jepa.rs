@@ -112,6 +112,38 @@ pub struct JepaState {
     pub salience: [[JepaSalience; REGIME_COUNT]; 3],
     #[serde(default)]
     salience_history: Vec<JepaSalienceObservation>,
+    #[serde(default)]
+    pub strategy_affinity: RegimeStrategyAffinity,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegimeStrategyAffinity {
+    pub scores: std::collections::HashMap<String, f64>,
+    pub counts: std::collections::HashMap<String, u64>,
+}
+
+impl RegimeStrategyAffinity {
+    fn key(regime: JepaRegime, family: &str) -> String {
+        format!("{regime:?}::{family}")
+    }
+
+    pub fn record(&mut self, regime: JepaRegime, family: &str, reward: f64) {
+        if !reward.is_finite() {
+            return;
+        }
+        let key = Self::key(regime, family);
+        let clamped = reward.clamp(-20.0, 20.0);
+        let old = self.scores.get(&key).copied().unwrap_or(0.0);
+        self.scores.insert(key.clone(), 0.85 * old + 0.15 * clamped);
+        *self.counts.entry(key).or_insert(0) += 1;
+    }
+
+    pub fn score(&self, regime: JepaRegime, family: &str) -> f64 {
+        self.scores
+            .get(&Self::key(regime, family))
+            .copied()
+            .unwrap_or(0.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -154,6 +186,7 @@ impl Default for JepaState {
             recent_candles: Vec::new(),
             salience: std::array::from_fn(|_| std::array::from_fn(|_| JepaSalience::default())),
             salience_history: Vec::new(),
+            strategy_affinity: RegimeStrategyAffinity::default(),
         }
     }
 }
@@ -1077,5 +1110,31 @@ mod tests {
         assert_eq!(observe_completed_batch(&mut untouched, &invalid), 0);
         assert_eq!(untouched.samples, 0);
         assert!(untouched.last_ts.is_none());
+    }
+
+    #[test]
+    fn regime_strategy_affinity_records_scores_and_round_trips() {
+        let mut affinity = RegimeStrategyAffinity::default();
+        assert_eq!(affinity.score(JepaRegime::Trend, "breakout"), 0.0);
+
+        affinity.record(JepaRegime::Trend, "breakout", 10.0);
+        assert!((affinity.score(JepaRegime::Trend, "breakout") - 1.5).abs() < 1e-12);
+        assert_eq!(affinity.counts.get("Trend::breakout").copied(), Some(1));
+
+        // Non-finite rewards are ignored.
+        affinity.record(JepaRegime::Trend, "breakout", f64::NAN);
+        assert_eq!(affinity.counts.get("Trend::breakout").copied(), Some(1));
+
+        // Rewards are clamped to [-20.0, 20.0].
+        affinity.record(JepaRegime::Trend, "breakout", 100.0);
+        let expected = 0.85 * 1.5 + 0.15 * 20.0;
+        assert!((affinity.score(JepaRegime::Trend, "breakout") - expected).abs() < 1e-12);
+        assert_eq!(affinity.counts.get("Trend::breakout").copied(), Some(2));
+
+        let mut state = JepaState::default();
+        state.strategy_affinity = affinity;
+        let json = serde_json::to_string(&state).expect("serialize JepaState");
+        let decoded: JepaState = serde_json::from_str(&json).expect("deserialize JepaState");
+        assert_eq!(decoded.strategy_affinity, state.strategy_affinity);
     }
 }

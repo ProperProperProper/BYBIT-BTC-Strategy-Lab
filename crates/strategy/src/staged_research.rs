@@ -929,12 +929,17 @@ fn evaluate_stage_with_parents(
     let finalist_ids = if select_finalists {
         let (bar_regimes, observed_regimes_count) =
             compute_window_bar_regimes(candles, score_start, score_end);
-        select_stage_finalists_with_regimes(
+        let window_regime = jepa_risk_profile(&candles[..score_end.min(candles.len())], None)
+            .map(|(_, regime, _)| regime)
+            .unwrap_or(JepaRegime::Unknown);
+        select_stage_finalists_with_regimes_and_affinity(
             stage,
             &mut evaluated,
             config.finalists_per_stage,
             &bar_regimes,
             observed_regimes_count,
+            window_regime,
+            None,
         )
     } else {
         Vec::new()
@@ -983,17 +988,53 @@ fn select_stage_finalists_with_regimes(
     bar_regimes: &HashMap<i64, JepaRegime>,
     observed_regimes_count: usize,
 ) -> Vec<String> {
+    select_stage_finalists_with_regimes_and_affinity(
+        stage,
+        evaluated,
+        limit,
+        bar_regimes,
+        observed_regimes_count,
+        JepaRegime::Unknown,
+        None,
+    )
+}
+
+fn select_stage_finalists_with_regimes_and_affinity(
+    stage: ResearchStageKind,
+    evaluated: &mut [StagedCandidateReport],
+    limit: usize,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
+    window_regime: JepaRegime,
+    affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
+) -> Vec<String> {
     let exploratory = matches!(
         stage,
         ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists
     );
     evaluated.sort_by(|left, right| {
         if exploratory {
-            rank_with_regimes(left, right, bar_regimes, observed_regimes_count)
+            rank_with_regimes_and_affinity(
+                left,
+                right,
+                bar_regimes,
+                observed_regimes_count,
+                window_regime,
+                affinity,
+            )
         } else {
             qualifies(right)
                 .cmp(&qualifies(left))
-                .then_with(|| rank_with_regimes(left, right, bar_regimes, observed_regimes_count))
+                .then_with(|| {
+                    rank_with_regimes_and_affinity(
+                        left,
+                        right,
+                        bar_regimes,
+                        observed_regimes_count,
+                        window_regime,
+                        affinity,
+                    )
+                })
         }
     });
     let mut selected = Vec::with_capacity(limit);
@@ -1050,6 +1091,40 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
     }
 }
 
+fn exit_scenario_family(params: &AlternativeGridParams) -> &'static str {
+    match params.exits.first() {
+        Some(crate::alternative_grid::GridExitFamily::Ladder) => "ladder",
+        Some(crate::alternative_grid::GridExitFamily::AtrTrailing { .. }) => "atr_trailing",
+        Some(crate::alternative_grid::GridExitFamily::TimedProfit { .. }) => "timed_profit",
+        Some(crate::alternative_grid::GridExitFamily::Ratchet { .. }) => "ratchet",
+        Some(_) => "other",
+        None => "empty",
+    }
+}
+
+const JEPA_REGIME_AFFINITY_FILE: &str = "jepa_regime_affinity.json";
+
+pub fn load_regime_affinity(config_root: &Path) -> crate::jepa::RegimeStrategyAffinity {
+    let path = config_root.join(JEPA_REGIME_AFFINITY_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return crate::jepa::RegimeStrategyAffinity::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_regime_affinity(
+    config_root: &Path,
+    affinity: &crate::jepa::RegimeStrategyAffinity,
+) {
+    let path = config_root.join(JEPA_REGIME_AFFINITY_FILE);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(affinity) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 fn qualifies(candidate: &StagedCandidateReport) -> bool {
     candidate.result.max_drawdown.is_finite() && candidate.result.max_drawdown >= 0.0
 }
@@ -1060,15 +1135,43 @@ fn rank_with_regimes(
     bar_regimes: &HashMap<i64, JepaRegime>,
     observed_regimes_count: usize,
 ) -> std::cmp::Ordering {
+    rank_with_regimes_and_affinity(
+        left,
+        right,
+        bar_regimes,
+        observed_regimes_count,
+        JepaRegime::Unknown,
+        None,
+    )
+}
+
+fn rank_with_regimes_and_affinity(
+    left: &StagedCandidateReport,
+    right: &StagedCandidateReport,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
+    window_regime: JepaRegime,
+    affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
+) -> std::cmp::Ordering {
+    let boost = |candidate: &StagedCandidateReport| -> f64 {
+        affinity
+            .map(|aff| {
+                (aff.score(window_regime, entry_scenario_family(&candidate.params))
+                    + aff.score(window_regime, exit_scenario_family(&candidate.params)))
+                .clamp(-2.0, 2.0)
+            })
+            .unwrap_or(0.0)
+    };
     qualifies(right)
         .cmp(&qualifies(left))
         .then_with(|| {
-            research_score_with_regimes(&right.result, bar_regimes, observed_regimes_count)
-                .total_cmp(&research_score_with_regimes(
-                    &left.result,
-                    bar_regimes,
-                    observed_regimes_count,
-                ))
+            let right_score =
+                research_score_with_regimes(&right.result, bar_regimes, observed_regimes_count)
+                    + boost(right);
+            let left_score =
+                research_score_with_regimes(&left.result, bar_regimes, observed_regimes_count)
+                    + boost(left);
+            right_score.total_cmp(&left_score)
         })
         .then_with(|| {
             right
@@ -2516,5 +2619,28 @@ mod tests {
                 .any(|candidate| candidate.params == winner),
             "Stage 2 must include previous_winner"
         );
+    }
+
+    #[test]
+    fn regime_affinity_updates_from_outcomes_and_persists_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "jepa_regime_affinity_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut affinity = load_regime_affinity(&dir);
+        assert!(affinity.scores.is_empty());
+
+        affinity.record(JepaRegime::Trend, "breakout", 8.0);
+        affinity.record(JepaRegime::Trend, "ratchet", 4.0);
+        save_regime_affinity(&dir, &affinity);
+
+        let reloaded = load_regime_affinity(&dir);
+        assert_eq!(reloaded, affinity);
+        assert!((reloaded.score(JepaRegime::Trend, "breakout") - 1.2).abs() < 1e-12);
+        assert!((reloaded.score(JepaRegime::Trend, "ratchet") - 0.6).abs() < 1e-12);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
