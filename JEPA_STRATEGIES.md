@@ -2,6 +2,10 @@
 
 This document lists all entry families, exit families, grid constructions, and promotion rules referenced and tested by the staged JEPA research pipeline in `BYBIT-BTC-Strategy-Lab`.
 
+> **How 20 Entry Families + 11 Exit Families Cover 100+ Strategies:**
+> Each of the **20 active `AlternativeEntry` families** is a parameterized archetype covering multiple indicator setups (plus `CustomExpression`, which synthesizes dynamic normalized indicator expressions). Because every promotable candidate stacks **`3..=6` distinct entries** (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`) paired with any of the **11 `GridExitFamily` variants** and tuned parameters, the search space spans thousands of distinct multi-regime strategies—for example:
+> `Entries: [EmaSlope(ema=21) + Breakout(lb=14) + CustomExpression(fast=8,slow=34)]` + `Exits: [AtrTrailing + CrossDownFull]` + `Safety EMA: 2/14`.
+
 ---
 
 ## 1. Entry Families (`AlternativeEntry`)
