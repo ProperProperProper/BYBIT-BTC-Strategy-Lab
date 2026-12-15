@@ -258,7 +258,9 @@ async function refresh() {
     const trades = s.trade_history || [];
     const totalPnl = trades.reduce((a, t) => a + (t.net_pnl || 0), 0);
     const pnlEl = document.getElementById('pnl');
-    pnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
+    const baseBal = Math.max((s.paper_balance || 0) - totalPnl, 1);
+    const pnlPct = (totalPnl / baseBal) * 100;
+    pnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
     pnlEl.className = 'val ' + (totalPnl >= 0 ? 'pos' : 'neg');
     document.getElementById('trades-info').textContent = `${trades.length} closed fills`;
 
