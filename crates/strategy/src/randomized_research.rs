@@ -841,7 +841,7 @@ fn sample_non_cross_entry(
         },
         18 => AlternativeEntry::CciReclaim {
             period: rng.usize(14, 28),
-            threshold: rng.f64(-120.0, -80.0),
+            threshold: rng.f64(80.0, 120.0),
         },
         _ => AlternativeEntry::EfficiencyBreakout {
             period: rng.usize(10, 24),
