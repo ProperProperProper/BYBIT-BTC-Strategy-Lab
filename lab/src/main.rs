@@ -1,6 +1,10 @@
 use rusqlite::Connection;
 use serde::Serialize;
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tr_core::Bar;
 use tr_strategy::alternative_grid::canonical_exit_stack;
 use tr_strategy::{
@@ -509,7 +513,7 @@ mod tests {
         let mut bars: Vec<_> = (0..REQUIRED_CANDLES)
             .map(|i| {
                 Bar::new(
-                    1_000_000 + i as i64 * step,
+                    (INTERVAL_MINUTES * 60 * 1_000) as i64 + i as i64 * step,
                     100.0,
                     101.0,
                     99.0,
