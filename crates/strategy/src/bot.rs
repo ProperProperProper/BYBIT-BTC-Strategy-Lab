@@ -37,10 +37,10 @@ use std::time::Duration;
 use tr_core::{Bar, Timeframe};
 
 /// Returns the start of the current local wall-clock hour. Research is scheduled
-/// on `:00`, not relative to the previous completion time.
+/// Returns the current 15-minute boundary timestamp so research runs every 15 minutes.
 fn local_hour_start_ts() -> i64 {
-    let now = chrono::Local::now();
-    now.timestamp() - (now.minute() as i64 * 60 + now.second() as i64)
+    let now = chrono::Utc::now().timestamp();
+    (now / 900) * 900
 }
 
 #[derive(Debug, Default)]
