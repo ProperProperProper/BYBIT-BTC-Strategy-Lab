@@ -15,11 +15,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tr_core::Bar;
 
-/// Weak samples are not sufficient evidence for an equation rewrite.  This is
-/// intentionally stronger than the legacy one-trade compatibility gate.
-pub const MIN_FULL_WINDOW_CAMPAIGNS: usize = 35;
-/// Maximum accepted full-window drawdown, expressed in the same percentage units as
-/// [`BacktestResult::max_drawdown`].
+/// Shared hard evidence minimum for every promotion path.
+pub const MIN_FULL_WINDOW_CAMPAIGNS: usize = crate::model::MIN_BACKTEST_TRADES;
+/// Compatibility export retained for callers; drawdown is telemetry, not a hard
+/// promotion ceiling.
 pub use crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -364,5 +363,17 @@ mod tests {
         assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 1)).allowed);
         assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(0, 0)).allowed);
         assert!(evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2)).allowed);
+    }
+
+    #[test]
+    fn equation_promotion_uses_the_shared_four_campaign_minimum() {
+        let mut candidate = result(5.0, 40.0, 2.0);
+        let baseline = result(1.0, 1.0, 1.2);
+        candidate
+            .trades
+            .truncate(crate::model::MIN_BACKTEST_TRADES - 1);
+        candidate.total_trades = candidate.trades.len();
+        assert_eq!(candidate.entry_campaign_count(), 3);
+        assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2)).allowed);
     }
 }
