@@ -133,7 +133,10 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     </div>
   </div>
 
-  <div class="label" style="margin-bottom:8px">15m Adaptive Paper Trader</div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <div class="label" style="margin:0">15m Adaptive Paper Trader</div>
+    <span class="badge" id="t15-badge">...</span>
+  </div>
   <div class="grid">
     <div class="card">
       <div class="label">Wallet Balance</div>
@@ -163,32 +166,51 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 
   <div class="card" style="margin-bottom:16px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <div class="label" style="margin:0">24h Daily Paper Trader</div>
-      <span class="badge" id="t24-badge">...</span>
+    <div class="label">Recent Paper Trades (15m Adaptive)</div>
+    <table>
+      <thead><tr><th>Entry</th><th>Exit</th><th>Qty</th><th>Entry $</th><th>Exit $</th><th>Net PnL</th><th>Reason</th></tr></thead>
+      <tbody id="trades-body"><tr><td colspan="7" style="color:var(--muted)">No trades yet</td></tr></tbody>
+    </table>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <div class="label" style="margin:0">24h Daily Paper Trader</div>
+    <span class="badge" id="t24-badge">...</span>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <div class="label">Wallet Balance</div>
+      <div class="val" id="t24-balance">$--</div>
+      <div class="sub" id="t24-tick-info">tick --</div>
     </div>
-    <div class="grid" style="margin-bottom:10px">
-      <div>
-        <div class="label">Wallet Balance</div>
-        <div class="val" id="t24-balance">$--</div>
-      </div>
-      <div>
-        <div class="label">Realized PnL</div>
-        <div class="val" id="t24-pnl">$--</div>
-      </div>
-      <div>
-        <div class="label">Open Position</div>
-        <div class="val" id="t24-pos">Flat</div>
-        <div class="sub" id="t24-pos-detail">No open position</div>
-      </div>
-      <div>
-        <div class="label">Next 24h Update</div>
-        <div class="val" id="t24-next">--</div>
-        <div class="sub" id="t24-status">...</div>
-      </div>
+    <div class="card">
+      <div class="label">Realized PnL</div>
+      <div class="val" id="t24-pnl">$--</div>
+      <div class="sub" id="t24-trades-info">-- trades</div>
     </div>
-    <div class="label">Active 24h Strategy</div>
+    <div class="card">
+      <div class="label">Open Paper Position</div>
+      <div class="val" id="t24-pos">Flat</div>
+      <div class="sub" id="t24-pos-detail">No open position</div>
+    </div>
+    <div class="card">
+      <div class="label">Next 24h Update</div>
+      <div class="val" id="t24-next">--</div>
+      <div class="sub" id="t24-status">...</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="label">Active Strategy In Use (24h paper.json)</div>
     <div id="t24-strat" class="sub" style="color:var(--text)">Loading...</div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="label">Recent Paper Trades (24h Daily)</div>
+    <table>
+      <thead><tr><th>Entry</th><th>Exit</th><th>Qty</th><th>Entry $</th><th>Exit $</th><th>Net PnL</th><th>Reason</th></tr></thead>
+      <tbody id="t24-trades-body"><tr><td colspan="7" style="color:var(--muted)">No trades yet</td></tr></tbody>
+    </table>
   </div>
 
   <div class="card" style="margin-bottom:16px">
@@ -198,20 +220,23 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       <tbody id="candidates-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody>
     </table>
   </div>
-
-  <div class="card" style="margin-bottom:16px">
-    <div class="label">Recent Paper Trades</div>
-    <table>
-      <thead><tr><th>Entry</th><th>Exit</th><th>Qty</th><th>Entry $</th><th>Exit $</th><th>Net PnL</th><th>Reason</th></tr></thead>
-      <tbody id="trades-body"><tr><td colspan="7" style="color:var(--muted)">No trades yet</td></tr></tbody>
-    </table>
-  </div>
 </div>
 <script>
 let isRunning = false;
 async function toggleBot() {
   await fetch(isRunning ? '/api/stop' : '/api/start', { method: 'POST' });
   setTimeout(refresh, 250);
+}
+function renderTrades(tbodyId, trades) {
+  const tbody = document.getElementById(tbodyId);
+  if (trades.length > 0) {
+    tbody.innerHTML = trades.slice(-10).reverse().map(t => {
+      const cls = t.net_pnl >= 0 ? 'pos' : 'neg';
+      return `<tr><td>${t.entry_time}</td><td>${t.exit_time}</td><td>${t.qty.toFixed(4)}</td><td>$${t.entry_price.toFixed(2)}</td><td>$${t.exit_price.toFixed(2)}</td><td class="${cls}">${t.net_pnl >= 0 ? '+' : ''}$${t.net_pnl.toFixed(2)}</td><td>${t.reason}</td></tr>`;
+    }).join('');
+  } else {
+    tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No trades yet</td></tr>';
+  }
 }
 async function refresh() {
   try {
@@ -223,6 +248,9 @@ async function refresh() {
     const badge = document.getElementById('run-badge');
     badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
     badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
+    const t15Badge = document.getElementById('t15-badge');
+    t15Badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
+    t15Badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
     document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${s.status_message}`;
     document.getElementById('balance').textContent = `$${s.paper_balance.toFixed(2)}`;
     document.getElementById('tick-info').textContent = `tick ${s.tick_count}`;
@@ -248,13 +276,7 @@ async function refresh() {
     const unc = s.jepa_uncertainty != null ? s.jepa_uncertainty.toFixed(4) : 'n/a';
     document.getElementById('jepa-sub').textContent = `samples ${s.jepa_samples} · unc ${unc}`;
 
-    const tbody = document.getElementById('trades-body');
-    if (trades.length > 0) {
-      tbody.innerHTML = trades.slice(-10).reverse().map(t => {
-        const cls = t.net_pnl >= 0 ? 'pos' : 'neg';
-        return `<tr><td>${t.entry_time}</td><td>${t.exit_time}</td><td>${t.qty.toFixed(4)}</td><td>$${t.entry_price.toFixed(2)}</td><td>$${t.exit_price.toFixed(2)}</td><td class="${cls}">${t.net_pnl >= 0 ? '+' : ''}$${t.net_pnl.toFixed(2)}</td><td>${t.reason}</td></tr>`;
-      }).join('');
-    }
+    renderTrades('trades-body', trades);
     if (s.active_strategy) {
       document.getElementById('active-strat').textContent = s.active_strategy;
     }
@@ -274,9 +296,12 @@ async function refresh() {
       tBadge.textContent = t.running ? 'RUNNING' : 'STOPPED';
       tBadge.className = 'badge ' + (t.running ? 'ok' : 'warn');
       document.getElementById('t24-balance').textContent = `$${t.wallet_balance.toFixed(2)}`;
+      document.getElementById('t24-tick-info').textContent = `tick ${t.tick_count || 0}`;
       const tPnl = document.getElementById('t24-pnl');
       tPnl.textContent = `${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)} (${t.pnl_pct >= 0 ? '+' : ''}${t.pnl_pct.toFixed(2)}%)`;
       tPnl.className = 'val ' + (t.pnl >= 0 ? 'pos' : 'neg');
+      const tTrades = t.trades || [];
+      document.getElementById('t24-trades-info').textContent = `${tTrades.length} closed fills`;
       if (t.position_open) {
         document.getElementById('t24-pos').textContent = `${t.position_qty.toFixed(4)} BTC`;
         document.getElementById('t24-pos-detail').textContent = `${t.position_side || 'LONG'} · Entry $${t.position_entry_price.toFixed(2)}`;
@@ -291,6 +316,7 @@ async function refresh() {
       document.getElementById('t24-next').textContent = secs === 0 ? 'Ready' : `${hrs}h ${mins}m ${rem}s`;
       document.getElementById('t24-status').textContent = t.status_message || '';
       document.getElementById('t24-strat').textContent = t.active_strategy || 'None';
+      renderTrades('t24-trades-body', tTrades);
     }
   } catch (e) {}
 }
@@ -448,6 +474,7 @@ fn build_trader_24h_status(
 
     serde_json::json!({
         "running": snap_24h.running,
+        "tick_count": snap_24h.tick_count,
         "wallet_balance": snap_24h.paper_balance,
         "pnl": pnl,
         "pnl_pct": pnl_pct,
@@ -458,6 +485,7 @@ fn build_trader_24h_status(
         "active_strategy": active_strategy,
         "next_update_secs": next_update_secs,
         "status_message": snap_24h.status_message,
+        "trades": snap_24h.trade_history,
     })
 }
 
@@ -545,6 +573,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runner = PaperTradingRunner::spawn(cfg.config_root.clone(), cfg.tick_secs);
     let runner_24h = PaperTradingRunner::spawn(config_root_24h.clone(), cfg.tick_secs);
     let last_update_24h = Arc::new(AtomicU64::new(0));
+    let initial_24h = runner_24h.get_snapshot();
+    maybe_update_24h_strategy(&cfg.config_root, &config_root_24h, &initial_24h, &last_update_24h);
     let initial = runner.get_snapshot();
     print_snapshot(&initial);
 
