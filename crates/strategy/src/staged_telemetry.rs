@@ -134,7 +134,7 @@ pub struct StagedResearchTelemetry {
     pub stages: Vec<StagedStageTelemetry>,
     #[serde(default)]
     pub finalist_pair_coverage: Option<(usize, usize)>,
-    /// Highest-return traded candidate above the drawdown cap in this cycle.
+    /// Highest-return traded candidate retained for drawdown telemetry.
     #[serde(default)]
     pub best_over_drawdown: Option<(String, f64, f64)>,
     pub full_window: Option<StagedFullWindowTelemetry>,
@@ -297,8 +297,6 @@ impl StagedResearchTelemetry {
             StagedResearchOutcome::NoData
         } else if trade_count == 0 {
             StagedResearchOutcome::NoTrades
-        } else if self.best_over_drawdown.is_some() {
-            StagedResearchOutcome::DrawdownRejected
         } else {
             StagedResearchOutcome::CandidateExhaustion
         };
@@ -421,5 +419,14 @@ mod tests {
         status.set_promotion(StagedPromotionStatus::Rejected, "activation failed");
         assert_eq!(status.promotion_status, StagedPromotionStatus::Rejected);
         assert_ne!(status.outcome, StagedResearchOutcome::Promotable);
+    }
+
+    #[test]
+    fn traded_candidates_do_not_become_drawdown_rejected() {
+        let mut status = StagedResearchTelemetry::default();
+        status.candle_count = 1;
+        status.best_over_drawdown = Some(("candidate".into(), 1.0, 80.0));
+        status.finish();
+        assert_ne!(status.outcome, StagedResearchOutcome::DrawdownRejected);
     }
 }
