@@ -2027,18 +2027,17 @@ impl PaperTradingBot {
             (chrono::Utc::now().timestamp_millis() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ crate::staged_research::StagedResearchConfig::default().seed
         };
-        // Every attempt gets a fresh auditable population.  A >4% DD result is
-        // never reported as a winner; the bounded retry budget keeps the hourly
-        // worker finite and makes exhaustion explicit in telemetry.
+        // Every attempt gets a fresh auditable population. Drawdown remains
+        // telemetry; the bounded retry budget keeps the hourly worker finite
+        // and makes exhaustion explicit in telemetry.
         let research_dir = runtime_dir(&self.config_root).join("research");
         std::fs::create_dir_all(&research_dir)?;
         let mut last_error = String::from("no qualifying full-window replay");
         for attempt in 0..MAX_FULL_WINDOW_SEARCH_ATTEMPTS {
             self.backtest_cycle_status = format!(
-                "Searching fresh population {}/{} (winner DD must be <= {:.2}%)",
+                "Searching fresh population {}/{} (drawdown is telemetry)",
                 attempt + 1,
-                MAX_FULL_WINDOW_SEARCH_ATTEMPTS,
-                crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT
+                MAX_FULL_WINDOW_SEARCH_ATTEMPTS
             );
             let staged_config = crate::staged_research::StagedResearchConfig {
                 seed: fresh_run_seed.wrapping_add(attempt as u64).rotate_left(17),
@@ -5365,7 +5364,9 @@ mod tests {
     }
 
     fn deterministic_trending_one_minute_history() -> Vec<Bar> {
-        (0..(crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT * 35))
+        // Include a complete bucket after the required history so the latest
+        // aggregate is not treated as the still-forming bucket.
+        (0..((crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT + 1) * 35))
             .map(|index| Bar {
                 ts: 1_800_000_000 + index as i64 * 60,
                 open: 100.0 + index as f64 * 0.01,
@@ -6552,14 +6553,14 @@ mod tests {
         };
 
         let ranked = PaperTradingBot::rank_top_six_candidates(vec![
-            result(100.0, 5.01), // Above the hard 4% ceiling: never a winner.
-            result(25.0, 4.01),
+            result(100.0, 5.01),
+            result(25.0, 40.01),
             result(10.0, 1.0),
-            result(30.0, 4.0),
+            result(30.0, 40.0),
         ]);
 
-        assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0].total_return_pct, 30.0);
+        assert_eq!(ranked.len(), 4);
+        assert_eq!(ranked[0].total_return_pct, 100.0);
     }
 
     #[test]

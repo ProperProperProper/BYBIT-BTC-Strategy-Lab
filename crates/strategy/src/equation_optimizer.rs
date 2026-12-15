@@ -107,13 +107,10 @@ pub fn evaluate_equation_promotion_gate(
     }
     // Baseline comparison is reported for ranking/audit only. The hard
     // promotion contract is defined by the full-window result itself.
-    if !candidate.max_drawdown.is_finite()
-        || candidate.max_drawdown < 0.0
-        || candidate.max_drawdown > MAX_FULL_WINDOW_DRAWDOWN_PCT
-    {
+    if !candidate.max_drawdown.is_finite() || candidate.max_drawdown < 0.0 {
         failures.push(format!(
-            "full-window drawdown {:.2}% exceeds the {:.2}% risk limit",
-            candidate.max_drawdown, MAX_FULL_WINDOW_DRAWDOWN_PCT
+            "full-window drawdown {:.2}% is not finite and non-negative",
+            candidate.max_drawdown
         ));
     }
     if !candidate.profit_factor.is_finite() || candidate.profit_factor < 1.0 {
@@ -360,10 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_search_or_excessive_risk_cannot_promote() {
+    fn incomplete_search_cannot_promote_but_drawdown_is_not_a_gate() {
         let candidate = result(5.0, 4.01, 2.0);
         let baseline = result(1.0, 5.0, 1.2);
         assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 1)).allowed);
-        assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(1, 1)).allowed);
+        assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(0, 0)).allowed);
+        assert!(evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2)).allowed);
     }
 }

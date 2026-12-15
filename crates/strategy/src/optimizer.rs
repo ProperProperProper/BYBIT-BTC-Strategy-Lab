@@ -432,7 +432,7 @@ pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
         && !res.trades.is_empty()
         && campaign_profit_factor >= 1.0
         && res.max_drawdown.is_finite()
-        && res.max_drawdown <= crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT
+        && res.max_drawdown >= 0.0
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.

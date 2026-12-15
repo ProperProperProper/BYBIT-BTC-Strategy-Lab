@@ -524,8 +524,9 @@ pub struct TradeStrategySnapshot {
 /// Hard promotion rule: at least four completed campaigns (>3), positive
 /// return, PF >= 1, and DD <= 4%. Partial fills are not campaigns.
 pub const MIN_BACKTEST_TRADES: usize = 4;
-/// Hard maximum full-window drawdown for any strategy promotion path.
-pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = 4.0;
+/// Compatibility constant retained for persisted callers. Drawdown is
+/// reported and ranked, but is not a hard promotion gate.
+pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = f64::INFINITY;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
