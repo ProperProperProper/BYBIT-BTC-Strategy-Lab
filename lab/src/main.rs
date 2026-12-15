@@ -82,6 +82,7 @@ const REQUIRED_CANDLES: usize = WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY
 const INTERVAL_MINUTES: usize = 35;
 const SLIPPAGE_BPS: f64 = 2.0;
 const COMMISSION_RATE: f64 = 0.00055;
+const MULTI_EXIT_SEED: u64 = 0x5EED_4C7B_2026_0004;
 
 fn candle_data_hash(candles: &[Bar]) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
@@ -119,6 +120,9 @@ fn validate_exact_candle_window(bars: &[Bar], now_ts: i64) -> Result<(), String>
             || !bar.close.is_finite()
             || !bar.volume.is_finite()
             || bar.open <= 0.0
+            || bar.high <= 0.0
+            || bar.low <= 0.0
+            || bar.close <= 0.0
             || bar.high < bar.open.max(bar.close).max(bar.low)
             || bar.low > bar.open.min(bar.close).min(bar.high)
             || bar.volume < 0.0
@@ -438,7 +442,7 @@ fn main() {
             slippage_bps: SLIPPAGE_BPS,
             commission_rate: COMMISSION_RATE,
             router_seed: "deterministic parameter grid",
-            multi_exit_seed: 0,
+            multi_exit_seed: MULTI_EXIT_SEED,
             router: rows.clone(),
             multi_exit: multi_exit.clone(),
         })
@@ -508,6 +512,25 @@ mod tests {
     }
 
     #[test]
+    fn exact_window_rejects_non_positive_prices() {
+        let step = (INTERVAL_MINUTES * 60) as i64;
+        for (name, value) in [("high", 0.0), ("low", -1.0), ("close", 0.0)] {
+            let mut bars: Vec<_> = (0..REQUIRED_CANDLES)
+                .map(|i| Bar::new(step * (1_000 + i as i64), 100.0, 105.0, 95.0, 102.0, 10.0))
+                .collect();
+            match name {
+                "high" => bars[0].high = value,
+                "low" => bars[0].low = value,
+                "close" => bars[0].close = value,
+                _ => unreachable!(),
+            }
+            let error =
+                validate_exact_candle_window(&bars, bars.last().unwrap().ts + step).unwrap_err();
+            assert!(error.contains("invalid OHLCV"), "{name}: {error}");
+        }
+    }
+
+    #[test]
     fn exact_window_rejects_forming_invalid_and_gapped_data() {
         let step = (INTERVAL_MINUTES * 60) as i64;
         let mut bars: Vec<_> = (0..REQUIRED_CANDLES)
@@ -539,6 +562,11 @@ mod tests {
         assert_eq!(first, candle_data_hash(&bars));
         let changed = [Bar::new(1_000_000, 100.0, 102.0, 99.0, 100.5, 1_000.0)];
         assert_ne!(first, candle_data_hash(&changed));
+    }
+
+    #[test]
+    fn recorded_multi_exit_seed_matches_sampler_default() {
+        assert_eq!(MULTI_EXIT_SEED, RandomizedResearchConfig::default().seed);
     }
 
     #[test]
