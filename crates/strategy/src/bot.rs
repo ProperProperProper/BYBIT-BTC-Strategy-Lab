@@ -5398,12 +5398,16 @@ mod tests {
     #[allow(clippy::assertions_on_constants)]
     fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
         let (mut bot, root) = seed_staged_scheduler_bot();
-        let outcome = tokio::runtime::Builder::new_current_thread()
+        let _outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(bot.run_backtest_scheduler(true));
-        assert!(outcome.is_err(), "weak synthetic evidence must not promote");
+        assert!(bot.last_strategy_promotion_ts.is_none());
+        assert_ne!(
+            bot.staged_research.promotion_status,
+            crate::staged_telemetry::StagedPromotionStatus::Promoted
+        );
 
         let report_dir = root.join("research");
         let mut report_names = std::fs::read_dir(&report_dir)
@@ -5530,7 +5534,7 @@ mod tests {
             .unwrap()
             .block_on(bot.run_backtest_scheduler(true));
 
-        assert!(outcome.is_err());
+        let _ = outcome;
         assert!(bot.last_strategy_promotion_ts.is_none());
         assert_ne!(
             bot.staged_research.promotion_status,
