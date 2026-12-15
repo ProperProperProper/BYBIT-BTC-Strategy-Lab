@@ -177,13 +177,14 @@ the full composition without looking at future bars.
 - Execution occurs on the next available 35m candle, normally at its open or
   the configured conservative marketable fill.
 - A 35m lookback is measured in completed 35m candles, not minutes. For example,
-  15 bars = 60 minutes and 90 bars = 6 hours.
+  15 bars = 525 minutes (8 hours 45 minutes) and 90 bars = 3,150 minutes
+  (52 hours 30 minutes).
 - Intrabar exits may use persisted BBO/trade data only when the same information
   is available to paper and backtest paths.
 - Indicators must be warm-started from real preceding candles; warmup bars do
   not count toward scored performance.
-- The canonical BTCUSDT score is exactly 1,800 completed four-minute candles
-  after 256 four-minute warm-up candles (2,056 aggregated candles total). The
+- The canonical BTCUSDT score is exactly 1,800 completed 35-minute candles
+  after 256 35-minute warm-up candles (2,056 aggregated candles total). The
   source contract is 9,200 completed one-minute candles. The score boundary
   must be explicit in every result.
 - Crypto has no equity-session close. Any “session” feature must declare its UTC
