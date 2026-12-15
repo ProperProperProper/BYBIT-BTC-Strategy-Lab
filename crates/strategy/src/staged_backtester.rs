@@ -169,7 +169,7 @@ impl From<&BacktestResult> for StagedMetrics {
             campaign_count,
             fill_count: result.exit_fill_count(),
             ending_equity: result.ending_equity,
-            weak_evidence: campaign_count < 4,
+            weak_evidence: campaign_count < crate::model::MIN_BACKTEST_TRADES,
         }
     }
 }
