@@ -76,9 +76,17 @@ impl AlternativePaperAdapter {
         &mut self,
         symbol: &str,
         candles: &[Bar],
-    ) -> Result<(Vec<AlternativeGridEvent>, Option<AlternativeGridOpenPosition>), String> {
+    ) -> Result<
+        (
+            Vec<AlternativeGridEvent>,
+            Option<AlternativeGridOpenPosition>,
+        ),
+        String,
+    > {
         if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
-            return Err("alternative paper adapter requires chronological completed 35m candles".into());
+            return Err(
+                "alternative paper adapter requires chronological completed 35m candles".into(),
+            );
         }
         let replay = run_alternative_grid_event_stream_range_incremental(
             symbol,
@@ -109,13 +117,16 @@ impl AlternativePaperAdapter {
         self.last_completed_ts = candles.last().map(|bar| bar.ts);
         Ok((
             events,
-            replay.open_position.as_ref().map(|position| AlternativeGridOpenPosition {
-                entry_timestamp: position.entry_timestamp,
-                entry_price: position.entry_price,
-                initial_quantity: position.initial_quantity,
-                remaining_quantity: position.remaining_quantity,
-                entry_fee: position.entry_fee,
-            }),
+            replay
+                .open_position
+                .as_ref()
+                .map(|position| AlternativeGridOpenPosition {
+                    entry_timestamp: position.entry_timestamp,
+                    entry_price: position.entry_price,
+                    initial_quantity: position.initial_quantity,
+                    remaining_quantity: position.remaining_quantity,
+                    entry_fee: position.entry_fee,
+                }),
         ))
     }
 
@@ -128,7 +139,9 @@ impl AlternativePaperAdapter {
         candles: &[Bar],
     ) -> Result<(AlternativePaperAction, Vec<Trade>), String> {
         if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
-            return Err("alternative paper adapter requires chronological completed 35m candles".into());
+            return Err(
+                "alternative paper adapter requires chronological completed 35m candles".into(),
+            );
         }
         if candles.last().unwrap().ts % (PRODUCTION_STRATEGY_INTERVAL_MINUTES as i64 * 60) != 0 {
             return Err("alternative paper adapter rejected non-35m-aligned candle".into());
@@ -150,12 +163,20 @@ impl AlternativePaperAdapter {
             scored_end,
         )?
         .result;
-        let new_trades = result.trades.into_iter().skip(self.emitted_trades).collect::<Vec<_>>();
+        let new_trades = result
+            .trades
+            .into_iter()
+            .skip(self.emitted_trades)
+            .collect::<Vec<_>>();
         self.processed_candles = candles.len();
         self.last_completed_ts = candles.last().map(|bar| bar.ts);
         self.emitted_trades += new_trades.len();
         Ok((
-            if new_trades.is_empty() { AlternativePaperAction::Wait } else { AlternativePaperAction::SubmitNextCandle },
+            if new_trades.is_empty() {
+                AlternativePaperAction::Wait
+            } else {
+                AlternativePaperAction::SubmitNextCandle
+            },
             new_trades,
         ))
     }
@@ -170,7 +191,14 @@ mod tests {
         (0..80)
             .map(|i| {
                 let close = 100.0 + ((i as f64) * 0.07).sin() * 2.0 + i as f64 * 0.03;
-                Bar { ts: i * 2100, open: close, high: close + 0.4, low: close - 0.4, close, volume: 10.0 }
+                Bar {
+                    ts: i * 2100,
+                    open: close,
+                    high: close + 0.4,
+                    low: close - 0.4,
+                    close,
+                    volume: 10.0,
+                }
             })
             .collect()
     }
@@ -179,16 +207,36 @@ mod tests {
     fn adapter_uses_same_replay_as_staged_engine() {
         let candles = bars();
         let params = AlternativeGridParams::default();
-        let expected =
-            run_alternative_grid_backtest("BTCUSDT", 35, &candles, params.clone(), 1_000.0, 0.95, 2.0, 0.0006).unwrap();
-        let expected_trades: Vec<_> = expected.trades.iter().filter(|trade| trade.reason != "END_OF_DATA").collect();
-        let mut adapter = AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006).unwrap();
+        let expected = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &candles,
+            params.clone(),
+            1_000.0,
+            0.95,
+            2.0,
+            0.0006,
+        )
+        .unwrap();
+        let expected_trades: Vec<_> = expected
+            .trades
+            .iter()
+            .filter(|trade| trade.reason != "END_OF_DATA")
+            .collect();
+        let mut adapter =
+            AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006).unwrap();
         let (_, trades) = adapter.on_completed_candles("BTCUSDT", &candles).unwrap();
         assert_eq!(trades.len(), expected_trades.len());
         for (actual, reference) in trades.iter().zip(expected_trades) {
-            assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(reference).unwrap());
+            assert_eq!(
+                serde_json::to_value(actual).unwrap(),
+                serde_json::to_value(reference).unwrap()
+            );
         }
-        assert_eq!(adapter.last_completed_ts(), candles.last().map(|bar| bar.ts));
+        assert_eq!(
+            adapter.last_completed_ts(),
+            candles.last().map(|bar| bar.ts)
+        );
     }
 
     #[test]
@@ -205,7 +253,10 @@ mod tests {
         .unwrap();
         assert!(legacy_json.get("allocation").is_none());
         let legacy: AlternativeGridParams = serde_json::from_value(legacy_json).unwrap();
-        let candidate = AlternativeGridParams { allocation: Some(0.25), ..legacy.clone() };
+        let candidate = AlternativeGridParams {
+            allocation: Some(0.25),
+            ..legacy.clone()
+        };
         let restored = serde_json::from_slice(&serde_json::to_vec(&candidate).unwrap()).unwrap();
         let events = |params, fallback| {
             AlternativePaperAdapter::new(params, 1000.0, fallback, 2.0, 0.0006)
@@ -224,17 +275,32 @@ mod tests {
     fn adapter_does_not_fill_on_signal_only_candle() {
         let candles = bars();
         let params = AlternativeGridParams::default();
-        let mut adapter = AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006).unwrap();
-        let (_, first) = adapter.on_completed_candles("BTCUSDT", &candles[..candles.len() - 1]).unwrap();
+        let mut adapter =
+            AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006).unwrap();
+        let (_, first) = adapter
+            .on_completed_candles("BTCUSDT", &candles[..candles.len() - 1])
+            .unwrap();
         let (_, second) = adapter.on_completed_candles("BTCUSDT", &candles).unwrap();
-        assert!(first.iter().all(|trade| trade.entry_time != candles.last().unwrap().ts.to_string()));
-        let expected =
-            run_alternative_grid_backtest("BTCUSDT", 35, &candles, params.clone(), 1_000.0, 0.95, 2.0, 0.0006)
-                .unwrap()
-                .trades
-                .into_iter()
-                .filter(|trade| trade.reason != "END_OF_DATA")
-                .count();
+        assert!(
+            first
+                .iter()
+                .all(|trade| trade.entry_time != candles.last().unwrap().ts.to_string())
+        );
+        let expected = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &candles,
+            params.clone(),
+            1_000.0,
+            0.95,
+            2.0,
+            0.0006,
+        )
+        .unwrap()
+        .trades
+        .into_iter()
+        .filter(|trade| trade.reason != "END_OF_DATA")
+        .count();
         assert_eq!(first.len() + second.len(), expected);
     }
 
@@ -256,9 +322,15 @@ mod tests {
         )
         .unwrap();
         let mut adapter = AlternativePaperAdapter::new(params, 1_000.0, 0.95, 2.0, 0.0006).unwrap();
-        let (events, open) = adapter.on_completed_event_stream("BTCUSDT", &candles).unwrap();
+        let (events, open) = adapter
+            .on_completed_event_stream("BTCUSDT", &candles)
+            .unwrap();
         assert_eq!(events, replay.events);
         assert_eq!(open, replay.open_position);
-        assert!(events.iter().all(|event| event.quantity > 0.0 && event.price > 0.0));
+        assert!(
+            events
+                .iter()
+                .all(|event| event.quantity > 0.0 && event.price > 0.0)
+        );
     }
 }

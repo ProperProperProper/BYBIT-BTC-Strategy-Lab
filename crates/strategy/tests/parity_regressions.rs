@@ -7,8 +7,8 @@ use tr_core::Bar;
 use tr_data::LONG_ONLY;
 use tr_strategy::{
     BacktestResult, STRATEGY_INTERVALS, StrategyParams, TradeDirection, aggregate_bars,
-    generate_technical_informed_candidates, resolve_interval_bars, run_backtest, run_backtest_range,
-    stitch_walk_forward_results,
+    generate_technical_informed_candidates, resolve_interval_bars, run_backtest,
+    run_backtest_range, stitch_walk_forward_results,
 };
 use tr_strategy::{PaperOrderEngine, exit_fill_accounting};
 use tr_strategy::{evaluate_promotion_gate, registered_hypotheses, select_validated_hypothesis};
@@ -29,7 +29,12 @@ fn fee_formula_tp1_and_partial_exit_parity() {
 fn tp1_uses_marketable_fee_and_slippage_contract() {
     let mut paper = PaperOrderEngine::default();
     paper.place_long("BTCUSDT", 100.0, 1.0, 2.0, 1);
-    paper.fill_tp1(0.5, 100.0 * (1.0 - tr_data::PAPER_SLIPPAGE_BPS / 10_000.0), 100.0, 2);
+    paper.fill_tp1(
+        0.5,
+        100.0 * (1.0 - tr_data::PAPER_SLIPPAGE_BPS / 10_000.0),
+        100.0,
+        2,
+    );
     assert!(paper.events.iter().any(|event| event.event == "FILLED_TP1"));
     assert_eq!(tr_data::PAPER_SLIPPAGE_BPS, tr_data::BACKTEST_SLIPPAGE_BPS);
     assert!((tr_data::calculate_bybit_execution_fee(50.0, false) - 0.0275).abs() < 1e-12);
@@ -103,11 +108,13 @@ fn one_minute_integrity_rejects_off_grid_and_empty_scored_ranges() {
 
 #[test]
 fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
-    let unsorted = tr_strategy::inspect_one_minute_source(&[0, 120, 60], Some(0), Some(60), Some(180));
+    let unsorted =
+        tr_strategy::inspect_one_minute_source(&[0, 120, 60], Some(0), Some(60), Some(180));
     assert!(!unsorted.valid);
     assert!(!unsorted.timestamps_monotonic);
 
-    let negative = tr_strategy::inspect_one_minute_source(&[-60, 0, 60], Some(-60), Some(0), Some(60));
+    let negative =
+        tr_strategy::inspect_one_minute_source(&[-60, 0, 60], Some(-60), Some(0), Some(60));
     assert!(!negative.valid);
     assert!(!negative.finite_timestamps);
 }
@@ -122,7 +129,8 @@ fn one_minute_integrity_rejects_stale_source_before_scored_end() {
 
 #[test]
 fn one_minute_integrity_rejects_reversed_range_and_malformed_ohlcv() {
-    let reversed = tr_strategy::inspect_one_minute_source(&[0, 60, 120], Some(0), Some(120), Some(60));
+    let reversed =
+        tr_strategy::inspect_one_minute_source(&[0, 60, 120], Some(0), Some(120), Some(60));
     assert!(!reversed.valid);
 
     let malformed = [
@@ -138,10 +146,22 @@ fn one_minute_integrity_rejects_reversed_range_and_malformed_ohlcv() {
 #[test]
 fn interval_resolution_excludes_the_still_forming_bucket() {
     let bars = (0..36)
-        .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
+        .map(|i| {
+            Bar::new(
+                i * 60,
+                100.0 + i as f64,
+                101.0 + i as f64,
+                99.0 + i as f64,
+                100.5 + i as f64,
+                1.0,
+            )
+        })
         .collect::<Vec<_>>();
     let completed = resolve_interval_bars(&bars, None, 35);
-    assert_eq!(completed.iter().map(|bar| bar.ts).collect::<Vec<_>>(), vec![0]);
+    assert_eq!(
+        completed.iter().map(|bar| bar.ts).collect::<Vec<_>>(),
+        vec![0]
+    );
     assert!(completed.iter().all(|bar| bar.ts < 2100));
 }
 
@@ -176,7 +196,10 @@ fn validation_requires_the_documented_minimum_trade_sample() {
         ending_equity: 110.0,
         funding_pnl: 0.0,
     };
-    let baseline = BacktestResult { total_return_pct: 0.0, ..candidate.clone() };
+    let baseline = BacktestResult {
+        total_return_pct: 0.0,
+        ..candidate.clone()
+    };
     // Four completed campaigns are required by the hard promotion rule.
     assert!(evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
 }
@@ -202,8 +225,16 @@ fn promotion_gate_has_an_explicit_three_vs_four_campaign_boundary() {
     };
     let mut baseline = make_result(Vec::new());
     baseline.total_return_pct = 0.0;
-    let three = make_result((0..3).map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0)).collect());
-    let four = make_result((0..4).map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0)).collect());
+    let three = make_result(
+        (0..3)
+            .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
+            .collect(),
+    );
+    let four = make_result(
+        (0..4)
+            .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
+            .collect(),
+    );
     assert!(!evaluate_promotion_gate(&three, &baseline, 1).allowed);
     let gate = evaluate_promotion_gate(&four, &baseline, 1);
     assert!(gate.allowed, "{}", gate.reason);
@@ -241,26 +272,50 @@ fn paper_adapter_incremental_and_restart_replay_match_uninterrupted_run() {
         })
         .collect::<Vec<_>>();
     let params = tr_strategy::AlternativeGridParams::default();
-    let mut uninterrupted =
-        tr_strategy::alternative_paper::AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006)
-            .unwrap();
-    let (expected, _) = uninterrupted.on_completed_event_stream("BTCUSDT", &candles).unwrap();
+    let mut uninterrupted = tr_strategy::alternative_paper::AlternativePaperAdapter::new(
+        params.clone(),
+        1_000.0,
+        0.95,
+        2.0,
+        0.0006,
+    )
+    .unwrap();
+    let (expected, _) = uninterrupted
+        .on_completed_event_stream("BTCUSDT", &candles)
+        .unwrap();
 
     let split = 40;
-    let mut resumed =
-        tr_strategy::alternative_paper::AlternativePaperAdapter::new(params.clone(), 1_000.0, 0.95, 2.0, 0.0006)
-            .unwrap();
-    let (mut actual, _) = resumed.on_completed_event_stream("BTCUSDT", &candles[..split]).unwrap();
-    assert!(actual.iter().all(|event| event.reason.as_deref() != Some("END_OF_DATA")));
-    let (tail, _) = resumed.on_completed_event_stream("BTCUSDT", &candles).unwrap();
+    let mut resumed = tr_strategy::alternative_paper::AlternativePaperAdapter::new(
+        params.clone(),
+        1_000.0,
+        0.95,
+        2.0,
+        0.0006,
+    )
+    .unwrap();
+    let (mut actual, _) = resumed
+        .on_completed_event_stream("BTCUSDT", &candles[..split])
+        .unwrap();
+    assert!(
+        actual
+            .iter()
+            .all(|event| event.reason.as_deref() != Some("END_OF_DATA"))
+    );
+    let (tail, _) = resumed
+        .on_completed_event_stream("BTCUSDT", &candles)
+        .unwrap();
     actual.extend(tail);
     assert_eq!(actual, expected);
 
     // A process restart reconstructs from the persisted candle history; the
     // fresh adapter must produce the same event stream as the old process.
-    let mut restarted =
-        tr_strategy::alternative_paper::AlternativePaperAdapter::new(params, 1_000.0, 0.95, 2.0, 0.0006).unwrap();
-    let (after_restart, _) = restarted.on_completed_event_stream("BTCUSDT", &candles).unwrap();
+    let mut restarted = tr_strategy::alternative_paper::AlternativePaperAdapter::new(
+        params, 1_000.0, 0.95, 2.0, 0.0006,
+    )
+    .unwrap();
+    let (after_restart, _) = restarted
+        .on_completed_event_stream("BTCUSDT", &candles)
+        .unwrap();
     assert_eq!(after_restart, expected);
 }
 
@@ -308,8 +363,13 @@ fn interval_evidence_preserves_symbol_identity() {
     let _ = std::fs::remove_dir_all(&root);
     tr_strategy::storage::save_interval_evidence(&root, "ETHUSDT", &result).unwrap();
     let conn = rusqlite::Connection::open(root.join("bars.sqlite3")).unwrap();
-    let stored: String =
-        conn.query_row("SELECT symbol FROM interval_evidence WHERE interval = 35", [], |row| row.get(0)).unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT symbol FROM interval_evidence WHERE interval = 35",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(stored, "ETHUSDT");
     let _ = std::fs::remove_dir_all(root);
 }
@@ -334,27 +394,52 @@ fn registered_hypotheses_require_trade_count_and_improvement() {
     };
     let mut improved = baseline.clone();
     improved.total_return_pct = 2.0;
-    assert_eq!(select_validated_hypothesis(&[(hs[0], improved.clone())], &baseline), Some(hs[0]));
+    assert_eq!(
+        select_validated_hypothesis(&[(hs[0], improved.clone())], &baseline),
+        Some(hs[0])
+    );
     improved.total_trades = 19;
-    assert_eq!(select_validated_hypothesis(&[(hs[0], improved)], &baseline), None);
+    assert_eq!(
+        select_validated_hypothesis(&[(hs[0], improved)], &baseline),
+        None
+    );
 }
 
 #[test]
 fn forming_aggregate_bucket_is_not_research_input() {
     let bars = (0..36)
-        .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
+        .map(|i| {
+            Bar::new(
+                i * 60,
+                100.0 + i as f64,
+                101.0 + i as f64,
+                99.0 + i as f64,
+                100.5 + i as f64,
+                1.0,
+            )
+        })
         .collect::<Vec<_>>();
     let completed = resolve_interval_bars(&bars, None, 35);
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0].ts, 0);
     assert_eq!(completed[0].close, 134.5);
-    assert_eq!(aggregate_bars(&bars, 35).len(), 2, "raw aggregation may contain the forming bucket");
-    assert_eq!(tr_strategy::normalize_strategy_interval(7), 35, "legacy intervals cannot become production evidence");
+    assert_eq!(
+        aggregate_bars(&bars, 35).len(),
+        2,
+        "raw aggregation may contain the forming bucket"
+    );
+    assert_eq!(
+        tr_strategy::normalize_strategy_interval(7),
+        35,
+        "legacy intervals cannot become production evidence"
+    );
 }
 
 #[test]
 fn interval_resolution_fails_closed_on_non_continuous_one_minute_source() {
-    let complete = (0..36).map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1.0)).collect::<Vec<_>>();
+    let complete = (0..36)
+        .map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1.0))
+        .collect::<Vec<_>>();
     assert!(!resolve_interval_bars(&complete, None, 35).is_empty());
 
     let mut missing = complete.clone();
@@ -372,8 +457,19 @@ fn interval_resolution_fails_closed_on_non_continuous_one_minute_source() {
 
 #[test]
 fn btc_replay_rejects_non_production_intervals() {
-    let bars = (0..80).map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1_000.0)).collect::<Vec<_>>();
-    let result = run_backtest("BTCUSDT", 7, &bars, &StrategyParams::default(), 100.0, 0.95, 0.0, 0.0);
+    let bars = (0..80)
+        .map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1_000.0))
+        .collect::<Vec<_>>();
+    let result = run_backtest(
+        "BTCUSDT",
+        7,
+        &bars,
+        &StrategyParams::default(),
+        100.0,
+        0.95,
+        0.0,
+        0.0,
+    );
     assert_eq!(result.total_trades, 0);
     assert_eq!(result.ending_equity, 100.0);
 }
@@ -401,12 +497,21 @@ fn completed_signal_is_filled_only_on_the_next_candle() {
 
 #[test]
 fn current_long_only_promotion_contract_is_explicit() {
-    const { assert!(LONG_ONLY, "paper execution is currently hard-configured long-only") };
+    const {
+        assert!(
+            LONG_ONLY,
+            "paper execution is currently hard-configured long-only"
+        )
+    };
     assert_eq!(&STRATEGY_INTERVALS, &[35]);
 
     let base = StrategyParams::default();
     let candidates = generate_technical_informed_candidates(64, &base, None, &[]);
-    assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
+    assert!(
+        candidates
+            .iter()
+            .all(|p| p.direction == TradeDirection::Long)
+    );
 }
 
 #[test]
@@ -416,7 +521,8 @@ fn long_project_template_and_runtime_contract_are_long_only() {
         "/../../strategies/US-BTCUSDT/paper.template.json"
     ))
     .expect("long paper template must be present");
-    let json: serde_json::Value = serde_json::from_str(&template).expect("template must be valid JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&template).expect("template must be valid JSON");
     assert_eq!(json["params"]["direction"], "long");
     assert_eq!(json["params"]["trading_mode"], "long_only");
     const { assert!(LONG_ONLY) };
@@ -438,8 +544,22 @@ fn optimizer_entry_mask_is_respected_without_changing_core_signal_logic() {
     let params = StrategyParams::default();
     let mask_true = vec![true; bars.len()];
     let mask_false = vec![false; bars.len()];
-    let all_true = run_backtest_range("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_true, None, None);
-    let all_false = run_backtest_range("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_false, None, None);
+    let all_true = run_backtest_range(
+        "BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_true, None, None,
+    );
+    let all_false = run_backtest_range(
+        "BTCUSDT",
+        35,
+        &bars,
+        &params,
+        100.0,
+        0.95,
+        0.0,
+        0.0,
+        &mask_false,
+        None,
+        None,
+    );
     assert!(all_true.total_trades > all_false.total_trades);
     assert!(all_true.ending_equity >= all_false.ending_equity);
     assert!(all_true.trades.len() > all_false.trades.len());
@@ -455,7 +575,16 @@ fn zero_commission_uses_vip0_taker_fee_in_production_replay() {
         .collect::<Vec<_>>();
     let params = StrategyParams::default();
     let implicit = run_backtest("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0);
-    let explicit = run_backtest("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, tr_data::TAKER_FEE_RATE);
+    let explicit = run_backtest(
+        "BTCUSDT",
+        35,
+        &bars,
+        &params,
+        100.0,
+        0.95,
+        0.0,
+        tr_data::TAKER_FEE_RATE,
+    );
     assert_eq!(implicit.trades.len(), explicit.trades.len());
     assert!((implicit.ending_equity - explicit.ending_equity).abs() < 1e-9);
     assert!((implicit.total_return_pct - explicit.total_return_pct).abs() < 1e-9);
@@ -472,17 +601,20 @@ fn canonical_replay_delegates_exactly_to_long_state_machine() {
     let params = StrategyParams::default();
     let mask = vec![true; bars.len()];
     let direct = run_backtest("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0);
-    let replay = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask, None, None);
+    let replay = run_backtest_range(
+        "BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask, None, None,
+    );
     assert_eq!(direct.total_trades, replay.total_trades);
     assert_eq!(direct.trades.len(), replay.trades.len());
     assert!((direct.ending_equity - replay.ending_equity).abs() < 1e-9);
     assert!((direct.total_return_pct - replay.total_return_pct).abs() < 1e-9);
-    assert!(
-        direct
-            .trades
-            .iter()
-            .all(|trade| { trade.strategy_snapshot.as_ref().and_then(|snapshot| snapshot.signal_time).is_some() })
-    );
+    assert!(direct.trades.iter().all(|trade| {
+        trade
+            .strategy_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.signal_time)
+            .is_some()
+    }));
 }
 
 #[test]
@@ -549,24 +681,40 @@ fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
         })
         .collect::<Vec<_>>();
     let params = StrategyParams::default();
-    let Some(signal) = tr_strategy::evaluate_signals(&source, &params).into_iter().find(|signal| signal.long_signal)
+    let Some(signal) = tr_strategy::evaluate_signals(&source, &params)
+        .into_iter()
+        .find(|signal| signal.long_signal)
     else {
         return;
     };
-    let signal_idx = source.iter().position(|bar| bar.ts == signal.bar_time).unwrap();
+    let signal_idx = source
+        .iter()
+        .position(|bar| bar.ts == signal.bar_time)
+        .unwrap();
     let mut bars = source[..=signal_idx].to_vec();
     let last_close = bars.last().unwrap().close;
     for _ in 0..5 {
         let ts = bars.last().unwrap().ts + 60;
-        bars.push(Bar::new(ts, last_close, last_close + 0.05, last_close - 0.05, last_close, 1_000.0));
+        bars.push(Bar::new(
+            ts,
+            last_close,
+            last_close + 0.05,
+            last_close - 0.05,
+            last_close,
+            1_000.0,
+        ));
     }
     let result = run_backtest("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0);
-    assert_eq!(result.trades.last().map(|trade| trade.reason.as_str()), Some("END_OF_DATA"));
+    assert_eq!(
+        result.trades.last().map(|trade| trade.reason.as_str()),
+        Some("END_OF_DATA")
+    );
 }
 
 #[test]
 fn source_integrity_fails_closed_on_duplicates_and_gaps() {
-    let report = tr_strategy::inspect_one_minute_source(&[60, 120, 120, 300], Some(0), Some(120), Some(300));
+    let report =
+        tr_strategy::inspect_one_minute_source(&[60, 120, 120, 300], Some(0), Some(120), Some(300));
     assert!(!report.valid);
     assert_eq!(report.duplicate_timestamps, vec![120]);
     assert_eq!(report.missing_minutes, vec![180, 240]);
@@ -575,7 +723,8 @@ fn source_integrity_fails_closed_on_duplicates_and_gaps() {
 
 #[test]
 fn source_integrity_accepts_continuous_one_minute_data() {
-    let report = tr_strategy::inspect_one_minute_source(&[60, 120, 180, 240], None, Some(120), Some(240));
+    let report =
+        tr_strategy::inspect_one_minute_source(&[60, 120, 180, 240], None, Some(120), Some(240));
     assert!(report.valid);
     assert_eq!(report.interval_seconds, 60);
 }
@@ -594,7 +743,10 @@ fn source_integrity_rejects_invalid_ohlcv_rows_before_aggregation() {
 
 #[test]
 fn source_integrity_rejects_nonpositive_ohlcv_prices() {
-    let bars = vec![Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1_000.0), Bar::new(60, 100.0, 101.0, 99.0, -1.0, 1_000.0)];
+    let bars = vec![
+        Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1_000.0),
+        Bar::new(60, 100.0, 101.0, 99.0, -1.0, 1_000.0),
+    ];
     let report = tr_strategy::inspect_one_minute_bars(&bars, Some(0), Some(60), Some(120));
     assert!(!report.valid);
     assert_eq!(report.invalid_rows, vec![60]);

@@ -16,7 +16,11 @@ pub fn rsi(closes: &[f64], n: usize) -> Vec<f64> {
             return out;
         }
         let value = |g: f64, l: f64| {
-            if l == 0.0 { if g == 0.0 { 50.0 } else { 100.0 } } else { 100.0 - 100.0 / (1.0 + g / l) }
+            if l == 0.0 {
+                if g == 0.0 { 50.0 } else { 100.0 }
+            } else {
+                100.0 - 100.0 / (1.0 + g / l)
+            }
         };
         let (mut ag, mut al) = (0.0, 0.0);
         for i in 1..=n {
@@ -55,7 +59,12 @@ struct Ema {
 
 impl Ema {
     fn new(n: usize) -> Self {
-        Self { n, alpha: 2.0 / (n as f64 + 1.0), seen: 0, acc: 0.0 }
+        Self {
+            n,
+            alpha: 2.0 / (n as f64 + 1.0),
+            seen: 0,
+            acc: 0.0,
+        }
     }
 
     /// Feed one value; returns the EMA once `n` values have been seen.
@@ -81,7 +90,11 @@ pub fn macd(closes: &[f64], fast: usize, slow: usize, signal: usize) -> Macd {
     let mut sig = vec![f64::NAN; len];
     let mut histogram = vec![f64::NAN; len];
     if fast == 0 || slow == 0 || signal == 0 {
-        return Macd { macd: line, signal: sig, histogram };
+        return Macd {
+            macd: line,
+            signal: sig,
+            histogram,
+        };
     }
     let (mut ef, mut es, mut eg) = (Ema::new(fast), Ema::new(slow), Ema::new(signal));
     for (i, &c) in closes.iter().enumerate() {
@@ -95,19 +108,29 @@ pub fn macd(closes: &[f64], fast: usize, slow: usize, signal: usize) -> Macd {
             histogram[i] = m - g;
         }
     }
-    Macd { macd: line, signal: sig, histogram }
+    Macd {
+        macd: line,
+        signal: sig,
+        histogram,
+    }
 }
 
 /// A line with an EMA signal and their difference.
 fn with_signal(line: Vec<f64>, n: usize) -> Macd {
     let signal = ema(&line, n);
     let histogram = zip(&line, &signal, |a, b| a - b);
-    Macd { macd: line, signal, histogram }
+    Macd {
+        macd: line,
+        signal,
+        histogram,
+    }
 }
 
 /// Percentage price oscillator: (fast EMA − slow EMA) / slow EMA × 100, with signal.
 pub fn ppo(values: &[f64], fast: usize, slow: usize, signal: usize) -> Macd {
-    let line = zip(&ema(values, fast), &ema(values, slow), |f, s| ratio(f - s, s, 0.0) * 100.0);
+    let line = zip(&ema(values, fast), &ema(values, slow), |f, s| {
+        ratio(f - s, s, 0.0) * 100.0
+    });
     with_signal(line, signal)
 }
 
@@ -119,7 +142,13 @@ pub fn apo(values: &[f64], fast: usize, slow: usize) -> Vec<f64> {
 /// Rate of change in percent over `n` bars.
 pub fn roc(values: &[f64], n: usize) -> Vec<f64> {
     (0..values.len())
-        .map(|i| if i >= n { ratio(values[i] - values[i - n], values[i - n], NAN) * 100.0 } else { NAN })
+        .map(|i| {
+            if i >= n {
+                ratio(values[i] - values[i - n], values[i - n], NAN) * 100.0
+            } else {
+                NAN
+            }
+        })
         .collect()
 }
 
@@ -138,7 +167,9 @@ pub struct Stoch {
 /// Raw stochastic: where `close` sits in the `n`-bar high/low range, 0..100 (50 when flat).
 fn stoch_raw(high: &[f64], low: &[f64], close: &[f64], n: usize) -> Vec<f64> {
     let (hh, ll) = (highest(high, n), lowest(low, n));
-    (0..close.len()).map(|i| 100.0 * ratio(close[i] - ll[i], hh[i] - ll[i], 0.5)).collect()
+    (0..close.len())
+        .map(|i| 100.0 * ratio(close[i] - ll[i], hh[i] - ll[i], 0.5))
+        .collect()
 }
 
 /// Stochastic oscillator: %K = SMA(raw, `smooth_k`), %D = SMA(%K, `d`).
@@ -164,7 +195,11 @@ pub fn cci(values: &[f64], n: usize) -> Vec<f64> {
             if m[i].is_nan() {
                 return NAN;
             }
-            let md = values[i + 1 - n..=i].iter().map(|v| (v - m[i]).abs()).sum::<f64>() / n as f64;
+            let md = values[i + 1 - n..=i]
+                .iter()
+                .map(|v| (v - m[i]).abs())
+                .sum::<f64>()
+                / n as f64;
             ratio(values[i] - m[i], 0.015 * md, 0.0)
         })
         .collect()
@@ -172,17 +207,26 @@ pub fn cci(values: &[f64], n: usize) -> Vec<f64> {
 
 /// Williams %R: −100 (at the `n`-bar low) to 0 (at the high).
 pub fn williams_r(o: &Ohlcv, n: usize) -> Vec<f64> {
-    stoch_raw(&o.high, &o.low, &o.close, n).into_iter().map(|k| k - 100.0).collect()
+    stoch_raw(&o.high, &o.low, &o.close, n)
+        .into_iter()
+        .map(|k| k - 100.0)
+        .collect()
 }
 
 /// Ultimate oscillator: buying pressure over true range on three horizons, weighted 4:2:1.
 pub fn ultimate(o: &Ohlcv, a: usize, b: usize, c: usize) -> Vec<f64> {
     let prev = |i: usize| ago(&o.close, i, 1);
-    let bp: Vec<f64> = (0..o.len()).map(|i| o.close[i] - o.low[i].min(prev(i))).collect();
-    let tr: Vec<f64> = (0..o.len()).map(|i| o.high[i].max(prev(i)) - o.low[i].min(prev(i))).collect();
+    let bp: Vec<f64> = (0..o.len())
+        .map(|i| o.close[i] - o.low[i].min(prev(i)))
+        .collect();
+    let tr: Vec<f64> = (0..o.len())
+        .map(|i| o.high[i].max(prev(i)) - o.low[i].min(prev(i)))
+        .collect();
     let avg = |n| zip(&sum(&bp, n), &sum(&tr, n), |p, t| ratio(p, t, 0.0));
     let (x, y, z) = (avg(a), avg(b), avg(c));
-    (0..o.len()).map(|i| 100.0 * (4.0 * x[i] + 2.0 * y[i] + z[i]) / 7.0).collect()
+    (0..o.len())
+        .map(|i| 100.0 * (4.0 * x[i] + 2.0 * y[i] + z[i]) / 7.0)
+        .collect()
 }
 
 /// Awesome oscillator: SMA(median price, `fast`) − SMA(median price, `slow`).
@@ -223,33 +267,50 @@ pub fn kst(values: &[f64], roc_n: [usize; 4], sma_n: [usize; 4], signal: usize) 
     }
     let signal = sma(&line, signal);
     let histogram = zip(&line, &signal, |a, b| a - b);
-    Macd { macd: line, signal, histogram }
+    Macd {
+        macd: line,
+        signal,
+        histogram,
+    }
 }
 
 /// Up and down moves (`max(Δ, 0)`, `max(−Δ, 0)`) of `values` over `k` bars.
 fn moves(values: &[f64], k: usize) -> (Vec<f64>, Vec<f64>) {
     let ch = change(values, k);
-    let up = ch.iter().map(|c| if c.is_nan() { NAN } else { c.max(0.0) }).collect();
-    let dn = ch.iter().map(|c| if c.is_nan() { NAN } else { (-c).max(0.0) }).collect();
+    let up = ch
+        .iter()
+        .map(|c| if c.is_nan() { NAN } else { c.max(0.0) })
+        .collect();
+    let dn = ch
+        .iter()
+        .map(|c| if c.is_nan() { NAN } else { (-c).max(0.0) })
+        .collect();
     (up, dn)
 }
 
 /// Chande momentum oscillator, −100..100.
 pub fn cmo(values: &[f64], n: usize) -> Vec<f64> {
     let (up, dn) = moves(values, 1);
-    zip(&sum(&up, n), &sum(&dn, n), |u, d| 100.0 * ratio(u - d, u + d, 0.0))
+    zip(&sum(&up, n), &sum(&dn, n), |u, d| {
+        100.0 * ratio(u - d, u + d, 0.0)
+    })
 }
 
 /// Detrended price oscillator: close − SMA(n) from n/2 + 1 bars ago.
 pub fn dpo(values: &[f64], n: usize) -> Vec<f64> {
     let m = sma(values, n);
     let back = n / 2 + 1;
-    (0..values.len()).map(|i| values[i] - ago(&m, i, back)).collect()
+    (0..values.len())
+        .map(|i| values[i] - ago(&m, i, back))
+        .collect()
 }
 
 /// Coppock curve: WMA(ROC(long) + ROC(short), `n`).
 pub fn coppock(values: &[f64], n: usize, long: usize, short: usize) -> Vec<f64> {
-    wma(&zip(&roc(values, long), &roc(values, short), |a, b| a + b), n)
+    wma(
+        &zip(&roc(values, long), &roc(values, short), |a, b| a + b),
+        n,
+    )
 }
 
 /// Relative vigor index: close − open over high − low, summed over `n`, with an SWMA signal.
@@ -259,7 +320,11 @@ pub fn rvgi(o: &Ohlcv, n: usize) -> Macd {
     let line = zip(&sum(&num, n), &sum(&den, n), |a, b| ratio(a, b, 0.0));
     let signal = swma(&line);
     let histogram = zip(&line, &signal, |a, b| a - b);
-    Macd { macd: line, signal, histogram }
+    Macd {
+        macd: line,
+        signal,
+        histogram,
+    }
 }
 
 /// Ehlers' Fisher transform of the median price's position in its `n`-bar range, with the
@@ -273,7 +338,8 @@ pub fn fisher(o: &Ohlcv, n: usize) -> (Vec<f64>, Vec<f64>) {
         if hh[i].is_nan() {
             continue;
         }
-        v = (0.66 * (ratio(hl2[i] - ll[i], hh[i] - ll[i], 0.5) - 0.5) + 0.67 * v).clamp(-0.999, 0.999);
+        v = (0.66 * (ratio(hl2[i] - ll[i], hh[i] - ll[i], 0.5) - 0.5) + 0.67 * v)
+            .clamp(-0.999, 0.999);
         f = 0.5 * ((1.0 + v) / (1.0 - v)).ln() + 0.5 * f;
         fish[i] = f;
     }
@@ -285,11 +351,16 @@ pub fn fisher(o: &Ohlcv, n: usize) -> (Vec<f64>, Vec<f64>) {
 /// double-smoothed over `d`, as a percentage of half the range; with an EMA signal.
 pub fn smi(o: &Ohlcv, n: usize, d: usize, signal: usize) -> Macd {
     let (hh, ll) = (highest(&o.high, n), lowest(&o.low, n));
-    let rel: Vec<f64> = (0..o.len()).map(|i| o.close[i] - (hh[i] + ll[i]) / 2.0).collect();
+    let rel: Vec<f64> = (0..o.len())
+        .map(|i| o.close[i] - (hh[i] + ll[i]) / 2.0)
+        .collect();
     let range = zip(&hh, &ll, |h, l| h - l);
     let num = ema(&ema(&rel, d), d);
     let den = ema(&ema(&range, d), d);
-    with_signal(zip(&num, &den, |a, b| ratio(a, b / 2.0, 0.0) * 100.0), signal)
+    with_signal(
+        zip(&num, &den, |a, b| ratio(a, b / 2.0, 0.0) * 100.0),
+        signal,
+    )
 }
 
 /// SMI ergodic indicator: TSI(`long`, `short`) with an EMA signal and their difference.
@@ -311,8 +382,14 @@ pub fn connors_rsi(values: &[f64], rsi_n: usize, streak_n: usize, rank_n: usize)
             0.0
         };
     }
-    let (a, b, c) = (rsi(values, rsi_n), rsi(&streak, streak_n), percent_rank(&roc(values, 1), rank_n));
-    (0..values.len()).map(|i| (a[i] + b[i] + c[i]) / 3.0).collect()
+    let (a, b, c) = (
+        rsi(values, rsi_n),
+        rsi(&streak, streak_n),
+        percent_rank(&roc(values, 1), rank_n),
+    );
+    (0..values.len())
+        .map(|i| (a[i] + b[i] + c[i]) / 3.0)
+        .collect()
 }
 
 /// Ehlers' Laguerre RSI with damping `gamma`, 0..1.
@@ -341,27 +418,37 @@ pub fn laguerre_rsi(values: &[f64], gamma: f64) -> Vec<f64> {
 /// Relative momentum index: an RSI of the change over `m` bars, Wilder-smoothed over `n`.
 pub fn rmi(values: &[f64], n: usize, m: usize) -> Vec<f64> {
     let (up, dn) = moves(values, m);
-    zip(&rma(&up, n), &rma(&dn, n), |u, d| 100.0 * ratio(u, u + d, 0.5))
+    zip(&rma(&up, n), &rma(&dn, n), |u, d| {
+        100.0 * ratio(u, u + d, 0.5)
+    })
 }
 
 /// DecisionPoint price momentum oscillator: the one-bar ROC smoothed twice with the custom
 /// 2/n factor (×10 after the first), with an EMA signal.
 pub fn pmo(values: &[f64], a: usize, b: usize, signal: usize) -> Macd {
     let r = roc(values, 1);
-    let s1: Vec<f64> = smooth(&r, a, 2.0 / a as f64).into_iter().map(|v| v * 10.0).collect();
+    let s1: Vec<f64> = smooth(&r, a, 2.0 / a as f64)
+        .into_iter()
+        .map(|v| v * 10.0)
+        .collect();
     with_signal(smooth(&s1, b, 2.0 / b as f64), signal)
 }
 
 /// Balance of power: SMA of (close − open) / (high − low).
 pub fn bop(o: &Ohlcv, n: usize) -> Vec<f64> {
-    let raw: Vec<f64> = (0..o.len()).map(|i| ratio(o.close[i] - o.open[i], o.high[i] - o.low[i], 0.0)).collect();
+    let raw: Vec<f64> = (0..o.len())
+        .map(|i| ratio(o.close[i] - o.open[i], o.high[i] - o.low[i], 0.0))
+        .collect();
     sma(&raw, n)
 }
 
 /// Elder ray: bull power (high − EMA) and bear power (low − EMA).
 pub fn elder_ray(o: &Ohlcv, n: usize) -> (Vec<f64>, Vec<f64>) {
     let e = ema(&o.close, n);
-    (zip(&o.high, &e, |h, e| h - e), zip(&o.low, &e, |l, e| l - e))
+    (
+        zip(&o.high, &e, |h, e| h - e),
+        zip(&o.low, &e, |l, e| l - e),
+    )
 }
 
 /// Bull bear power: (high − EMA) + (low − EMA).
@@ -377,21 +464,39 @@ pub fn qstick(o: &Ohlcv, n: usize) -> Vec<f64> {
 
 /// Psychological line: the percentage of up closes over `n` bars.
 pub fn psychological(values: &[f64], n: usize) -> Vec<f64> {
-    let up: Vec<f64> =
-        (0..values.len()).map(|i| if i == 0 { NAN } else { f64::from(values[i] > values[i - 1]) }).collect();
-    sum(&up, n).into_iter().map(|s| 100.0 * s / n as f64).collect()
+    let up: Vec<f64> = (0..values.len())
+        .map(|i| {
+            if i == 0 {
+                NAN
+            } else {
+                f64::from(values[i] > values[i - 1])
+            }
+        })
+        .collect();
+    sum(&up, n)
+        .into_iter()
+        .map(|s| 100.0 * s / n as f64)
+        .collect()
 }
 
 /// Chande forecast oscillator: percent distance of the close from its `n`-bar regression.
 pub fn cfo(values: &[f64], n: usize) -> Vec<f64> {
-    zip(values, &linreg(values, n), |c, l| 100.0 * ratio(c - l, c, 0.0))
+    zip(values, &linreg(values, n), |c, l| {
+        100.0 * ratio(c - l, c, 0.0)
+    })
 }
 
 /// Intraday momentum index: an RSI of open-to-close moves, 0..100.
 pub fn imi(o: &Ohlcv, n: usize) -> Vec<f64> {
-    let gains: Vec<f64> = (0..o.len()).map(|i| (o.close[i] - o.open[i]).max(0.0)).collect();
-    let losses: Vec<f64> = (0..o.len()).map(|i| (o.open[i] - o.close[i]).max(0.0)).collect();
-    zip(&sum(&gains, n), &sum(&losses, n), |g, l| 100.0 * ratio(g, g + l, 0.5))
+    let gains: Vec<f64> = (0..o.len())
+        .map(|i| (o.close[i] - o.open[i]).max(0.0))
+        .collect();
+    let losses: Vec<f64> = (0..o.len())
+        .map(|i| (o.open[i] - o.close[i]).max(0.0))
+        .collect();
+    zip(&sum(&gains, n), &sum(&losses, n), |g, l| {
+        100.0 * ratio(g, g + l, 0.5)
+    })
 }
 
 /// Schaff trend cycle: a twice-stochasticised, half-smoothed MACD(`fast`, `slow`) over a
@@ -412,7 +517,11 @@ pub fn stc(values: &[f64], cycle: usize, fast: usize, slow: usize) -> Vec<f64> {
             } else if raw.is_nan() {
                 raw = 0.0;
             }
-            sm = if sm.is_nan() { raw } else { sm + 0.5 * (raw - sm) };
+            sm = if sm.is_nan() {
+                raw
+            } else {
+                sm + 0.5 * (raw - sm)
+            };
             out[i] = sm;
         }
         out
@@ -429,7 +538,11 @@ pub fn center_of_gravity(values: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
             num += (k + 1) as f64 * values[i - k];
             den += values[i - k];
         }
-        cg[i] = if den != 0.0 { -num / den + (n as f64 + 1.0) / 2.0 } else { 0.0 };
+        cg[i] = if den != 0.0 {
+            -num / den + (n as f64 + 1.0) / 2.0
+        } else {
+            0.0
+        };
     }
     let signal = (0..cg.len()).map(|i| ago(&cg, i, 1)).collect();
     (cg, signal)
@@ -437,7 +550,10 @@ pub fn center_of_gravity(values: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 
 /// Inverse Fisher transform of RSI(`rsi_n`), WMA-smoothed over `n`, −1..1.
 pub fn ift_rsi(values: &[f64], rsi_n: usize, n: usize) -> Vec<f64> {
-    let v: Vec<f64> = rsi(values, rsi_n).into_iter().map(|r| 0.1 * (r - 50.0)).collect();
+    let v: Vec<f64> = rsi(values, rsi_n)
+        .into_iter()
+        .map(|r| 0.1 * (r - 50.0))
+        .collect();
     wma(&v, n).into_iter().map(f64::tanh).collect()
 }
 
@@ -445,7 +561,9 @@ pub fn ift_rsi(values: &[f64], rsi_n: usize, n: usize) -> Vec<f64> {
 pub fn pgo(o: &Ohlcv, n: usize) -> Vec<f64> {
     let m = sma(&o.close, n);
     let atr = ema(&true_range(o), n);
-    (0..o.len()).map(|i| ratio(o.close[i] - m[i], atr[i], 0.0)).collect()
+    (0..o.len())
+        .map(|i| ratio(o.close[i] - m[i], atr[i], 0.0))
+        .collect()
 }
 
 /// QQE: RSI smoothed over `smooth` bars and a trailing level `factor` times its smoothed
@@ -453,8 +571,13 @@ pub fn pgo(o: &Ohlcv, n: usize) -> Vec<f64> {
 pub fn qqe(values: &[f64], rsi_n: usize, smooth: usize, factor: f64) -> (Vec<f64>, Vec<f64>) {
     let line = ema(&rsi(values, rsi_n), smooth);
     let wilders = (2 * rsi_n).saturating_sub(1).max(1);
-    let atr: Vec<f64> = (0..line.len()).map(|i| (line[i] - ago(&line, i, 1)).abs()).collect();
-    let dar: Vec<f64> = ema(&ema(&atr, wilders), wilders).into_iter().map(|v| v * factor).collect();
+    let atr: Vec<f64> = (0..line.len())
+        .map(|i| (line[i] - ago(&line, i, 1)).abs())
+        .collect();
+    let dar: Vec<f64> = ema(&ema(&atr, wilders), wilders)
+        .into_iter()
+        .map(|v| v * factor)
+        .collect();
     let mut trail = vec![NAN; line.len()];
     let (mut long, mut short, mut trend) = (NAN, NAN, 1);
     let mut prev = NAN;
@@ -465,8 +588,16 @@ pub fn qqe(values: &[f64], rsi_n: usize, smooth: usize, factor: f64) -> (Vec<f64
         }
         let (nl, ns) = (r - d, r + d);
         let (pl, ps) = (long, short);
-        long = if !pl.is_nan() && prev > pl && r > pl { pl.max(nl) } else { nl };
-        short = if !ps.is_nan() && prev < ps && r < ps { ps.min(ns) } else { ns };
+        long = if !pl.is_nan() && prev > pl && r > pl {
+            pl.max(nl)
+        } else {
+            nl
+        };
+        short = if !ps.is_nan() && prev < ps && r < ps {
+            ps.min(ns)
+        } else {
+            ns
+        };
         if !ps.is_nan() && prev <= ps && r > ps {
             trend = 1;
         } else if !pl.is_nan() && prev >= pl && r < pl {
@@ -484,7 +615,9 @@ pub fn wavetrend(o: &Ohlcv, n1: usize, n2: usize) -> (Vec<f64>, Vec<f64>) {
     let ap = o.hlc3();
     let esa = ema(&ap, n1);
     let dev = ema(&zip(&ap, &esa, |a, e| (a - e).abs()), n1);
-    let ci: Vec<f64> = (0..ap.len()).map(|i| ratio(ap[i] - esa[i], 0.015 * dev[i], 0.0)).collect();
+    let ci: Vec<f64> = (0..ap.len())
+        .map(|i| ratio(ap[i] - esa[i], 0.015 * dev[i], 0.0))
+        .collect();
     let wt1 = ema(&ci, n2);
     let wt2 = sma(&wt1, 4);
     (wt1, wt2)
@@ -495,14 +628,16 @@ pub fn cyber_cycle(values: &[f64], alpha: f64) -> (Vec<f64>, Vec<f64>) {
     let cycle = from_first(values, |p| {
         let a = alpha;
         let pr = |i: usize, k: usize| if i >= k { p[i - k] } else { p[0] };
-        let sm: Vec<f64> =
-            (0..p.len()).map(|i| (pr(i, 0) + 2.0 * pr(i, 1) + 2.0 * pr(i, 2) + pr(i, 3)) / 6.0).collect();
+        let sm: Vec<f64> = (0..p.len())
+            .map(|i| (pr(i, 0) + 2.0 * pr(i, 1) + 2.0 * pr(i, 2) + pr(i, 3)) / 6.0)
+            .collect();
         let mut c = vec![0.0; p.len()];
         for i in 0..p.len() {
             c[i] = if i < 7 {
                 (pr(i, 0) - 2.0 * pr(i, 1) + pr(i, 2)) / 4.0
             } else {
-                (1.0 - 0.5 * a).powi(2) * (sm[i] - 2.0 * sm[i - 1] + sm[i - 2]) + 2.0 * (1.0 - a) * c[i - 1]
+                (1.0 - 0.5 * a).powi(2) * (sm[i] - 2.0 * sm[i - 1] + sm[i - 2])
+                    + 2.0 * (1.0 - a) * c[i - 1]
                     - (1.0 - a).powi(2) * c[i - 2]
             };
         }
@@ -522,7 +657,13 @@ pub fn disparity(values: &[f64], n: usize) -> Vec<f64> {
 pub fn pfe(values: &[f64], n: usize, smoothing: usize) -> Vec<f64> {
     let k = n as f64;
     let step: Vec<f64> = (0..values.len())
-        .map(|i| if i == 0 { NAN } else { ((values[i] - values[i - 1]).powi(2) + 1.0).sqrt() })
+        .map(|i| {
+            if i == 0 {
+                NAN
+            } else {
+                ((values[i] - values[i - 1]).powi(2) + 1.0).sqrt()
+            }
+        })
         .collect();
     let path = sum(&step, n);
     let raw: Vec<f64> = (0..values.len())
@@ -543,7 +684,13 @@ pub fn efficiency_ratio(values: &[f64], n: usize) -> Vec<f64> {
     let step: Vec<f64> = change(values, 1).into_iter().map(f64::abs).collect();
     let path = sum(&step, n);
     (0..values.len())
-        .map(|i| if i >= n { ratio((values[i] - values[i - n]).abs(), path[i], 0.0) } else { NAN })
+        .map(|i| {
+            if i >= n {
+                ratio((values[i] - values[i - n]).abs(), path[i], 0.0)
+            } else {
+                NAN
+            }
+        })
         .collect()
 }
 
@@ -557,8 +704,11 @@ mod tests {
     }
 
     fn ohlcv(rows: &[(f64, f64, f64, f64)]) -> Ohlcv {
-        let bars: Vec<Bar> =
-            rows.iter().enumerate().map(|(i, r)| Bar::new(i as i64, r.0, r.1, r.2, r.3, 100.0)).collect();
+        let bars: Vec<Bar> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Bar::new(i as i64, r.0, r.1, r.2, r.3, 100.0))
+            .collect();
         Ohlcv::new(&bars)
     }
 
@@ -575,7 +725,11 @@ mod tests {
     #[test]
     fn stochastic_and_williams_hand_computed() {
         // 3-bar window: HH 12, LL 8, close 11 → raw 75, %R −25.
-        let o = ohlcv(&[(9.0, 10.0, 8.0, 9.0), (10.0, 12.0, 9.0, 11.0), (11.0, 11.5, 10.0, 11.0)]);
+        let o = ohlcv(&[
+            (9.0, 10.0, 8.0, 9.0),
+            (10.0, 12.0, 9.0, 11.0),
+            (11.0, 11.5, 10.0, 11.0),
+        ]);
         let s = stochastic(&o, 3, 1, 1);
         assert!(near(s.k[2], 75.0) && near(s.d[2], 75.0));
         assert!(near(williams_r(&o, 3)[2], -25.0));
@@ -601,9 +755,15 @@ mod tests {
         assert!(near(roc(c, 9)[50], (c[50] / c[41] - 1.0) * 100.0));
         assert!(near(momentum(c, 10)[50], c[50] - c[40]));
         let hl2 = o.hl2();
-        assert!(near(awesome(&o, 5, 34)[100], sma(&hl2, 5)[100] - sma(&hl2, 34)[100]));
+        assert!(near(
+            awesome(&o, 5, 34)[100],
+            sma(&hl2, 5)[100] - sma(&hl2, 34)[100]
+        ));
         let ao = awesome(&o, 5, 34);
-        assert!(near(accelerator(&o, 5, 34, 5)[100], ao[100] - sma(&ao, 5)[100]));
+        assert!(near(
+            accelerator(&o, 5, 34, 5)[100],
+            ao[100] - sma(&ao, 5)[100]
+        ));
         let b = bull_bear_power(&o, 13);
         let (bull, bear) = elder_ray(&o, 13);
         assert!(near(b[90], bull[90] + bear[90]));
@@ -632,7 +792,10 @@ mod tests {
         for (k, (v, lo, hi)) in checks.iter().enumerate() {
             let finite: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
             assert!(finite.len() > 300, "check {k} has {} values", finite.len());
-            assert!(finite.iter().all(|x| *x >= lo - 1e-9 && *x <= hi + 1e-9), "check {k} out of range");
+            assert!(
+                finite.iter().all(|x| *x >= lo - 1e-9 && *x <= hi + 1e-9),
+                "check {k} out of range"
+            );
         }
     }
 

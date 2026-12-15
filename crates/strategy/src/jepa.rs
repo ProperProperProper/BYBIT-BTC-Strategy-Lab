@@ -123,7 +123,11 @@ pub struct JepaSalience {
 
 impl Default for JepaSalience {
     fn default() -> Self {
-        Self { weights: [0.0; FEATURE_COUNT], confidence: 0.0, observations: 0 }
+        Self {
+            weights: [0.0; FEATURE_COUNT],
+            confidence: 0.0,
+            observations: 0,
+        }
     }
 }
 
@@ -155,7 +159,9 @@ impl Default for JepaState {
 }
 
 fn valid_bar(bar: &Bar) -> bool {
-    [bar.open, bar.high, bar.low, bar.close, bar.volume].iter().all(|value| value.is_finite())
+    [bar.open, bar.high, bar.low, bar.close, bar.volume]
+        .iter()
+        .all(|value| value.is_finite())
         && bar.open > 0.0
         && bar.high > 0.0
         && bar.low > 0.0
@@ -169,7 +175,9 @@ fn valid_prefix(candles: &[Bar]) -> bool {
 }
 
 fn true_range(previous: &Bar, current: &Bar) -> f64 {
-    (current.high - current.low).max((current.high - previous.close).abs()).max((current.low - previous.close).abs())
+    (current.high - current.low)
+        .max((current.high - previous.close).abs())
+        .max((current.low - previous.close).abs())
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -189,7 +197,11 @@ fn standard_deviation(values: &[f64], average: f64) -> f64 {
     if values.len() < 2 {
         return 0.0;
     }
-    let variance = values.iter().map(|value| (value - average).powi(2)).sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| (value - average).powi(2))
+        .sum::<f64>()
+        / values.len() as f64;
     variance.max(0.0).sqrt()
 }
 
@@ -197,14 +209,19 @@ fn ema(closes: impl Iterator<Item = f64>, period: usize) -> Option<f64> {
     let values: Vec<f64> = closes.collect();
     let first = *values.first()?;
     let alpha = 2.0 / (period.max(1) as f64 + 1.0);
-    Some(values.into_iter().skip(1).fold(first, |previous, close| alpha * close + (1.0 - alpha) * previous))
+    Some(values.into_iter().skip(1).fold(first, |previous, close| {
+        alpha * close + (1.0 - alpha) * previous
+    }))
 }
 
 fn session_vwap(candles: &[Bar], latest: &Bar) -> Option<f64> {
     let session = latest.ts.div_euclid(86_400);
     let mut weighted = 0.0;
     let mut volume = 0.0;
-    for candle in candles.iter().filter(|candle| candle.ts.div_euclid(86_400) == session) {
+    for candle in candles
+        .iter()
+        .filter(|candle| candle.ts.div_euclid(86_400) == session)
+    {
         let typical = candle.hlc3();
         if !typical.is_finite() || typical <= 0.0 {
             return None;
@@ -252,16 +269,27 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
     }
     let current = prefix.last()?;
     let previous = prefix.get(prefix.len() - 2)?;
-    let ranges: Vec<f64> =
-        prefix.windows(2).rev().take(ATR_WINDOW).map(|window| true_range(&window[0], &window[1])).collect();
+    let ranges: Vec<f64> = prefix
+        .windows(2)
+        .rev()
+        .take(ATR_WINDOW)
+        .map(|window| true_range(&window[0], &window[1]))
+        .collect();
     let atr = mean(ranges.iter().copied())?.max(EPSILON);
     let candle_range = (current.high - current.low).max(0.0);
     let body = (current.close - current.open).abs();
     let upper_wick = (current.high - current.open.max(current.close)).max(0.0);
     let lower_wick = (current.open.min(current.close) - current.low).max(0.0);
-    let close_location = ((current.close - current.low) / candle_range.max(EPSILON)).clamp(0.0, 1.0);
+    let close_location =
+        ((current.close - current.low) / candle_range.max(EPSILON)).clamp(0.0, 1.0);
 
-    let prior_volumes: Vec<f64> = prefix.iter().rev().skip(1).take(VOLUME_WINDOW).map(|bar| bar.volume).collect();
+    let prior_volumes: Vec<f64> = prefix
+        .iter()
+        .rev()
+        .skip(1)
+        .take(VOLUME_WINDOW)
+        .map(|bar| bar.volume)
+        .collect();
     let volume_average = mean(prior_volumes.iter().copied()).unwrap_or(current.volume);
     let volume_stddev = standard_deviation(&prior_volumes, volume_average);
     let volume_zscore = if volume_stddev > EPSILON {
@@ -275,13 +303,15 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
     };
 
     // The channel explicitly excludes the current candle's high and low.
-    let prior_channel =
-        prefix.iter().rev().skip(1).take(DONCHIAN_WINDOW).fold(None, |bounds: Option<(f64, f64)>, candle| {
+    let prior_channel = prefix.iter().rev().skip(1).take(DONCHIAN_WINDOW).fold(
+        None,
+        |bounds: Option<(f64, f64)>, candle| {
             Some(match bounds {
                 Some((high, low)) => (high.max(candle.high), low.min(candle.low)),
                 None => (candle.high, candle.low),
             })
-        })?;
+        },
+    )?;
     let channel_width = (prior_channel.0 - prior_channel.1).max(EPSILON);
     let channel_position = ((current.close - prior_channel.1) / channel_width).clamp(-2.0, 2.0);
 
@@ -300,11 +330,17 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
         .get(prefix.len().saturating_sub(EFFICIENCY_WINDOW + 1))
         .map(|start| (current.close - start.close).abs())
         .unwrap_or(0.0);
-    let efficiency = if path > EPSILON { (net_move / path).clamp(0.0, 1.0) } else { 0.0 };
+    let efficiency = if path > EPSILON {
+        (net_move / path).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
     let vwap = session_vwap(prefix, current)?;
     let values = [
-        (current.close / previous.close.max(EPSILON)).ln().clamp(-1.0, 1.0),
+        (current.close / previous.close.max(EPSILON))
+            .ln()
+            .clamp(-1.0, 1.0),
         (candle_range / atr).clamp(0.0, 8.0),
         (body / atr).clamp(0.0, 8.0),
         (upper_wick / atr).clamp(0.0, 8.0),
@@ -316,13 +352,19 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
         ((current.close - vwap) / atr).clamp(-8.0, 8.0),
         efficiency,
     ];
-    let features = JepaFeatures { values, regime: classify(&values) };
+    let features = JepaFeatures {
+        values,
+        regime: classify(&values),
+    };
     features.finite().then_some(features)
 }
 
 /// Compute features from a slice whose last item is a completed candle.
 pub fn completed_features(candles: &[Bar]) -> Option<JepaFeatures> {
-    candles.len().checked_sub(1).and_then(|index| features_at(candles, index))
+    candles
+        .len()
+        .checked_sub(1)
+        .and_then(|index| features_at(candles, index))
 }
 
 fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
@@ -330,13 +372,23 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
     let base_uncertainty = (state.mean_error + 0.0001).clamp(0.0001, 8.0);
     let horizons = [1_u32, 3, 6].map(|horizon| {
         let h = horizon as f64;
-        let horizon_index = HORIZONS.iter().position(|value| *value == horizon as usize).unwrap_or(0);
+        let horizon_index = HORIZONS
+            .iter()
+            .position(|value| *value == horizon as usize)
+            .unwrap_or(0);
         let salience = state.salience[horizon_index][regime_index(state.last_regime)];
-        let learned_signal = salience.weights.iter().zip(latest).map(|(weight, feature)| weight * feature).sum::<f64>();
+        let learned_signal = salience
+            .weights
+            .iter()
+            .zip(latest)
+            .map(|(weight, feature)| weight * feature)
+            .sum::<f64>();
         let predicted_return =
-            (latest[0] + state.velocity[0] * h + learned_signal * salience.confidence * 0.25).clamp(-1.0, 1.0);
+            (latest[0] + state.velocity[0] * h + learned_signal * salience.confidence * 0.25)
+                .clamp(-1.0, 1.0);
         let uncertainty =
-            (0.5 * base_uncertainty + 0.5 * state.horizon_error[horizon_index] + 0.0001).clamp(0.0001, 8.0);
+            (0.5 * base_uncertainty + 0.5 * state.horizon_error[horizon_index] + 0.0001)
+                .clamp(0.0001, 8.0);
         let score = (predicted_return / uncertainty).clamp(-12.0, 12.0);
         let probability_up = (1.0 / (1.0 + (-score).exp())).clamp(0.0, 1.0);
         let probability_down = 1.0 - probability_up;
@@ -354,8 +406,16 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
             salience_confidence: salience.confidence,
         }
     });
-    let uncertainty = horizons.iter().map(|horizon| horizon.uncertainty).sum::<f64>() / horizons.len() as f64;
-    Some(JepaForecast { regime: state.last_regime, uncertainty, horizons })
+    let uncertainty = horizons
+        .iter()
+        .map(|horizon| horizon.uncertainty)
+        .sum::<f64>()
+        / horizons.len() as f64;
+    Some(JepaForecast {
+        regime: state.last_regime,
+        uncertainty,
+        horizons,
+    })
 }
 
 /// Return the latest forecast without observing another candle.
@@ -373,8 +433,12 @@ pub fn forecast(state: &JepaState) -> Option<JepaForecast> {
 /// a previously observed completed candle. Forecasts are produced only for
 /// future horizons and never use future labels.
 pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
-    let Some(current) = candles.last() else { return false };
-    let Some(features) = completed_features(candles) else { return false };
+    let Some(current) = candles.last() else {
+        return false;
+    };
+    let Some(features) = completed_features(candles) else {
+        return false;
+    };
     if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
         return false;
     }
@@ -382,8 +446,15 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
     // Label only prior completed feature snapshots. The current candle is the
     // observation boundary and never contributes features to its own label.
     for (horizon_index, horizon) in HORIZONS.iter().enumerate() {
-        if let Some(source) = state.salience_history.iter().rev().nth(horizon.saturating_sub(1)) {
-            let target = (current.close / source.close.max(EPSILON)).ln().clamp(-1.0, 1.0);
+        if let Some(source) = state
+            .salience_history
+            .iter()
+            .rev()
+            .nth(horizon.saturating_sub(1))
+        {
+            let target = (current.close / source.close.max(EPSILON))
+                .ln()
+                .clamp(-1.0, 1.0);
             let learner = &mut state.salience[horizon_index][regime_index(source.features.regime)];
             let source_signal = learner
                 .weights
@@ -397,27 +468,41 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
                 (0.92 * state.horizon_error[horizon_index] + 0.08 * target_error).clamp(0.0, 2.0);
             let alpha = 0.08;
             for feature_index in 0..FEATURE_COUNT {
-                let contribution = (target * source.features.values[feature_index]).clamp(-1.0, 1.0);
+                let contribution =
+                    (target * source.features.values[feature_index]).clamp(-1.0, 1.0);
                 learner.weights[feature_index] = (learner.weights[feature_index]
                     + alpha * (contribution - learner.weights[feature_index]))
                     .clamp(-1.0, 1.0);
             }
             learner.observations = learner.observations.saturating_add(1);
-            let magnitude = learner.weights.iter().map(|weight| weight.abs()).sum::<f64>() / FEATURE_COUNT as f64;
-            learner.confidence = ((learner.observations as f64 / 50.0).min(1.0) * magnitude.min(1.0)).clamp(0.0, 1.0);
+            let magnitude = learner
+                .weights
+                .iter()
+                .map(|weight| weight.abs())
+                .sum::<f64>()
+                / FEATURE_COUNT as f64;
+            learner.confidence = ((learner.observations as f64 / 50.0).min(1.0)
+                * magnitude.min(1.0))
+            .clamp(0.0, 1.0);
         }
     }
 
     if let Some(previous) = state.last_features {
-        let predicted: [f64; FEATURE_COUNT] = std::array::from_fn(|index| previous[index] + state.velocity[index]);
-        let error =
-            predicted.iter().zip(features.values).map(|(prediction, actual)| (prediction - actual).abs()).sum::<f64>()
-                / FEATURE_COUNT as f64;
-        let delta: [f64; FEATURE_COUNT] = std::array::from_fn(|index| features.values[index] - previous[index]);
+        let predicted: [f64; FEATURE_COUNT] =
+            std::array::from_fn(|index| previous[index] + state.velocity[index]);
+        let error = predicted
+            .iter()
+            .zip(features.values)
+            .map(|(prediction, actual)| (prediction - actual).abs())
+            .sum::<f64>()
+            / FEATURE_COUNT as f64;
+        let delta: [f64; FEATURE_COUNT] =
+            std::array::from_fn(|index| features.values[index] - previous[index]);
         let alpha = 0.20;
         for index in 0..FEATURE_COUNT {
-            state.velocity[index] =
-                (state.velocity[index] + alpha * (delta[index] - state.velocity[index])).clamp(-4.0, 4.0);
+            state.velocity[index] = (state.velocity[index]
+                + alpha * (delta[index] - state.velocity[index]))
+                .clamp(-4.0, 4.0);
         }
         let n = state.samples as f64 + 1.0;
         state.mean_error += (error - state.mean_error) / n;
@@ -428,7 +513,11 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
     state.last_regime = features.regime;
     state.last_ts = Some(current.ts);
     state.last_forecast = forecast_for(state);
-    state.salience_history.push(JepaSalienceObservation { ts: current.ts, close: current.close, features });
+    state.salience_history.push(JepaSalienceObservation {
+        ts: current.ts,
+        close: current.close,
+        features,
+    });
     if state.salience_history.len() > 8 {
         let drain = state.salience_history.len() - 8;
         state.salience_history.drain(..drain);
@@ -488,7 +577,9 @@ fn embedding(prev: &Bar, bar: &Bar) -> Option<[f64; 4]> {
 /// must be contiguous in the supplied sequence and forming/revised candles are
 /// rejected.
 pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) -> bool {
-    let Some(completed) = embedding(previous, current) else { return false };
+    let Some(completed) = embedding(previous, current) else {
+        return false;
+    };
     if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
         return false;
     }
@@ -512,7 +603,11 @@ pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) -> bool {
 pub fn propose(state: &JepaState, base: &StrategyParams) -> StrategyParams {
     let mut out = base.clone();
     if state.samples >= 20 && state.mean_error.is_finite() {
-        let wider = if state.regime_bias.abs() < 0.0005 { 1 } else { 0 };
+        let wider = if state.regime_bias.abs() < 0.0005 {
+            1
+        } else {
+            0
+        };
         out.donchian_lookback = out.donchian_lookback.saturating_add(wider).clamp(2, 45);
         // Exit geometry is a fixed all-out bracket; JEPA never mutates it.
     }
@@ -525,21 +620,30 @@ pub fn propose(state: &JepaState, base: &StrategyParams) -> StrategyParams {
 /// metrics are treated as delayed labels and can make only small changes to
 /// entry parameters. Callers must run a fresh chronological replay before
 /// applying the proposal again; repeated calls with the same inputs are stable.
-pub fn refine_from_backtest(state: &JepaState, result: &BacktestResult, base: &StrategyParams) -> StrategyParams {
+pub fn refine_from_backtest(
+    state: &JepaState,
+    result: &BacktestResult,
+    base: &StrategyParams,
+) -> StrategyParams {
     let mut out = base.validated_for_entry();
-    if !result.total_return_pct.is_finite() || !result.max_drawdown.is_finite() || !result.profit_factor.is_finite() {
+    if !result.total_return_pct.is_finite()
+        || !result.max_drawdown.is_finite()
+        || !result.profit_factor.is_finite()
+    {
         return out;
     }
 
     let confidence = if state.samples == 0 || !state.mean_error.is_finite() {
         0.0
     } else {
-        (state.samples as f64 / 64.0).min(1.0) * (1.0 / (1.0 + state.mean_error.abs())).clamp(0.0, 1.0)
+        (state.samples as f64 / 64.0).min(1.0)
+            * (1.0 / (1.0 + state.mean_error.abs())).clamp(0.0, 1.0)
     };
     // A poor/fragile replay widens the entry context by one candle; a strong
     // replay with low DD can cautiously tighten it by one. Both moves are
     // bounded and use only evidence from the completed result.
-    let risk_bad = result.max_drawdown >= crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT
+    let risk_bad = result.max_drawdown
+        >= crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT
         || result.total_return_pct <= 0.0
         || result.profit_factor < 1.0;
     let robust = result.total_return_pct > 0.0
@@ -548,8 +652,8 @@ pub fn refine_from_backtest(state: &JepaState, result: &BacktestResult, base: &S
         && result.profit_factor >= 1.0;
     if risk_bad && confidence >= 0.25 {
         out.donchian_lookback = out.donchian_lookback.saturating_add(1);
-        out.min_rel_volume =
-            (out.min_rel_volume + 0.02 * confidence).clamp(MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        out.min_rel_volume = (out.min_rel_volume + 0.02 * confidence)
+            .clamp(MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
     } else if robust && confidence >= 0.5 {
         out.donchian_lookback = out.donchian_lookback.saturating_sub(1);
     }
@@ -564,7 +668,14 @@ mod tests {
         (0..count)
             .map(|index| {
                 let close = 100.0 + index as f64 * 0.25 + (index % 3) as f64 * 0.1;
-                Bar::new(index as i64 * 2100, close - 0.1, close + 0.8, close - 0.7, close, 100.0 + index as f64)
+                Bar::new(
+                    index as i64 * 2100,
+                    close - 0.1,
+                    close + 0.8,
+                    close - 0.7,
+                    close,
+                    100.0 + index as f64,
+                )
             })
             .collect()
     }
@@ -599,7 +710,14 @@ mod tests {
         let index = 30;
         let before = features_at(&original, index).expect("enough completed history");
         let mut mutated_future = original.clone();
-        mutated_future[index + 1] = Bar::new(mutated_future[index + 1].ts, 1.0, 10_000.0, 0.01, 9_000.0, 9_999_999.0);
+        mutated_future[index + 1] = Bar::new(
+            mutated_future[index + 1].ts,
+            1.0,
+            10_000.0,
+            0.01,
+            9_000.0,
+            9_999_999.0,
+        );
         let after = features_at(&mutated_future, index).expect("same completed prefix");
         assert_eq!(before, after);
     }
@@ -613,11 +731,21 @@ mod tests {
         }
         let first_forecast = forecast(&state).expect("forecast after completed observations");
         let mut future_mutation = original.clone();
-        future_mutation[31] = Bar::new(future_mutation[31].ts, 1.0, 20_000.0, 0.01, 19_000.0, 1_000_000.0);
+        future_mutation[31] = Bar::new(
+            future_mutation[31].ts,
+            1.0,
+            20_000.0,
+            0.01,
+            19_000.0,
+            1_000_000.0,
+        );
         let second_forecast = forecast(&state).expect("forecast remains available");
         assert_eq!(first_forecast, second_forecast);
         assert!(observe_completed(&mut state, &future_mutation[..=31]));
-        assert_ne!(first_forecast, forecast(&state).expect("new completed observation"));
+        assert_ne!(
+            first_forecast,
+            forecast(&state).expect("new completed observation")
+        );
     }
 
     #[test]
@@ -627,7 +755,10 @@ mod tests {
         assert!(observe_completed(&mut state, &input[..=20]));
         let snapshot = serde_json::to_string(&state).expect("state serializes");
         assert!(!observe_completed(&mut state, &input[..=20]));
-        assert_eq!(snapshot, serde_json::to_string(&state).expect("state remains stable"));
+        assert_eq!(
+            snapshot,
+            serde_json::to_string(&state).expect("state remains stable")
+        );
         assert!(!observe_completed(&mut state, &input[..=19]));
     }
 
@@ -639,17 +770,30 @@ mod tests {
             assert!(observe_completed(&mut state, &input[..=index]));
         }
 
-        let learned = state.salience.iter().flatten().any(|learner| learner.observations > 0);
-        assert!(learned, "completed transitions should produce delayed outcome labels");
+        let learned = state
+            .salience
+            .iter()
+            .flatten()
+            .any(|learner| learner.observations > 0);
+        assert!(
+            learned,
+            "completed transitions should produce delayed outcome labels"
+        );
         assert!(state.salience.iter().flatten().all(|learner| {
             learner.confidence.is_finite()
                 && (0.0..=1.0).contains(&learner.confidence)
-                && learner.weights.iter().all(|weight| (-1.0..=1.0).contains(weight))
+                && learner
+                    .weights
+                    .iter()
+                    .all(|weight| (-1.0..=1.0).contains(weight))
         }));
         let current = forecast(&state).expect("forecast after observations");
-        assert!(
-            current.horizons.iter().all(|horizon| horizon.salience_weights.iter().all(|weight| weight.is_finite()))
-        );
+        assert!(current.horizons.iter().all(|horizon| {
+            horizon
+                .salience_weights
+                .iter()
+                .all(|weight| weight.is_finite())
+        }));
     }
 
     #[test]
@@ -660,7 +804,13 @@ mod tests {
             "regime_bias": 0.0
         }"#;
         let state: JepaState = serde_json::from_str(old).expect("legacy state remains readable");
-        assert!(state.salience.iter().flatten().all(|learner| learner.observations == 0));
+        assert!(
+            state
+                .salience
+                .iter()
+                .flatten()
+                .all(|learner| learner.observations == 0)
+        );
         assert!(state.salience_history.is_empty());
     }
 
@@ -677,10 +827,19 @@ mod tests {
         let before = serde_json::to_string(&first).expect("state serializes");
         let forecast_before = forecast(&first).expect("forecast exists");
         // Mutating an unobserved future bar cannot change either state or forecast.
-        assert_eq!(before, serde_json::to_string(&first).expect("state remains stable"));
-        assert_eq!(forecast_before, forecast(&first).expect("forecast remains stable"));
+        assert_eq!(
+            before,
+            serde_json::to_string(&first).expect("state remains stable")
+        );
+        assert_eq!(
+            forecast_before,
+            forecast(&first).expect("forecast remains stable")
+        );
         assert!(observe_completed(&mut first, &mutated[..=31]));
-        assert_ne!(forecast_before, forecast(&first).expect("new completed observation"));
+        assert_ne!(
+            forecast_before,
+            forecast(&first).expect("new completed observation")
+        );
     }
 
     #[test]
@@ -701,8 +860,14 @@ mod tests {
         }));
 
         let snapshot = serde_json::to_string(&state).expect("state serializes");
-        assert_eq!(snapshot, serde_json::to_string(&state).expect("future data cannot mutate state"));
-        assert_eq!(prediction, forecast(&state).expect("forecast remains frozen"));
+        assert_eq!(
+            snapshot,
+            serde_json::to_string(&state).expect("future data cannot mutate state")
+        );
+        assert_eq!(
+            prediction,
+            forecast(&state).expect("forecast remains frozen")
+        );
     }
 
     #[test]
@@ -723,8 +888,15 @@ mod tests {
 
     #[test]
     fn refinement_is_result_aware_bounded_and_deterministic() {
-        let state = JepaState { samples: 64, mean_error: 0.1, ..JepaState::default() };
-        let base = StrategyParams { donchian_lookback: 44, ..StrategyParams::default() };
+        let state = JepaState {
+            samples: 64,
+            mean_error: 0.1,
+            ..JepaState::default()
+        };
+        let base = StrategyParams {
+            donchian_lookback: 44,
+            ..StrategyParams::default()
+        };
         let mut result = BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 35,
@@ -744,6 +916,9 @@ mod tests {
         assert_eq!(refined, refine_from_backtest(&state, &result, &base));
         assert!((2..=45).contains(&refined.donchian_lookback));
         result.total_return_pct = f64::NAN;
-        assert_eq!(base.validated_for_entry(), refine_from_backtest(&state, &result, &base));
+        assert_eq!(
+            base.validated_for_entry(),
+            refine_from_backtest(&state, &result, &base)
+        );
     }
 }

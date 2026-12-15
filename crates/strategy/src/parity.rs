@@ -117,13 +117,18 @@ pub fn build_replay_manifest(
     slippage_bps: f64,
 ) -> ReplayManifest {
     let timestamps: Vec<i64> = source_bars.iter().map(|b| b.ts).collect();
-    let integrity = inspect_one_minute_bars(source_bars, warmup_start_ts, scored_start_ts, scored_end_ts);
+    let integrity =
+        inspect_one_minute_bars(source_bars, warmup_start_ts, scored_start_ts, scored_end_ts);
     let scored_rows = source_bars
         .iter()
-        .filter(|b| scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e))
+        .filter(|b| {
+            scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e)
+        })
         .count();
-    let expected_scored_rows =
-        scored_start_ts.zip(scored_end_ts).map(|(s, e)| ((e - s).max(0) / 60) as usize).unwrap_or(0);
+    let expected_scored_rows = scored_start_ts
+        .zip(scored_end_ts)
+        .map(|(s, e)| ((e - s).max(0) / 60) as usize)
+        .unwrap_or(0);
     ReplayManifest {
         schema_version: 1,
         run_id: run_id.to_string(),
@@ -139,7 +144,9 @@ pub fn build_replay_manifest(
         scored_rows,
         scored_interval_rows: scored_bars
             .iter()
-            .filter(|b| scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e))
+            .filter(|b| {
+                scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e)
+            })
             .count(),
         expected_scored_rows,
         data_hash: stable_hash(&source_bars),
@@ -156,7 +163,10 @@ pub fn build_replay_manifest(
     }
 }
 
-pub fn compare_execution_ledgers(left: &[ExecutionLedgerRow], right: &[ExecutionLedgerRow]) -> LedgerParityReport {
+pub fn compare_execution_ledgers(
+    left: &[ExecutionLedgerRow],
+    right: &[ExecutionLedgerRow],
+) -> LedgerParityReport {
     let left_hash = stable_hash(&left);
     let right_hash = stable_hash(&right);
     let mut mismatches = Vec::new();
@@ -210,7 +220,10 @@ pub fn compare_backtest_paper_results(
     paper: &BacktestResult,
     initial_balance: f64,
 ) -> LedgerParityReport {
-    compare_execution_ledgers(&execution_ledger(backtest, initial_balance), &execution_ledger(paper, initial_balance))
+    compare_execution_ledgers(
+        &execution_ledger(backtest, initial_balance),
+        &execution_ledger(paper, initial_balance),
+    )
 }
 
 pub fn inspect_one_minute_source(
@@ -245,8 +258,9 @@ pub fn inspect_one_minute_source(
     // A range declaration beyond the final completed source minute means the
     // evidence is stale/truncated.  Do not let a short cache silently score a
     // smaller window than the manifest claims.
-    let scored_range_is_available =
-        scored_start.zip(scored_end).is_none_or(|(_, end)| sorted.last().is_some_and(|last| *last >= end - 60));
+    let scored_range_is_available = scored_start
+        .zip(scored_end)
+        .is_none_or(|(_, end)| sorted.last().is_some_and(|last| *last >= end - 60));
     DataIntegrityReport {
         valid: !sorted.is_empty()
             && duplicates.is_empty()
@@ -255,7 +269,9 @@ pub fn inspect_one_minute_source(
             && timestamps_monotonic
             && finite_timestamps
             && scored_range_is_available
-            && scored_start.zip(scored_end).is_none_or(|(start, end)| start < end),
+            && scored_start
+                .zip(scored_end)
+                .is_none_or(|(start, end)| start < end),
         interval_seconds: 60,
         input_rows: timestamps.len(),
         duplicate_timestamps: duplicates,
@@ -333,10 +349,17 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
         .iter()
         .map(|trade: &Trade| {
             let id = format!("{}@{}", trade.entry_time, trade.entry_price.to_bits());
-            let prior = positions.get(&id).copied().unwrap_or_else(|| campaign_totals[&id]);
+            let prior = positions
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| campaign_totals[&id]);
             let after = (prior - trade.qty).max(0.0);
             let is_first = !positions.contains_key(&id);
-            let signal_time = trade.strategy_snapshot.as_ref().and_then(|s| s.signal_time).unwrap_or(0);
+            let signal_time = trade
+                .strategy_snapshot
+                .as_ref()
+                .and_then(|s| s.signal_time)
+                .unwrap_or(0);
             let funding = if is_first { result.funding_pnl } else { 0.0 };
             balance += trade.net_pnl + funding;
             positions.insert(id.clone(), after);
@@ -346,10 +369,18 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
                 eligible_fill_time: ts(&trade.entry_time),
                 bid: None,
                 ask: None,
-                fill_price: if trade.reason == "ENTRY" { trade.entry_price } else { trade.exit_price },
+                fill_price: if trade.reason == "ENTRY" {
+                    trade.entry_price
+                } else {
+                    trade.exit_price
+                },
                 quantity: trade.qty,
                 entry_fee: if is_first { trade.costs.max(0.0) } else { 0.0 },
-                exit_fee: if trade.reason != "ENTRY" { trade.costs.max(0.0) } else { 0.0 },
+                exit_fee: if trade.reason != "ENTRY" {
+                    trade.costs.max(0.0)
+                } else {
+                    0.0
+                },
                 funding,
                 // Funding is allocated exactly once to the first completed
                 // fill of its campaign and included in the running balance.

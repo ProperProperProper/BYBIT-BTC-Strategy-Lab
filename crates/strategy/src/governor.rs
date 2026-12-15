@@ -75,12 +75,18 @@ pub fn detect_cpu_topology() -> CpuTopology {
         let total_cores = if e_cores + p_cores > 0 {
             e_cores + p_cores
         } else {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8)
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(8)
         };
 
         CpuTopology {
             chip_name,
-            e_cores: if e_cores > 0 { e_cores } else { total_cores.saturating_sub(4).max(2) },
+            e_cores: if e_cores > 0 {
+                e_cores
+            } else {
+                total_cores.saturating_sub(4).max(2)
+            },
             p_cores: if p_cores > 0 { p_cores } else { 4 },
             total_cores,
             is_apple_silicon: is_apple,
@@ -88,7 +94,9 @@ pub fn detect_cpu_topology() -> CpuTopology {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let total = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let total = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
         CpuTopology {
             chip_name: "Generic CPU".to_string(),
             e_cores: total / 2,
@@ -113,7 +121,10 @@ pub fn preferred_research_workers() -> usize {
 pub fn check_thermal_status() -> (ThermalStatus, Option<f64>) {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = Command::new("/usr/bin/pmset").args(["-g", "therm"]).output() {
+        if let Ok(output) = Command::new("/usr/bin/pmset")
+            .args(["-g", "therm"])
+            .output()
+        {
             let s = String::from_utf8_lossy(&output.stdout).to_lowercase();
             let mut speed_limit: Option<f64> = None;
             for line in s.lines() {
@@ -129,7 +140,10 @@ pub fn check_thermal_status() -> (ThermalStatus, Option<f64>) {
             {
                 return (ThermalStatus::Throttled, Some(limit));
             }
-            if s.contains("warning") || s.contains("thermal level: 2") || s.contains("thermal level = 2") {
+            if s.contains("warning")
+                || s.contains("thermal level: 2")
+                || s.contains("thermal level = 2")
+            {
                 return (ThermalStatus::Hot, speed_limit);
             }
             return (ThermalStatus::Nominal, speed_limit);

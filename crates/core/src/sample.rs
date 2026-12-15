@@ -36,12 +36,21 @@ impl Rng {
 
 /// FNV-1a hash used to seed per-symbol paths.
 pub fn seed_for(symbol: &str) -> u64 {
-    symbol.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+    symbol.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// Generate `count` bars ending at (and including the bucket of) `end_ts`.
 pub fn generate(symbol: &str, tf: Timeframe, count: usize, end_ts: i64) -> Vec<Bar> {
-    generate_with(symbol, tf, count, end_ts, 20.0 + (seed_for(symbol) % 480) as f64, 0.30)
+    generate_with(
+        symbol,
+        tf,
+        count,
+        end_ts,
+        20.0 + (seed_for(symbol) % 480) as f64,
+        0.30,
+    )
 }
 
 /// Like [`generate`] but for a security: the path ends near `level` (e.g. 65,000 for
@@ -87,7 +96,8 @@ pub fn generate_with(
         let wick = sigma * open * 0.6;
         let high = open.max(close) + wick * rng.f64();
         let low = (open.min(close) - wick * rng.f64()).max(0.005);
-        let volume = base_vol * (0.5 + rng.f64()) * (1.0 + 20.0 * ret.abs() / sigma.max(1e-9) * 0.05);
+        let volume =
+            base_vol * (0.5 + rng.f64()) * (1.0 + 20.0 * ret.abs() / sigma.max(1e-9) * 0.05);
         bars.push(Bar::new(ts, open, high, low, close, volume.round()));
         price = close;
     }
@@ -106,14 +116,23 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.len(), 500);
         assert!(a.windows(2).all(|w| w[0].ts < w[1].ts));
-        assert!(a.iter().all(|b| b.low <= b.open.min(b.close) && b.high >= b.open.max(b.close) && b.low > 0.0));
+        assert!(
+            a.iter().all(|b| b.low <= b.open.min(b.close)
+                && b.high >= b.open.max(b.close)
+                && b.low > 0.0)
+        );
         assert_ne!(a, generate("MSFT", Timeframe::M1, 500, 1_790_000_000));
     }
 
     #[test]
     fn security_levels() {
         use crate::{AssetClass, Security};
-        let btc = for_security(&Security::new("BTCUSDT", AssetClass::Crypto), Timeframe::M1, 300, 1_790_000_000);
+        let btc = for_security(
+            &Security::new("BTCUSDT", AssetClass::Crypto),
+            Timeframe::M1,
+            300,
+            1_790_000_000,
+        );
         assert!((btc.last().unwrap().close - 65_000.0).abs() < 1e-6);
     }
 

@@ -5,7 +5,9 @@
 //! indices `<= i`.
 
 use crate::agents::{EquationExpr, EquationRewrite};
-use crate::equation_backtest::{EquationParameterBound, EquationSearchSpace, evaluate_equation_rewrites};
+use crate::equation_backtest::{
+    EquationParameterBound, EquationSearchSpace, evaluate_equation_rewrites,
+};
 use crate::jepa::{JepaFeatures, JepaState, forecast};
 use crate::model::{BacktestResult, StrategyParams};
 use tr_core::Bar;
@@ -64,25 +66,37 @@ pub fn generate_equation_rewrites(
     parent_commit: impl AsRef<str>,
     data_manifest: impl AsRef<str>,
 ) -> Vec<EquationRewrite> {
-    let identity =
-        |name: &str, rationale: &str, entry_long: EquationExpr, entry_short: EquationExpr, exit: EquationExpr| {
-            EquationRewrite {
-                strategy_id: format!("{}::{name}", strategy_id.as_ref()),
-                entry_long,
-                entry_short: Some(entry_short),
-                exit,
-                rationale: rationale.into(),
-                parent_commit: parent_commit.as_ref().into(),
-                data_manifest: data_manifest.as_ref().into(),
-            }
-        };
+    let identity = |name: &str,
+                    rationale: &str,
+                    entry_long: EquationExpr,
+                    entry_short: EquationExpr,
+                    exit: EquationExpr| {
+        EquationRewrite {
+            strategy_id: format!("{}::{name}", strategy_id.as_ref()),
+            entry_long,
+            entry_short: Some(entry_short),
+            exit,
+            rationale: rationale.into(),
+            parent_commit: parent_commit.as_ref().into(),
+            data_manifest: data_manifest.as_ref().into(),
+        }
+    };
 
     let forecast_bias = forecast(state)
-        .and_then(|forecast| forecast.horizons.first().map(|horizon| horizon.predicted_return))
+        .and_then(|forecast| {
+            forecast
+                .horizons
+                .first()
+                .map(|horizon| horizon.predicted_return)
+        })
         .unwrap_or(state.regime_bias)
         .clamp(-1.0, 1.0);
-    let uncertainty = forecast(state).map(|value| value.uncertainty).unwrap_or(state.mean_error.abs()).clamp(0.0, 1.0);
-    let threshold = (0.00025 + uncertainty * 0.0005 + forecast_bias.abs() * 0.00025).clamp(0.0001, 0.01);
+    let uncertainty = forecast(state)
+        .map(|value| value.uncertainty)
+        .unwrap_or(state.mean_error.abs())
+        .clamp(0.0, 1.0);
+    let threshold =
+        (0.00025 + uncertainty * 0.0005 + forecast_bias.abs() * 0.00025).clamp(0.0001, 0.01);
     let exit_threshold = (threshold * 1.5).clamp(0.00015, 0.02);
     let fast = base.entry_ema_fast.clamp(2, 32);
     let slow = base.entry_ema_slow.max(fast + 1).min(96);
@@ -92,17 +106,29 @@ pub fn generate_equation_rewrites(
     let multiplier = (base.volume_multiplier.clamp(0.9, 1.5) + forecast_bias * 0.1).clamp(0.5, 2.0);
 
     let trend = EquationExpr::Sub(
-        Box::new(EquationExpr::Ema(Box::new(EquationExpr::Feature("return".into())), fast)),
-        Box::new(EquationExpr::Ema(Box::new(EquationExpr::Feature("return".into())), slow)),
+        Box::new(EquationExpr::Ema(
+            Box::new(EquationExpr::Feature("return".into())),
+            fast,
+        )),
+        Box::new(EquationExpr::Ema(
+            Box::new(EquationExpr::Feature("return".into())),
+            slow,
+        )),
     );
     let trend_exit = EquationExpr::Sub(
         Box::new(EquationExpr::Constant(exit_threshold)),
-        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Lag(Box::new(EquationExpr::Feature("return".into())), 1)))),
+        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Lag(
+            Box::new(EquationExpr::Feature("return".into())),
+            1,
+        )))),
     );
 
     let deviation = EquationExpr::Sub(
         Box::new(EquationExpr::Feature("return".into())),
-        Box::new(EquationExpr::Sma(Box::new(EquationExpr::Feature("return".into())), mean_window)),
+        Box::new(EquationExpr::Sma(
+            Box::new(EquationExpr::Feature("return".into())),
+            mean_window,
+        )),
     );
     let reversion_exit = EquationExpr::Sub(
         Box::new(EquationExpr::Abs(Box::new(deviation.clone()))),
@@ -113,48 +139,81 @@ pub fn generate_equation_rewrites(
         Box::new(EquationExpr::Feature("volume".into())),
         Box::new(EquationExpr::Mul(
             Box::new(EquationExpr::Constant(multiplier)),
-            Box::new(EquationExpr::Sma(Box::new(EquationExpr::Feature("volume".into())), volume_window)),
+            Box::new(EquationExpr::Sma(
+                Box::new(EquationExpr::Feature("volume".into())),
+                volume_window,
+            )),
         )),
     );
     let volume_exit = EquationExpr::Sub(
-        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Feature("return".into())))),
+        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Feature(
+            "return".into(),
+        )))),
         Box::new(EquationExpr::Constant(exit_threshold)),
     );
 
-    let volatility =
-        EquationExpr::Div(Box::new(EquationExpr::Atr(atr_window)), Box::new(EquationExpr::Feature("close".into())));
+    let volatility = EquationExpr::Div(
+        Box::new(EquationExpr::Atr(atr_window)),
+        Box::new(EquationExpr::Feature("close".into())),
+    );
     let volatility_exit = EquationExpr::Sub(
         Box::new(EquationExpr::Constant(exit_threshold)),
-        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Feature("return".into())))),
+        Box::new(EquationExpr::Abs(Box::new(EquationExpr::Feature(
+            "return".into(),
+        )))),
     );
 
     let mut structures = vec![
         identity(
             "trend_spread",
             "JEPA trend-state proposal: causal EMA return spread with an independent invalidation threshold",
-            EquationExpr::Add(Box::new(trend.clone()), Box::new(EquationExpr::Constant(threshold))),
-            EquationExpr::Sub(Box::new(EquationExpr::Constant(-threshold)), Box::new(trend)),
+            EquationExpr::Add(
+                Box::new(trend.clone()),
+                Box::new(EquationExpr::Constant(threshold)),
+            ),
+            EquationExpr::Sub(
+                Box::new(EquationExpr::Constant(-threshold)),
+                Box::new(trend),
+            ),
             trend_exit,
         ),
         identity(
             "mean_reversion",
             "JEPA mean-reversion proposal: return deviation from a causal rolling mean",
-            EquationExpr::Sub(Box::new(EquationExpr::Constant(threshold)), Box::new(deviation.clone())),
-            EquationExpr::Sub(Box::new(deviation.clone()), Box::new(EquationExpr::Constant(threshold))),
+            EquationExpr::Sub(
+                Box::new(EquationExpr::Constant(threshold)),
+                Box::new(deviation.clone()),
+            ),
+            EquationExpr::Sub(
+                Box::new(deviation.clone()),
+                Box::new(EquationExpr::Constant(threshold)),
+            ),
             reversion_exit,
         ),
         identity(
             "volume_confirmation",
             "JEPA participation proposal: volume surprise confirmed by independent return invalidation",
-            EquationExpr::Add(Box::new(volume_edge.clone()), Box::new(EquationExpr::Constant(threshold))),
-            EquationExpr::Sub(Box::new(EquationExpr::Constant(-threshold)), Box::new(volume_edge)),
+            EquationExpr::Add(
+                Box::new(volume_edge.clone()),
+                Box::new(EquationExpr::Constant(threshold)),
+            ),
+            EquationExpr::Sub(
+                Box::new(EquationExpr::Constant(-threshold)),
+                Box::new(volume_edge),
+            ),
             volume_exit,
         ),
         identity(
             "volatility_regime",
             "JEPA volatility proposal: ATR-to-price expansion with a causal return exit",
-            EquationExpr::Sub(Box::new(volatility.clone()), Box::new(EquationExpr::Constant(threshold))),
-            EquationExpr::Sub(Box::new(EquationExpr::Constant(threshold)), Box::new(volatility)),
+            EquationExpr::Sub(
+                Box::new(volatility.clone()),
+                Box::new(EquationExpr::Constant(threshold)),
+            ),
+            EquationExpr::Sub(
+                Box::new(EquationExpr::Constant(threshold)),
+                Box::new(volatility),
+            ),
             volatility_exit,
         ),
     ];
@@ -162,7 +221,8 @@ pub fn generate_equation_rewrites(
     // Rotate the deterministic order using only observed state.  This lets
     // JEPA salience affect proposal priority without allowing it to invent an
     // unbounded expression or read future candles.
-    let rotation = (state.samples as usize).wrapping_add(forecast_bias.to_bits() as usize) % structures.len();
+    let rotation =
+        (state.samples as usize).wrapping_add(forecast_bias.to_bits() as usize) % structures.len();
     structures.rotate_left(rotation);
     structures.truncate(MAX_GENERATED_EQUATION_STRUCTURES);
     structures
@@ -348,7 +408,11 @@ fn parameter_bound(path: &str, value: f64) -> EquationParameterBound {
 }
 
 fn normalize_parameter(path: &str, value: f64) -> f64 {
-    if path.ends_with(".window") { value.round().max(1.0).min(MAX_EQUATION_WINDOW as f64) } else { value }
+    if path.ends_with(".window") {
+        value.round().max(1.0).min(MAX_EQUATION_WINDOW as f64)
+    } else {
+        value
+    }
 }
 
 fn apply_assignments(rewrite: &mut EquationRewrite, assignments: &[(&str, f64)]) {
@@ -422,8 +486,15 @@ pub fn generate_and_replay_equations(
     slippage_bps: f64,
     commission: f64,
     max_candidates: usize,
-) -> Result<(GeneratedEquationSearch, Vec<(EquationRewrite, BacktestResult)>), String> {
-    let structures = generate_equation_rewrites(state, base, strategy_id, parent_commit, data_manifest);
+) -> Result<
+    (
+        GeneratedEquationSearch,
+        Vec<(EquationRewrite, BacktestResult)>,
+    ),
+    String,
+> {
+    let structures =
+        generate_equation_rewrites(state, base, strategy_id, parent_commit, data_manifest);
     let generated = derive_equation_search_space(&structures, max_candidates)?;
     let results = evaluate_equation_rewrites(
         &generated.search_space,
@@ -450,7 +521,10 @@ impl EquationRewriteSpec {
                 || parameter.minimum > parameter.maximum
                 || parameter.step <= 0.0
             {
-                return Err(format!("invalid equation parameter bounds: {}", parameter.path));
+                return Err(format!(
+                    "invalid equation parameter bounds: {}",
+                    parameter.path
+                ));
             }
         }
         let mut required = Vec::new();
@@ -461,7 +535,9 @@ impl EquationRewriteSpec {
         collect_parameters("exit", &self.rewrite.exit, &mut required);
         for path in required {
             if !self.parameters.iter().any(|p| p.path == path) {
-                return Err(format!("equation parameter is not in optimization search: {path}"));
+                return Err(format!(
+                    "equation parameter is not in optimization search: {path}"
+                ));
             }
         }
         Ok(())
@@ -508,11 +584,18 @@ impl<'a> EquationContext<'a> {
         if candles.windows(2).any(|w| w[0].ts >= w[1].ts) {
             return Err("equation context candles must be strictly chronological".into());
         }
-        if !features.iter().all(|f| f.values.iter().all(|v| v.is_finite())) {
+        if !features
+            .iter()
+            .all(|f| f.values.iter().all(|v| v.is_finite()))
+        {
             return Err("equation context contains non-finite features".into());
         }
         if !candles.iter().all(|b| {
-            b.open.is_finite() && b.high.is_finite() && b.low.is_finite() && b.close.is_finite() && b.volume.is_finite()
+            b.open.is_finite()
+                && b.high.is_finite()
+                && b.low.is_finite()
+                && b.close.is_finite()
+                && b.volume.is_finite()
         }) {
             return Err("equation context contains non-finite candles".into());
         }
@@ -526,7 +609,11 @@ impl<'a> EquationContext<'a> {
 
     /// Evaluate at a completed-candle index using the same feature-aware AST
     /// semantics as [`Self::evaluate`].
-    pub fn evaluate_at_completed(&self, expression: &EquationExpr, index: usize) -> Result<f64, String> {
+    pub fn evaluate_at_completed(
+        &self,
+        expression: &EquationExpr,
+        index: usize,
+    ) -> Result<f64, String> {
         expression.validate(0)?;
         if index >= self.features.len() {
             return Err("equation completed-candle index is out of range".into());
@@ -537,11 +624,18 @@ impl<'a> EquationContext<'a> {
     /// Validates and evaluates a complete JEPA rewrite.  Callers must provide
     /// bounds for every literal/window so the rewrite is searchable and can be
     /// included in the caller's causal backtest manifest.
-    pub fn evaluate_rewrite(&self, spec: &EquationRewriteSpec) -> Result<(f64, Option<f64>, f64), String> {
+    pub fn evaluate_rewrite(
+        &self,
+        spec: &EquationRewriteSpec,
+    ) -> Result<(f64, Option<f64>, f64), String> {
         spec.validate()?;
         Ok((
             self.evaluate(&spec.rewrite.entry_long)?,
-            spec.rewrite.entry_short.as_ref().map(|e| self.evaluate(e)).transpose()?,
+            spec.rewrite
+                .entry_short
+                .as_ref()
+                .map(|e| self.evaluate(e))
+                .transpose()?,
             self.evaluate(&spec.rewrite.exit)?,
         ))
     }
@@ -564,7 +658,9 @@ impl<'a> EquationContext<'a> {
             EquationExpr::Max(a, b) => self.evaluate_at(a, index)?.max(self.evaluate_at(b, index)?),
             EquationExpr::Abs(inner) => self.evaluate_at(inner, index)?.abs(),
             EquationExpr::Lag(inner, window) => {
-                let prior = index.checked_sub(*window).ok_or("equation lag exceeds available history")?;
+                let prior = index
+                    .checked_sub(*window)
+                    .ok_or("equation lag exceeds available history")?;
                 self.evaluate_at(inner, prior)?
             }
             EquationExpr::Sma(inner, window) => self.average(inner, index, *window)?,
@@ -572,8 +668,9 @@ impl<'a> EquationContext<'a> {
                 if *window == 0 {
                     return Err("equation EMA window must be positive".into());
                 }
-                let start =
-                    index.checked_sub(window.saturating_sub(1)).ok_or("equation EMA exceeds available history")?;
+                let start = index
+                    .checked_sub(window.saturating_sub(1))
+                    .ok_or("equation EMA exceeds available history")?;
                 let alpha = 2.0 / (*window as f64 + 1.0);
                 let mut ema = self.evaluate_at(inner, start)?;
                 for position in (start + 1)..=index {
@@ -583,11 +680,21 @@ impl<'a> EquationContext<'a> {
             }
             EquationExpr::Atr(window) => self.atr(index, *window)?,
         };
-        value.is_finite().then_some(value).ok_or_else(|| "equation produced a non-finite value".into())
+        value
+            .is_finite()
+            .then_some(value)
+            .ok_or_else(|| "equation produced a non-finite value".into())
     }
 
-    fn average(&self, expression: &EquationExpr, index: usize, window: usize) -> Result<f64, String> {
-        let start = index.checked_sub(window.saturating_sub(1)).ok_or("equation SMA exceeds available history")?;
+    fn average(
+        &self,
+        expression: &EquationExpr,
+        index: usize,
+        window: usize,
+    ) -> Result<f64, String> {
+        let start = index
+            .checked_sub(window.saturating_sub(1))
+            .ok_or("equation SMA exceeds available history")?;
         let mut sum = 0.0;
         for position in start..=index {
             sum += self.evaluate_at(expression, position)?;
@@ -652,7 +759,16 @@ mod tests {
     fn context() -> EquationContext<'static> {
         let bars = Box::leak(
             (0..5)
-                .map(|i| Bar::new(i, 10.0 + i as f64, 12.0 + i as f64, 9.0 + i as f64, 11.0 + i as f64, 100.0))
+                .map(|i| {
+                    Bar::new(
+                        i,
+                        10.0 + i as f64,
+                        12.0 + i as f64,
+                        9.0 + i as f64,
+                        11.0 + i as f64,
+                        100.0,
+                    )
+                })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
         );
@@ -672,8 +788,14 @@ mod tests {
     fn evaluates_arithmetic_and_rolling_operators() {
         let context = context();
         let expression = EquationExpr::Add(
-            Box::new(EquationExpr::Sma(Box::new(EquationExpr::Feature("return".into())), 3)),
-            Box::new(EquationExpr::Lag(Box::new(EquationExpr::Feature("close".into())), 1)),
+            Box::new(EquationExpr::Sma(
+                Box::new(EquationExpr::Feature("return".into())),
+                3,
+            )),
+            Box::new(EquationExpr::Lag(
+                Box::new(EquationExpr::Feature("close".into())),
+                1,
+            )),
         );
         assert!((context.evaluate(&expression).unwrap() - 17.0).abs() < 1e-9);
     }
@@ -681,7 +803,11 @@ mod tests {
     #[test]
     fn rejects_bad_features_division_and_insufficient_history() {
         let context = context();
-        assert!(context.evaluate(&EquationExpr::Feature("future_price".into())).is_err());
+        assert!(
+            context
+                .evaluate(&EquationExpr::Feature("future_price".into()))
+                .is_err()
+        );
         assert!(
             context
                 .evaluate(&EquationExpr::Div(
@@ -690,7 +816,14 @@ mod tests {
                 ))
                 .is_err()
         );
-        assert!(context.evaluate(&EquationExpr::Lag(Box::new(EquationExpr::Feature("close".into())), 9)).is_err());
+        assert!(
+            context
+                .evaluate(&EquationExpr::Lag(
+                    Box::new(EquationExpr::Feature("close".into())),
+                    9
+                ))
+                .is_err()
+        );
     }
 
     #[test]
@@ -725,7 +858,11 @@ mod tests {
         let second = generate_equation_rewrites(&state, &base, "cycle", "commit", "five-day-35m");
         assert_eq!(first, second);
         assert_eq!(first.len(), MAX_GENERATED_EQUATION_STRUCTURES);
-        assert!(first.windows(2).all(|pair| pair[0].entry_long != pair[1].entry_long));
+        assert!(
+            first
+                .windows(2)
+                .all(|pair| pair[0].entry_long != pair[1].entry_long)
+        );
         assert!(first.iter().all(|rewrite| rewrite.validate().is_ok()));
     }
 
@@ -741,13 +878,23 @@ mod tests {
         let generated = derive_equation_search_space(&structures, 96).unwrap();
         assert!(!generated.search_space.bounds.is_empty());
         assert_eq!(generated.search_space.candidates.len(), 96);
-        assert!(generated.search_space.candidates.iter().all(|candidate| candidate.validate().is_ok()));
         assert!(
             generated
                 .search_space
                 .candidates
                 .iter()
-                .map(|candidate| candidate.strategy_id.split("::candidate-").next().unwrap_or_default())
+                .all(|candidate| candidate.validate().is_ok())
+        );
+        assert!(
+            generated
+                .search_space
+                .candidates
+                .iter()
+                .map(|candidate| candidate
+                    .strategy_id
+                    .split("::candidate-")
+                    .next()
+                    .unwrap_or_default())
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 >= MAX_GENERATED_EQUATION_STRUCTURES

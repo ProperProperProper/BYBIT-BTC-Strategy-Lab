@@ -21,7 +21,8 @@ use std::{
 use tr_core::Bar;
 use tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES;
 use tr_strategy::{
-    JepaState, StagedBacktestReport, Trade, TradeDirection, completed_features, forecast, observe_completed,
+    JepaState, StagedBacktestReport, Trade, TradeDirection, completed_features, forecast,
+    observe_completed,
 };
 
 #[derive(Debug, Serialize)]
@@ -125,11 +126,23 @@ fn args() -> Result<Args> {
     let mut rejection_report = None;
     let mut values = BTreeMap::new();
     while let Some(flag) = it.next() {
-        let key = flag.strip_prefix("--").with_context(|| format!("invalid argument {flag}"))?.to_owned();
+        let key = flag
+            .strip_prefix("--")
+            .with_context(|| format!("invalid argument {flag}"))?
+            .to_owned();
         if key == "rejection-report" {
-            rejection_report = Some(it.next().map(PathBuf::from).context("missing --rejection-report value")?);
+            rejection_report = Some(
+                it.next()
+                    .map(PathBuf::from)
+                    .context("missing --rejection-report value")?,
+            );
         } else {
-            values.insert(key, it.next().map(PathBuf::from).context("missing option value")?);
+            values.insert(
+                key,
+                it.next()
+                    .map(PathBuf::from)
+                    .context("missing option value")?,
+            );
         }
     }
     Ok(Args {
@@ -144,21 +157,38 @@ fn sha256(path: &PathBuf) -> Result<String> {
     Ok(format!("sha256:{:x}", Sha256::digest(std::fs::read(path)?)))
 }
 fn iso(ts: i64) -> Result<String> {
-    Utc.timestamp_opt(ts, 0).single().map(|x| x.to_rfc3339()).context("invalid unix timestamp")
+    Utc.timestamp_opt(ts, 0)
+        .single()
+        .map(|x| x.to_rfc3339())
+        .context("invalid unix timestamp")
 }
 
 fn load_bars(path: &PathBuf, symbol: &str) -> Result<Vec<Bar>> {
-    let name = path.file_name().and_then(|x| x.to_str()).unwrap_or_default().to_lowercase();
+    let name = path
+        .file_name()
+        .and_then(|x| x.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
     if name != "bars.sqlite3"
-        || ["state", "paper", "live", "order", "execution", "fallback"].iter().any(|term| name.contains(term))
+        || ["state", "paper", "live", "order", "execution", "fallback"]
+            .iter()
+            .any(|term| name.contains(term))
     {
         bail!("refusing non-bars or runtime database: {}", path.display());
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open bars snapshot read-only")?;
-    let mut q = db.prepare("SELECT ts,o,h,l,c,v FROM bars WHERE symbol=?1 AND tf='35m' ORDER BY ts")?;
+    let mut q =
+        db.prepare("SELECT ts,o,h,l,c,v FROM bars WHERE symbol=?1 AND tf='35m' ORDER BY ts")?;
     let rows = q.query_map(params![symbol], |r| {
-        Ok(Bar::new(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        Ok(Bar::new(
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
     })?;
     let bars: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
     if bars.len() < 2 {
@@ -173,10 +203,22 @@ fn load_bars(path: &PathBuf, symbol: &str) -> Result<Vec<Bar>> {
     Ok(bars)
 }
 
-fn load_funding_events(path: &PathBuf, symbol: &str, start_ts: i64, end_ts: i64) -> Result<Vec<tr_data::FundingEvent>> {
-    let name = path.file_name().and_then(|x| x.to_str()).unwrap_or_default().to_lowercase();
+fn load_funding_events(
+    path: &PathBuf,
+    symbol: &str,
+    start_ts: i64,
+    end_ts: i64,
+) -> Result<Vec<tr_data::FundingEvent>> {
+    let name = path
+        .file_name()
+        .and_then(|x| x.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
     if name != "bars.sqlite3" {
-        bail!("refusing funding lookup from non-bars snapshot: {}", path.display());
+        bail!(
+            "refusing funding lookup from non-bars snapshot: {}",
+            path.display()
+        );
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open bars snapshot read-only for funding")?;
@@ -191,13 +233,17 @@ fn load_funding_events(path: &PathBuf, symbol: &str, start_ts: i64, end_ts: i64)
     let mut query = db.prepare(
         "SELECT ts, payload FROM market_events WHERE symbol=?1 AND kind='funding' AND ts>=?2 AND ts<=?3 ORDER BY ts",
     )?;
-    let rows = query
-        .query_map(params![symbol, start_ts, end_ts], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let rows = query.query_map(params![symbol, start_ts, end_ts], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut events = Vec::new();
     for row in rows {
         let (ts, payload) = row?;
         let value: serde_json::Value = serde_json::from_str(&payload)?;
-        let rate = value.get("rate").and_then(serde_json::Value::as_f64).context("funding payload lacks rate")?;
+        let rate = value
+            .get("rate")
+            .and_then(serde_json::Value::as_f64)
+            .context("funding payload lacks rate")?;
         if !rate.is_finite() {
             bail!("funding rate is not finite at {ts}");
         }
@@ -207,22 +253,34 @@ fn load_funding_events(path: &PathBuf, symbol: &str, start_ts: i64, end_ts: i64)
 }
 
 fn select_report_window(bars: &[Bar], start_ts: i64, end_ts: i64) -> Result<Vec<Bar>> {
-    let start =
-        bars.iter().position(|bar| bar.ts == start_ts).context("report start_ts is absent from bars snapshot")?;
-    let end = bars.iter().position(|bar| bar.ts == end_ts).context("report end_ts is absent from bars snapshot")?;
+    let start = bars
+        .iter()
+        .position(|bar| bar.ts == start_ts)
+        .context("report start_ts is absent from bars snapshot")?;
+    let end = bars
+        .iter()
+        .position(|bar| bar.ts == end_ts)
+        .context("report end_ts is absent from bars snapshot")?;
     if end < start {
         bail!("report window timestamps are reversed");
     }
     let selected = bars[start..=end].to_vec();
-    if selected.first().map(|bar| bar.ts) != Some(start_ts) || selected.last().map(|bar| bar.ts) != Some(end_ts) {
+    if selected.first().map(|bar| bar.ts) != Some(start_ts)
+        || selected.last().map(|bar| bar.ts) != Some(end_ts)
+    {
         bail!("selected bars do not match report window timestamps");
     }
     Ok(selected)
 }
 
 fn outcome(trade: &Trade, signal_ts: i64) -> Result<Outcome> {
-    let snapshot = trade.strategy_snapshot.as_ref().context("trade missing strategy_snapshot")?;
-    let actual = snapshot.signal_time.context("trade missing strategy_snapshot.signal_time")?;
+    let snapshot = trade
+        .strategy_snapshot
+        .as_ref()
+        .context("trade missing strategy_snapshot")?;
+    let actual = snapshot
+        .signal_time
+        .context("trade missing strategy_snapshot.signal_time")?;
     if actual != signal_ts {
         bail!("internal signal mapping mismatch");
     }
@@ -244,7 +302,8 @@ fn outcome(trade: &Trade, signal_ts: i64) -> Result<Outcome> {
 fn main() -> Result<()> {
     let a = args()?;
     let report_bytes = std::fs::read(&a.report)?;
-    let report: StagedBacktestReport = serde_json::from_slice(&report_bytes).context("parse staged-backtest report")?;
+    let report: StagedBacktestReport =
+        serde_json::from_slice(&report_bytes).context("parse staged-backtest report")?;
     if report.symbol != "BTCUSDT"
         || report.interval_minutes != PRODUCTION_STRATEGY_INTERVAL_MINUTES
         || !report.completed_candles_only
@@ -272,7 +331,12 @@ fn main() -> Result<()> {
     if start >= replay_end {
         bail!("staged scoring range has no decision with a next execution candle");
     }
-    let funding_events = load_funding_events(&a.bars_db, &report.symbol, bars[start].ts, bars[replay_end - 1].ts)?;
+    let funding_events = load_funding_events(
+        &a.bars_db,
+        &report.symbol,
+        bars[start].ts,
+        bars[replay_end - 1].ts,
+    )?;
     let replay = tr_strategy::run_alternative_grid_backtest_range_with_funding(
         &report.symbol,
         4,
@@ -313,7 +377,10 @@ fn main() -> Result<()> {
     let report_hash = sha256(&a.report)?;
     let refinement_path = a.output.with_file_name(format!(
         "{}.refinements.json",
-        a.output.file_name().and_then(|name| name.to_str()).unwrap_or("offline-decisions")
+        a.output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("offline-decisions")
     ));
     let candidate_groups = [
         ("entry_search", &report.entry_search),
@@ -359,7 +426,10 @@ fn main() -> Result<()> {
         risk_refinement_rule: "positive finite total_return_pct and finite non-negative max_drawdown_pct; drawdown does not gate refinement eligibility",
         candidates,
     };
-    std::fs::write(&refinement_path, serde_json::to_vec_pretty(&refinement_artifact)?)?;
+    std::fs::write(
+        &refinement_path,
+        serde_json::to_vec_pretty(&refinement_artifact)?,
+    )?;
     let mut jepa_state = JepaState::default();
     for i in start..replay_end {
         let ts = bars[i].ts;
@@ -367,20 +437,29 @@ fn main() -> Result<()> {
         if !observe_completed(&mut jepa_state, prefix) {
             bail!("causal JEPA rejected completed candle {ts}");
         }
-        let features = completed_features(prefix).context("causal JEPA has insufficient history")?;
-        let jepa_forecast = forecast(&jepa_state).map(serde_json::to_value).transpose()?;
+        let features =
+            completed_features(prefix).context("causal JEPA has insufficient history")?;
+        let jepa_forecast = forecast(&jepa_state)
+            .map(serde_json::to_value)
+            .transpose()?;
         let signals = by_signal.get(&ts).cloned().unwrap_or_default();
         let (action, direction, stop, target, params, outcomes) = match signals.as_slice() {
             [] => ("HOLD", "LONG", 0.0, 0.0, serde_json::json!({}), Vec::new()),
             [first, rest @ ..] => {
-                let s = first.strategy_snapshot.as_ref().context("missing trade snapshot")?;
+                let s = first
+                    .strategy_snapshot
+                    .as_ref()
+                    .context("missing trade snapshot")?;
                 let d = match s.params.direction {
                     TradeDirection::Long => "LONG",
                     TradeDirection::Short => "SHORT",
                 };
                 let first_params = serde_json::to_value(&s.params)?;
                 for trade in rest {
-                    let grouped = trade.strategy_snapshot.as_ref().context("missing trade snapshot")?;
+                    let grouped = trade
+                        .strategy_snapshot
+                        .as_ref()
+                        .context("missing trade snapshot")?;
                     let grouped_direction = match grouped.params.direction {
                         TradeDirection::Long => "LONG",
                         TradeDirection::Short => "SHORT",
@@ -393,13 +472,26 @@ fn main() -> Result<()> {
                         bail!("inconsistent strategy mapping for signal_time {ts}");
                     }
                 }
-                let outcomes = signals.iter().map(|trade| outcome(trade, ts)).collect::<Result<Vec<_>>>()?;
-                (d, d, s.stop_cap_pct, s.target_cap_pct, first_params, outcomes)
+                let outcomes = signals
+                    .iter()
+                    .map(|trade| outcome(trade, ts))
+                    .collect::<Result<Vec<_>>>()?;
+                (
+                    d,
+                    d,
+                    s.stop_cap_pct,
+                    s.target_cap_pct,
+                    first_params,
+                    outcomes,
+                )
             }
         };
         let next_ts = bars[i + 1].ts;
-        let label_horizon_end_ts =
-            outcomes.iter().filter_map(|x| x.exit_time.parse::<i64>().ok()).max().unwrap_or(next_ts);
+        let label_horizon_end_ts = outcomes
+            .iter()
+            .filter_map(|x| x.exit_time.parse::<i64>().ok())
+            .max()
+            .unwrap_or(next_ts);
         let row = Decision {
             schema_version: "bybit-trading-mlx-decision-v1",
             episode_id: format!("BTCUSDT-35m-{ts}"),
@@ -468,8 +560,11 @@ mod tests {
     #[test]
     fn selects_report_window_when_database_has_extra_history() {
         let step = (PRODUCTION_STRATEGY_INTERVAL_MINUTES * 60) as i64;
-        let bars = (0..8).map(|index| Bar::new(index * step, 1.0, 1.0, 1.0, 1.0, 1.0)).collect::<Vec<_>>();
-        let selected = select_report_window(&bars, step, 5 * step).expect("window should be selected");
+        let bars = (0..8)
+            .map(|index| Bar::new(index * step, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+        let selected =
+            select_report_window(&bars, step, 5 * step).expect("window should be selected");
         assert_eq!(selected.first().unwrap().ts, step);
         assert_eq!(selected.last().unwrap().ts, 5 * step);
         assert_eq!(selected.len(), 5);
@@ -477,7 +572,8 @@ mod tests {
 
     #[test]
     fn rejects_legacy_four_minute_spacing_in_bars_snapshot() {
-        let dir = std::env::temp_dir().join(format!("offline-export-interval-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("offline-export-interval-{}", std::process::id()));
         let path = dir.join("bars.sqlite3");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -485,7 +581,11 @@ mod tests {
         db.execute("CREATE TABLE bars(symbol TEXT, tf TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL)", [])
             .unwrap();
         for index in 0..3_i64 {
-            db.execute("INSERT INTO bars VALUES ('BTCUSDT','35m',?1,1,1,1,1,1)", [index * 240]).unwrap();
+            db.execute(
+                "INSERT INTO bars VALUES ('BTCUSDT','35m',?1,1,1,1,1,1)",
+                [index * 240],
+            )
+            .unwrap();
         }
         drop(db);
         assert!(load_bars(&path, "BTCUSDT").is_err());
@@ -494,7 +594,8 @@ mod tests {
 
     #[test]
     fn funding_is_loaded_only_from_the_supplied_snapshot() {
-        let dir = std::env::temp_dir().join(format!("offline-export-funding-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("offline-export-funding-{}", std::process::id()));
         let path = dir.join("bars.sqlite3");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -506,7 +607,13 @@ mod tests {
         .unwrap();
         drop(db);
         let events = load_funding_events(&path, "BTCUSDT", 0, 240).unwrap();
-        assert_eq!(events, vec![tr_data::FundingEvent { ts: 120, rate: 0.0001 }]);
+        assert_eq!(
+            events,
+            vec![tr_data::FundingEvent {
+                ts: 120,
+                rate: 0.0001
+            }]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

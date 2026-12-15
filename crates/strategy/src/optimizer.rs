@@ -1,9 +1,10 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::model::{
-    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, EFFICIENCY_PERIOD_BOUNDS,
-    EMA_PERIOD_BOUNDS, ENTRY_DONCHIAN_LOOKBACK_BOUNDS, ENTRY_EMA_FAST_BOUNDS, ENTRY_EMA_SLOW_BOUNDS,
-    MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS,
-    VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
+    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE,
+    EFFICIENCY_PERIOD_BOUNDS, EMA_PERIOD_BOUNDS, ENTRY_DONCHIAN_LOOKBACK_BOUNDS,
+    ENTRY_EMA_FAST_BOUNDS, ENTRY_EMA_SLOW_BOUNDS, MIN_REL_VOLUME_BOUNDS, PromotionGate,
+    StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS, VOLUME_MULTIPLIER_BOUNDS,
+    VWAP_WINDOW_BOUNDS,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +59,14 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
                 v += bar.volume;
             }
             Some(b) => {
-                aggregated.push(Bar { ts: b, open: o, high: h, low: l, close: c, volume: v });
+                aggregated.push(Bar {
+                    ts: b,
+                    open: o,
+                    high: h,
+                    low: l,
+                    close: c,
+                    volume: v,
+                });
                 current_bucket = Some(bucket);
                 o = bar.open;
                 h = bar.high;
@@ -78,7 +86,14 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     }
 
     if let Some(b) = current_bucket {
-        aggregated.push(Bar { ts: b, open: o, high: h, low: l, close: c, volume: v });
+        aggregated.push(Bar {
+            ts: b,
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+            volume: v,
+        });
     }
 
     aggregated
@@ -101,7 +116,10 @@ pub fn reset_optimizer_progress(total: usize) {
 }
 
 pub fn optimizer_progress() -> (usize, usize) {
-    (OPTIMIZER_COMPLETED.load(Ordering::Relaxed), OPTIMIZER_TOTAL.load(Ordering::Relaxed))
+    (
+        OPTIMIZER_COMPLETED.load(Ordering::Relaxed),
+        OPTIMIZER_TOTAL.load(Ordering::Relaxed),
+    )
 }
 
 pub(crate) fn record_optimizer_candidate() {
@@ -132,7 +150,11 @@ pub fn format_interval_label(interval: usize) -> String {
 /// Maps a supported strategy interval to its persisted/chart timeframe key.
 pub fn strategy_timeframe(interval: usize) -> Timeframe {
     let normalized = normalize_strategy_interval(interval);
-    Timeframe::ALL.iter().copied().find(|tf| tf.minutes() as usize == normalized).unwrap_or(Timeframe::M1)
+    Timeframe::ALL
+        .iter()
+        .copied()
+        .find(|tf| tf.minutes() as usize == normalized)
+        .unwrap_or(Timeframe::M1)
 }
 
 /// Merges two OHLCV bar series chronologically by timestamp, letting `overlay` overwrite matching bars.
@@ -150,7 +172,11 @@ pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
 }
 
 /// Resolves bars for `interval` strictly by aggregating the canonical 1-minute series.
-pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
+pub fn resolve_interval_bars(
+    bars_1m: &[Bar],
+    _legacy_bars_1h: Option<&[Bar]>,
+    interval: usize,
+) -> Vec<Bar> {
     // A replay with a repaired/implicitly skipped minute is not equivalent to
     // paper execution.  Fail closed before aggregation so a partial window
     // cannot masquerade as continuous evidence.
@@ -288,7 +314,11 @@ pub fn run_interval_sweep_with_hourly(
 
     let mut sorted = results;
     // Sort descending by total return %
-    sorted.sort_by(|a, b| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| {
+        b.total_return_pct
+            .partial_cmp(&a.total_return_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     sorted
 }
 
@@ -307,7 +337,8 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         // Keep the search unique for large randomized budgets. The old
         // nine-value table could never produce 200,000 distinct candidates
         // and therefore spun forever before evaluation began.
-        let min_rel_volume = candidate_pct(attempt, 5, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        let min_rel_volume =
+            candidate_pct(attempt, 5, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -331,24 +362,53 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
             donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 6, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    6,
+                    ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1,
+                ),
             entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
-                + candidate_index(attempt, 14, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    14,
+                    ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1,
+                ),
             entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
-                + candidate_index(attempt, 15, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    15,
+                    ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1,
+                ),
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 7, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 8, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    8,
+                    ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1,
+                ),
             efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 9, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    9,
+                    EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1,
+                ),
             ema_period: EMA_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 10, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
             vwap_window: VWAP_WINDOW_BOUNDS.0
                 + candidate_index(attempt, 11, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
             volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 12, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
-            volume_multiplier: candidate_pct(attempt, 13, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
+                + candidate_index(
+                    attempt,
+                    12,
+                    VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1,
+                ),
+            volume_multiplier: candidate_pct(
+                attempt,
+                13,
+                VOLUME_MULTIPLIER_BOUNDS.0,
+                VOLUME_MULTIPLIER_BOUNDS.1,
+            ),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -418,7 +478,11 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         qualified: true,
         reason: format!(
             "Qualified: Return {:+.2}%, Max DD {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
-            res.total_return_pct, res.max_drawdown, res.total_trades, res.win_rate, res.profit_factor
+            res.total_return_pct,
+            res.max_drawdown,
+            res.total_trades,
+            res.win_rate,
+            res.profit_factor
         ),
         win_rate: res.win_rate,
         total_trades: res.total_trades,
@@ -435,8 +499,15 @@ pub fn evaluate_promotion_gate(
     completed_sessions: usize,
 ) -> PromotionGate {
     if !is_promotion_eligible(candidate) {
-        let reason = format!("net return is non-positive ({:.2}%)", candidate.total_return_pct);
-        return PromotionGate { allowed: false, reason, beats_baseline: false };
+        let reason = format!(
+            "net return is non-positive ({:.2}%)",
+            candidate.total_return_pct
+        );
+        return PromotionGate {
+            allowed: false,
+            reason,
+            beats_baseline: false,
+        };
     }
 
     let beats = candidate.total_return_pct > baseline.total_return_pct;
@@ -455,7 +526,10 @@ pub fn evaluate_promotion_gate(
         allowed: true,
         reason: format!(
             "meets return/drawdown checks: {} sessions, {} trades, +{:.2}% return (beats baseline {:.2}%)",
-            completed_sessions, candidate.total_trades, candidate.total_return_pct, baseline.total_return_pct
+            completed_sessions,
+            candidate.total_trades,
+            candidate.total_return_pct,
+            baseline.total_return_pct
         ),
         beats_baseline: true,
     }
@@ -471,7 +545,11 @@ pub fn generate_technical_informed_candidates(
 ) -> Vec<StrategyParams> {
     let mut out = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
-    for seed in local_seeds.iter().filter(|seed| seed.direction == TradeDirection::Long).take(count) {
+    for seed in local_seeds
+        .iter()
+        .filter(|seed| seed.direction == TradeDirection::Long)
+        .take(count)
+    {
         let key = serde_json::to_string(seed).unwrap_or_default();
         if seen.insert(key) {
             out.push(seed.clone());
@@ -486,7 +564,12 @@ pub fn generate_technical_informed_candidates(
         // A continuous deterministic sequence gives every requested
         // candidate a distinct volume threshold without an unbounded retry
         // loop once the pool exceeds the old nine-value table.
-        let min_rel_volume = candidate_pct(attempt, 25, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        let min_rel_volume = candidate_pct(
+            attempt,
+            25,
+            MIN_REL_VOLUME_BOUNDS.0,
+            MIN_REL_VOLUME_BOUNDS.1,
+        );
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -508,24 +591,53 @@ pub fn generate_technical_informed_candidates(
             trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
             donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 26, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    26,
+                    ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1,
+                ),
             entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
-                + candidate_index(attempt, 34, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    34,
+                    ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1,
+                ),
             entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
-                + candidate_index(attempt, 35, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    35,
+                    ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1,
+                ),
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 27, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 28, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    28,
+                    ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1,
+                ),
             efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 29, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+                + candidate_index(
+                    attempt,
+                    29,
+                    EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1,
+                ),
             ema_period: EMA_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 30, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
             vwap_window: VWAP_WINDOW_BOUNDS.0
                 + candidate_index(attempt, 31, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
             volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
-                + candidate_index(attempt, 32, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
-            volume_multiplier: candidate_pct(attempt, 33, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
+                + candidate_index(
+                    attempt,
+                    32,
+                    VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1,
+                ),
+            volume_multiplier: candidate_pct(
+                attempt,
+                33,
+                VOLUME_MULTIPLIER_BOUNDS.0,
+                VOLUME_MULTIPLIER_BOUNDS.1,
+            ),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -573,8 +685,13 @@ pub fn generate_ranked_proposals_with_history(
     let iv = normalize_strategy_interval(interval);
     let eval_bars = resolve_interval_bars(bars_1m, bars_1h, iv);
     let fold_bounds: Vec<(usize, Option<usize>)> = if eval_bars.len() >= 75 {
-        let pts = [30usize, 44, 58, 72, 86, 100].into_iter().map(|p| (eval_bars.len() * p) / 100).collect::<Vec<_>>();
-        pts.windows(2).map(|w| (w[0], (w[1] < eval_bars.len()).then_some(w[1]))).collect()
+        let pts = [30usize, 44, 58, 72, 86, 100]
+            .into_iter()
+            .map(|p| (eval_bars.len() * p) / 100)
+            .collect::<Vec<_>>();
+        pts.windows(2)
+            .map(|w| (w[0], (w[1] < eval_bars.len()).then_some(w[1])))
+            .collect()
     } else if eval_bars.len() >= 35 {
         vec![((eval_bars.len() * 65) / 100, None)]
     } else {
@@ -588,10 +705,18 @@ pub fn generate_ranked_proposals_with_history(
     // `count` is the exact randomized evaluation budget requested by the caller.
     let local_seeds = data_dir
         .map(|d| {
-            crate::storage::load_profitable_params(d, symbol, 512).into_iter().map(|s| s.params).collect::<Vec<_>>()
+            crate::storage::load_profitable_params(d, symbol, 512)
+                .into_iter()
+                .map(|s| s.params)
+                .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let pool = generate_technical_informed_candidates(count.max(32), base, technical.as_ref(), &local_seeds);
+    let pool = generate_technical_informed_candidates(
+        count.max(32),
+        base,
+        technical.as_ref(),
+        &local_seeds,
+    );
     if eval_bars.len() < 10 {
         return pool.into_iter().take(count).collect();
     }
@@ -650,7 +775,10 @@ pub fn generate_ranked_proposals_with_history(
             (qualifies, score, cand)
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+    });
     scored.into_iter().take(count).map(|(_, _, p)| p).collect()
 }
 
@@ -663,7 +791,10 @@ mod tests {
         BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 35,
-            params: StrategyParams { direction, ..Default::default() },
+            params: StrategyParams {
+                direction,
+                ..Default::default()
+            },
             trades: (0..4)
                 .map(|index| Trade {
                     entry_time: (1 + index * 10).to_string(),
@@ -735,7 +866,10 @@ mod tests {
 
         res.win_rate = 50.0;
         let lower_win_rate = evaluate_alpha_strat_qualification(&res);
-        assert!(lower_win_rate.qualified, "win rate is informational, not a winner veto");
+        assert!(
+            lower_win_rate.qualified,
+            "win rate is informational, not a winner veto"
+        );
         assert!((lower_win_rate.max_drawdown_pct - 1.75).abs() < 1e-9);
 
         res.win_rate = 85.0;
@@ -746,12 +880,29 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         assert_eq!(candidates.len(), 512);
-        assert!(candidates.iter().all(|c| (0.002..=0.120).contains(&c.stop_loss_pct)));
-        assert!(candidates.iter().all(|c| (0.0014..=0.126).contains(&c.take_profit_pct)));
-        assert!(candidates.iter().all(|c| c.exit_model != crate::hypotheses::ExitModel::FixedBracket
+        assert!(
+            candidates
+                .iter()
+                .all(|c| (0.002..=0.120).contains(&c.stop_loss_pct))
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|c| (0.0014..=0.126).contains(&c.take_profit_pct))
+        );
+        assert!(candidates.iter().all(|c| c.exit_model
+            != crate::hypotheses::ExitModel::FixedBracket
             || c.trailing_stop_pct == base.trailing_stop_pct));
-        assert!(candidates.iter().all(|c| (0.1..=2.0).contains(&c.min_rel_volume)));
-        assert!(candidates.iter().all(|c| (2..=45).contains(&c.donchian_lookback)));
+        assert!(
+            candidates
+                .iter()
+                .all(|c| (0.1..=2.0).contains(&c.min_rel_volume))
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|c| (2..=45).contains(&c.donchian_lookback))
+        );
         assert!(candidates.iter().all(|c| (4..=14).contains(&c.atr_period)));
     }
 
@@ -759,11 +910,17 @@ mod tests {
     fn randomized_candidates_are_unique_within_each_run() {
         let base = StrategyParams::default();
         let plain = generate_candidates(2_000, &base);
-        let plain_keys: HashSet<String> = plain.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
+        let plain_keys: HashSet<String> = plain
+            .iter()
+            .map(|p| serde_json::to_string(p).unwrap())
+            .collect();
         assert_eq!(plain.len(), plain_keys.len());
 
         let informed = generate_technical_informed_candidates(2_000, &base, None, &[]);
-        let informed_keys: HashSet<String> = informed.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
+        let informed_keys: HashSet<String> = informed
+            .iter()
+            .map(|p| serde_json::to_string(p).unwrap())
+            .collect();
         assert_eq!(informed.len(), informed_keys.len());
     }
 
@@ -772,31 +929,72 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         let distinct = |values: Vec<String>| values.into_iter().collect::<HashSet<_>>().len();
-        assert!(distinct(candidates.iter().map(|p| p.stop_loss_pct.to_bits().to_string()).collect()) > 1);
-        assert!(distinct(candidates.iter().map(|p| p.atr_period.to_string()).collect()) > 1);
-        assert!(distinct(candidates.iter().map(|p| p.volume_multiplier.to_bits().to_string()).collect()) > 1);
+        assert!(
+            distinct(
+                candidates
+                    .iter()
+                    .map(|p| p.stop_loss_pct.to_bits().to_string())
+                    .collect()
+            ) > 1
+        );
+        assert!(
+            distinct(
+                candidates
+                    .iter()
+                    .map(|p| p.atr_period.to_string())
+                    .collect()
+            ) > 1
+        );
+        assert!(
+            distinct(
+                candidates
+                    .iter()
+                    .map(|p| p.volume_multiplier.to_bits().to_string())
+                    .collect()
+            ) > 1
+        );
     }
 
     #[test]
     fn long_only_warm_starts_remain_long_candidates() {
         let base = StrategyParams::default();
-        let long_seeds =
-            (0..16).map(|_| StrategyParams { direction: TradeDirection::Long, ..base.clone() }).collect::<Vec<_>>();
+        let long_seeds = (0..16)
+            .map(|_| StrategyParams {
+                direction: TradeDirection::Long,
+                ..base.clone()
+            })
+            .collect::<Vec<_>>();
         let candidates = generate_technical_informed_candidates(16, &base, None, &long_seeds);
         assert_eq!(candidates.len(), 16);
-        assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
+        assert!(
+            candidates
+                .iter()
+                .all(|p| p.direction == TradeDirection::Long)
+        );
     }
 
     #[test]
     fn interval_schedule_is_continuous_for_crypto() {
         assert_eq!(active_intervals_for_ts(0), &STRATEGY_INTERVALS);
-        assert_eq!(active_intervals_for_ts(chrono::Utc::now().timestamp()), &STRATEGY_INTERVALS);
+        assert_eq!(
+            active_intervals_for_ts(chrono::Utc::now().timestamp()),
+            &STRATEGY_INTERVALS
+        );
     }
 
     #[test]
     fn research_bars_exclude_the_forming_aggregate_bucket() {
         let bars = (0..36)
-            .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
+            .map(|i| {
+                Bar::new(
+                    i * 60,
+                    100.0 + i as f64,
+                    101.0 + i as f64,
+                    99.0 + i as f64,
+                    100.5 + i as f64,
+                    1.0,
+                )
+            })
             .collect::<Vec<_>>();
         let completed = resolve_interval_bars(&bars, None, STRATEGY_INTERVALS[0]);
         assert_eq!(completed.len(), 1);
@@ -850,7 +1048,10 @@ mod tests {
         assert!(!is_promotion_eligible(&result));
 
         result.trades[1].net_pnl = 0.5;
-        assert!(!is_promotion_eligible(&result), "one campaign cannot satisfy the four-campaign rule");
+        assert!(
+            !is_promotion_eligible(&result),
+            "one campaign cannot satisfy the four-campaign rule"
+        );
     }
 
     #[test]

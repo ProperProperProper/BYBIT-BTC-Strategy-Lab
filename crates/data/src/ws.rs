@@ -44,7 +44,9 @@ mod native {
 
     impl Socket {
         pub async fn connect(url: &str) -> Result<Self> {
-            let (ws, _) = tokio_tungstenite::connect_async(url).await.with_context(|| format!("websocket {url}"))?;
+            let (ws, _) = tokio_tungstenite::connect_async(url)
+                .await
+                .with_context(|| format!("websocket {url}"))?;
             Ok(Self(ws))
         }
 
@@ -60,7 +62,9 @@ mod native {
         pub async fn next_message(&mut self) -> Option<Result<Message>> {
             while let Some(msg) = self.0.next().await {
                 match msg {
-                    Ok(WsMessage::Text(t)) => return Some(Ok(Message::Text(t.as_str().to_owned()))),
+                    Ok(WsMessage::Text(t)) => {
+                        return Some(Ok(Message::Text(t.as_str().to_owned())));
+                    }
                     Ok(WsMessage::Binary(b)) => return Some(Ok(Message::Binary(b.into()))),
                     Ok(WsMessage::Close(_)) => return None,
                     Ok(_) => {}
@@ -137,8 +141,14 @@ mod web {
             ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
             ws.set_onerror(Some(on_error.as_ref().unchecked_ref()));
             ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-            let mut socket =
-                Self { ws, rx, _on_open: on_open, _on_message: on_message, _on_error: on_error, _on_close: on_close };
+            let mut socket = Self {
+                ws,
+                rx,
+                _on_open: on_open,
+                _on_message: on_message,
+                _on_error: on_error,
+                _on_close: on_close,
+            };
             match socket.rx.recv().await {
                 Some(Event::Open) => Ok(socket),
                 _ => bail!("websocket {url}: connection failed"),

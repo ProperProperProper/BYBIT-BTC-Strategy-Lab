@@ -8,7 +8,8 @@ use std::fs;
 use tr_core::Timeframe;
 use tr_data::{BACKTEST_SLIPPAGE_BPS, BarCache, runtime_dir};
 use tr_strategy::{
-    bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates, exact_trailing_five_day_35m,
+    bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
+    exact_trailing_five_day_35m,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -28,7 +29,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let report_dir = tr_data::runtime_dir().join("research");
     fs::create_dir_all(&report_dir)?;
-    let report_path = report_dir.join(format!("alternative-grid-{}.json", chrono::Utc::now().timestamp_millis()));
+    let report_path = report_dir.join(format!(
+        "alternative-grid-{}.json",
+        chrono::Utc::now().timestamp_millis()
+    ));
     let report = serde_json::json!({
         "kind": "alternative_ema_grid_research",
         "symbol": "BTCUSDT",
@@ -51,7 +55,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             .result
             .total_return_pct
             .total_cmp(&left.result.total_return_pct)
-            .then_with(|| left.result.max_drawdown.total_cmp(&right.result.max_drawdown))
+            .then_with(|| {
+                left.result
+                    .max_drawdown
+                    .total_cmp(&right.result.max_drawdown)
+            })
     });
     println!("candles={} candidates={}", candles.len(), evaluations.len());
     for (rank, evaluation) in evaluations.iter().take(10).enumerate() {

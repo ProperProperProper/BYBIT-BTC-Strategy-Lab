@@ -212,7 +212,8 @@ impl StagedResearchTelemetry {
             interval_minutes: 35,
             report_path: Some(report_path.into()),
             promotion_status: StagedPromotionStatus::NotAttempted,
-            promotion_detail: "Telemetry only; guarded paper promotion remains unchanged".to_string(),
+            promotion_detail: "Telemetry only; guarded paper promotion remains unchanged"
+                .to_string(),
             backtest_report_path: None,
             ..Self::default()
         };
@@ -231,11 +232,20 @@ impl StagedResearchTelemetry {
         self.generator_version = Some(report.generator_version.clone());
         self.generation_seed = Some(report.seed);
         self.strategy_spec_hash = Some(report.strategy_spec_hash.clone());
-        self.stages = report.stages.iter().map(StagedStageTelemetry::from).collect();
+        self.stages = report
+            .stages
+            .iter()
+            .map(StagedStageTelemetry::from)
+            .collect();
         self.research_leader_id = report
             .stages
             .get(3)
-            .and_then(|stage| stage.candidates.iter().find(|candidate| candidate.selected_as_finalist))
+            .and_then(|stage| {
+                stage
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.selected_as_finalist)
+            })
             .map(|candidate| candidate.candidate_id.clone());
         for candidate in report.stages.iter().flat_map(|stage| &stage.candidates) {
             let result = &candidate.result;
@@ -243,10 +253,16 @@ impl StagedResearchTelemetry {
                 && result.total_return_pct.is_finite()
                 && result.max_drawdown.is_finite()
                 && result.max_drawdown >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT
-                && self.best_over_drawdown.as_ref().is_none_or(|(_, ret, _)| result.total_return_pct > *ret)
+                && self
+                    .best_over_drawdown
+                    .as_ref()
+                    .is_none_or(|(_, ret, _)| result.total_return_pct > *ret)
             {
-                self.best_over_drawdown =
-                    Some((candidate.candidate_id.clone(), result.total_return_pct, result.max_drawdown));
+                self.best_over_drawdown = Some((
+                    candidate.candidate_id.clone(),
+                    result.total_return_pct,
+                    result.max_drawdown,
+                ));
             }
         }
         self.finalist_pair_coverage = (|| {
@@ -259,15 +275,24 @@ impl StagedResearchTelemetry {
             let tested: std::collections::HashSet<_> = trials
                 .candidates
                 .iter()
-                .filter_map(|candidate| match candidate.parent_candidate_ids.as_slice() {
-                    [entry, exit] if entries.contains(entry) && exits.contains(exit) => Some((entry, exit)),
-                    _ => None,
-                })
+                .filter_map(
+                    |candidate| match candidate.parent_candidate_ids.as_slice() {
+                        [entry, exit] if entries.contains(entry) && exits.contains(exit) => {
+                            Some((entry, exit))
+                        }
+                        _ => None,
+                    },
+                )
                 .collect();
             Some((tested.len(), entries.len() * exits.len()))
         })();
         self.full_window = None;
-        let trade_count: usize = report.stages.iter().flat_map(|s| &s.candidates).map(|c| c.result.total_trades).sum();
+        let trade_count: usize = report
+            .stages
+            .iter()
+            .flat_map(|s| &s.candidates)
+            .map(|c| c.result.total_trades)
+            .sum();
         self.outcome = if self.candle_count == 0 {
             StagedResearchOutcome::NoData
         } else if trade_count == 0 {
@@ -321,7 +346,9 @@ impl StagedResearchTelemetry {
         self.promotion_status = status;
         if status == StagedPromotionStatus::Promoted {
             self.outcome = StagedResearchOutcome::Promotable;
-        } else if status == StagedPromotionStatus::Rejected && self.outcome == StagedResearchOutcome::Promotable {
+        } else if status == StagedPromotionStatus::Rejected
+            && self.outcome == StagedResearchOutcome::Promotable
+        {
             self.outcome = StagedResearchOutcome::ImplementationFailure;
         }
         self.promotion_detail = detail.into();

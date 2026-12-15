@@ -44,7 +44,8 @@ pub fn runtime_dir() -> std::path::PathBuf {
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Unified Grid Trader");
+        return std::path::PathBuf::from(home)
+            .join("Library/Application Support/Bybit BTC Unified Grid Trader");
     }
     if let Some(home) = std::env::var_os("HOME") {
         return std::path::PathBuf::from(home).join(".bybit-btc-long-alpha-momentum-trader");
@@ -70,12 +71,13 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use bybit::{
-    BACKTEST_SLIPPAGE_BPS, BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL, BybitClient,
-    BybitCredentials, BybitExecutionFill, BybitPositionRisk, EXECUTION_ALLOCATION, EXECUTION_COMMISSION,
-    EXECUTION_QTY_STEP, FundingEvent, ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED, LONG_ONLY, MAKER_FEE_RATE,
-    MAX_CONCURRENT_POSITIONS, PAPER_ONLY, PAPER_SLIPPAGE_BPS, PRODUCTION_STRATEGY_INTERVAL_MINUTES,
-    PRODUCTION_STRATEGY_TIMEFRAME, RECV_WINDOW_MS, REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE,
-    TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee,
+    BACKTEST_SLIPPAGE_BPS, BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL,
+    BybitClient, BybitCredentials, BybitExecutionFill, BybitPositionRisk, EXECUTION_ALLOCATION,
+    EXECUTION_COMMISSION, EXECUTION_QTY_STEP, FundingEvent, ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED,
+    LONG_ONLY, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS, PAPER_ONLY, PAPER_SLIPPAGE_BPS,
+    PRODUCTION_STRATEGY_INTERVAL_MINUTES, PRODUCTION_STRATEGY_TIMEFRAME, RECV_WINDOW_MS,
+    REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE, TESTING_WINDOW_ONE_MINUTE_BARS,
+    TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee,
     sign_read_request, validate_symbol,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -86,7 +88,10 @@ pub use paper::{PaperFunds, PaperOrder, PaperPosition, TradeEnv, validate_loopba
 /// at the boundary solely to prevent old persisted UI state from selecting a
 /// different instrument; they are never forwarded to Bybit.
 pub fn normalize_bybit_symbol(symbol: &str) -> String {
-    let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let compact: String = symbol
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     if compact.eq_ignore_ascii_case("BTC")
         || compact.eq_ignore_ascii_case("BTCUSD")
         || compact.eq_ignore_ascii_case("BTCUSDT")
@@ -135,7 +140,10 @@ pub struct YieldCurve {
 
 impl YieldCurve {
     pub fn get(&self, ticker: &str) -> Option<f64> {
-        self.points.iter().find(|p| p.ticker == ticker).map(|p| p.yield_pct)
+        self.points
+            .iter()
+            .find(|p| p.ticker == ticker)
+            .map(|p| p.yield_pct)
     }
 }
 
@@ -192,7 +200,11 @@ impl OrderBook {
         let group = |levels: &[Level], up: bool| {
             let mut out: Vec<Level> = Vec::new();
             for &(p, q) in levels {
-                let b = if up { (p / tick).ceil() } else { (p / tick).floor() } * tick;
+                let b = if up {
+                    (p / tick).ceil()
+                } else {
+                    (p / tick).floor()
+                } * tick;
                 match out.last_mut() {
                     Some(last) if (last.0 - b).abs() < tick * 1e-6 => last.1 += q,
                     _ => out.push((b, q)),
@@ -200,7 +212,11 @@ impl OrderBook {
             }
             out
         };
-        OrderBook { bids: group(&self.bids, false), asks: group(&self.asks, true), ..self.clone() }
+        OrderBook {
+            bids: group(&self.bids, false),
+            asks: group(&self.asks, true),
+            ..self.clone()
+        }
     }
 }
 
@@ -271,8 +287,17 @@ pub fn pick_curves(mut rows: Vec<YieldCurve>) -> Option<YieldCurves> {
     rows.retain(|r| !r.points.is_empty());
     rows.sort_by_key(|r| r.ts);
     let current = rows.last()?.clone();
-    let at = |days: i64| rows.iter().rev().find(|r| r.ts <= current.ts - days * 86_400).cloned();
-    Some(YieldCurves { month_ago: at(30), year_ago: at(365), current })
+    let at = |days: i64| {
+        rows.iter()
+            .rev()
+            .find(|r| r.ts <= current.ts - days * 86_400)
+            .cloned()
+    };
+    Some(YieldCurves {
+        month_ago: at(30),
+        year_ago: at(365),
+        current,
+    })
 }
 
 impl Quote {
@@ -281,7 +306,11 @@ impl Quote {
     }
 
     pub fn change_pct(&self) -> f64 {
-        if self.prev_close == 0.0 { 0.0 } else { self.change() / self.prev_close * 100.0 }
+        if self.prev_close == 0.0 {
+            0.0
+        } else {
+            self.change() / self.prev_close * 100.0
+        }
     }
 }
 
@@ -294,7 +323,13 @@ pub trait MarketData: Send + Sync {
     /// Up to `limit` bars at `tf` ending at or before `end` (Unix seconds; `None` = now),
     /// ascending by time. Paging older history means calling again with `end` set to the
     /// oldest bar already held.
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>>;
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>>;
 
     /// Latest quotes for `symbols`. The default derives them from daily history.
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
@@ -302,8 +337,18 @@ pub trait MarketData: Send + Sync {
         for s in symbols {
             let bars = self.history(s, Timeframe::M1, None, 2).await?;
             if let Some(last) = bars.last() {
-                let prev = if bars.len() > 1 { bars[bars.len() - 2].close } else { last.open };
-                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![] });
+                let prev = if bars.len() > 1 {
+                    bars[bars.len() - 2].close
+                } else {
+                    last.open
+                };
+                out.push(Quote {
+                    symbol: s.clone(),
+                    last: last.close,
+                    prev_close: prev,
+                    ts: last.ts,
+                    spark: vec![],
+                });
             }
         }
         Ok(out)
@@ -352,7 +397,10 @@ pub trait MarketData: Send + Sync {
         for l in &tenors {
             by_tenor.push((l, self.history(&l.key(), Timeframe::M1, None, 400).await?));
         }
-        let mut dates: Vec<i64> = by_tenor.iter().flat_map(|(_, b)| b.iter().map(|x| x.ts)).collect();
+        let mut dates: Vec<i64> = by_tenor
+            .iter()
+            .flat_map(|(_, b)| b.iter().map(|x| x.ts))
+            .collect();
         dates.sort_unstable();
         dates.dedup();
         let rows = dates
@@ -363,7 +411,11 @@ pub trait MarketData: Send + Sync {
                     .iter()
                     .filter_map(|(l, bars)| {
                         let b = bars.iter().rev().find(|b| b.ts <= ts)?;
-                        Some(CurvePoint { ticker: l.ticker.into(), tenor_years: l.tenor_years?, yield_pct: b.close })
+                        Some(CurvePoint {
+                            ticker: l.ticker.into(),
+                            tenor_years: l.tenor_years?,
+                            yield_pct: b.close,
+                        })
                     })
                     .collect(),
             })
@@ -386,7 +438,11 @@ pub struct Fallback<P> {
 impl<P: MarketData> Fallback<P> {
     pub fn new(primary: P) -> Self {
         let name = primary.name().to_string();
-        Self { primary, sample: sample::SampleProvider::default(), name }
+        Self {
+            primary,
+            sample: sample::SampleProvider::default(),
+            name,
+        }
     }
 }
 
@@ -396,20 +452,30 @@ impl<P: MarketData> MarketData for Fallback<P> {
         &self.name
     }
 
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         match self.primary.history(symbol, tf, end, limit).await {
             Ok(b) => Ok(b),
             // Paging older history: never splice sample bars onto real ones. Perps never get them.
             Err(e)
                 if end.is_some()
                     || is_perp(symbol)
-                    || (self.name.contains("Bybit") && !symbol.eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)) =>
+                    || (self.name.contains("Bybit")
+                        && !symbol.eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)) =>
             {
                 Err(e)
             }
             Err(e) if self.name.contains("Bybit") => Err(e),
             Err(e) => {
-                tracing::warn!("{} history {symbol} {tf} failed, using sample data: {e:#}", self.name);
+                tracing::warn!(
+                    "{} history {symbol} {tf} failed, using sample data: {e:#}",
+                    self.name
+                );
                 self.sample.history(symbol, tf, end, limit).await
             }
         }
@@ -418,8 +484,11 @@ impl<P: MarketData> MarketData for Fallback<P> {
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         match self.primary.quotes(symbols).await {
             Ok(mut q) => {
-                let missing: Vec<String> =
-                    symbols.iter().filter(|s| !is_perp(s) && !q.iter().any(|x| &x.symbol == *s)).cloned().collect();
+                let missing: Vec<String> = symbols
+                    .iter()
+                    .filter(|s| !is_perp(s) && !q.iter().any(|x| &x.symbol == *s))
+                    .cloned()
+                    .collect();
                 if !missing.is_empty() && q.is_empty() && !self.name.contains("Bybit") {
                     q.extend(self.sample.quotes(&missing).await.unwrap_or_default());
                 }
@@ -496,7 +565,11 @@ pub fn security(symbol: &str) -> Security {
     // The terminal is BTCUSDT-only.  Normalize common pasted/chart aliases at the
     // boundary so malformed forms such as BTCUSDTUSD cannot become a fake equity
     // symbol and reach the data provider.
-    let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+    let compact: String = symbol
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
     if matches!(compact.as_str(), "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDTCURNCY")
         || symbol.trim().eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)
     {
@@ -524,7 +597,9 @@ pub fn from_env() -> Provider {
     // reqwest and the websocket client both use rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if std::env::var("TR_PROVIDER").is_ok_and(|v| v.eq_ignore_ascii_case("sample")) {
-        tracing::warn!("TR_PROVIDER=sample is ignored by the BTCUSDT production runtime; using Bybit real data");
+        tracing::warn!(
+            "TR_PROVIDER=sample is ignored by the BTCUSDT production runtime; using Bybit real data"
+        );
     }
     (match markets::Markets::new() {
         Ok(m) => Arc::new(Fallback::new(m)),
@@ -594,7 +669,9 @@ mod tests {
         assert!(c.simulated && c.expirations.len() >= 10 && c.expiration > now);
         assert!(c.expirations.windows(2).all(|w| w[0] < w[1]));
         assert!(c.calls.windows(2).all(|w| w[0].strike < w[1].strike));
-        assert!(c.calls.iter().any(|k| k.strike < 230.0) && c.calls.iter().any(|k| k.strike > 230.0));
+        assert!(
+            c.calls.iter().any(|k| k.strike < 230.0) && c.calls.iter().any(|k| k.strike > 230.0)
+        );
         let deep = c.calls.first().unwrap();
         assert!(deep.in_the_money && deep.mid().unwrap() > 230.0 - deep.strike - 1.0);
         let later = sample::simulated_chain("AAPL US Equity", 230.0, Some(c.expirations[5]), now);
@@ -608,7 +685,13 @@ mod tests {
         fn name(&self) -> &str {
             "broken"
         }
-        async fn history(&self, _: &str, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
+        async fn history(
+            &self,
+            _: &str,
+            _: Timeframe,
+            _: Option<i64>,
+            _: usize,
+        ) -> Result<Vec<Bar>> {
             anyhow::bail!("offline")
         }
     }
@@ -620,7 +703,13 @@ mod tests {
         fn name(&self) -> &str {
             "Bybit BTCUSDT Perpetual (paper-signal mirror)"
         }
-        async fn history(&self, _: &str, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
+        async fn history(
+            &self,
+            _: &str,
+            _: Timeframe,
+            _: Option<i64>,
+            _: usize,
+        ) -> Result<Vec<Bar>> {
             anyhow::bail!("Bybit unavailable")
         }
         async fn quotes(&self, _: &[String]) -> Result<Vec<Quote>> {
@@ -642,7 +731,11 @@ mod tests {
         let q = p.quotes(&["AAPL".into()]).await.unwrap();
         assert_eq!(q.len(), 1);
         // Paging must surface the error instead of mixing in synthetic bars.
-        assert!(p.history("AAPL", Timeframe::M1, Some(bars[0].ts), 100).await.is_err());
+        assert!(
+            p.history("AAPL", Timeframe::M1, Some(bars[0].ts), 100)
+                .await
+                .is_err()
+        );
         assert_eq!(p.name(), "broken");
     }
 
@@ -658,32 +751,75 @@ mod tests {
     /// sample bars, quotes or books when a source fails, and none in offline sample mode.
     #[tokio::test]
     async fn perps_never_get_stand_in_data() {
-        assert!(is_perp("xyz:AAPL") && is_perp("XYZ:aapl") && !is_perp("AAPL US Equity") && !is_perp("BTCUSD Curncy"));
+        assert!(
+            is_perp("xyz:AAPL")
+                && is_perp("XYZ:aapl")
+                && !is_perp("AAPL US Equity")
+                && !is_perp("BTCUSD Curncy")
+        );
         let p = Fallback::new(Broken);
-        assert!(p.history("xyz:AAPL", Timeframe::M1, None, 10).await.is_err());
+        assert!(
+            p.history("xyz:AAPL", Timeframe::M1, None, 10)
+                .await
+                .is_err()
+        );
         assert!(p.order_book("xyz:AAPL", 10).await.is_err());
-        let q = p.quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()]).await.unwrap();
-        assert_eq!(q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["AAPL US Equity"]);
+        let q = p
+            .quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(),
+            ["AAPL US Equity"]
+        );
         let s = sample::SampleProvider::default().with_live_ticks();
-        let e = s.history("xyz:AAPL", Timeframe::M1, None, 10).await.unwrap_err();
+        let e = s
+            .history("xyz:AAPL", Timeframe::M1, None, 10)
+            .await
+            .unwrap_err();
         assert!(format!("{e:#}").contains("Terminal server"), "{e:#}");
-        assert!(s.order_book("xyz:AAPL", 10).await.is_err() && s.live("xyz:AAPL", Timeframe::M1).is_none());
-        let q = s.quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()]).await.unwrap();
-        assert_eq!(q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["AAPL US Equity"]);
+        assert!(
+            s.order_book("xyz:AAPL", 10).await.is_err()
+                && s.live("xyz:AAPL", Timeframe::M1).is_none()
+        );
+        let q = s
+            .quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(),
+            ["AAPL US Equity"]
+        );
     }
 
     #[tokio::test]
     async fn btc_only_sample_has_no_yield_curve() {
-        assert!(sample::SampleProvider::at(1_790_000_000, 1_000).yield_curves().await.is_err());
+        assert!(
+            sample::SampleProvider::at(1_790_000_000, 1_000)
+                .yield_curves()
+                .await
+                .is_err()
+        );
     }
 
     #[test]
     fn curve_picking() {
         let row = |d: i64, y: f64| YieldCurve {
             ts: d * 86_400,
-            points: vec![CurvePoint { ticker: "US10Y".into(), tenor_years: 10.0, yield_pct: y }],
+            points: vec![CurvePoint {
+                ticker: "US10Y".into(),
+                tenor_years: 10.0,
+                yield_pct: y,
+            }],
         };
-        let c = pick_curves(vec![row(400, 1.0), row(1, 9.0), row(370, 2.0), row(760, 3.0), row(800, 4.0)]).unwrap();
+        let c = pick_curves(vec![
+            row(400, 1.0),
+            row(1, 9.0),
+            row(370, 2.0),
+            row(760, 3.0),
+            row(800, 4.0),
+        ])
+        .unwrap();
         assert_eq!(c.current.get("US10Y"), Some(4.0));
         assert_eq!(c.month_ago.unwrap().get("US10Y"), Some(3.0));
         assert_eq!(c.year_ago.unwrap().get("US10Y"), Some(1.0)); // latest at or before day 435
@@ -691,14 +827,22 @@ mod tests {
 
     #[test]
     fn clip_respects_end_and_limit() {
-        let bars: Vec<Bar> = (0..10).map(|i| Bar::new(i, 1.0, 1.0, 1.0, 1.0, 1.0)).collect();
+        let bars: Vec<Bar> = (0..10)
+            .map(|i| Bar::new(i, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect();
         let c = clip(bars, Some(8), 3);
         assert_eq!(c.iter().map(|b| b.ts).collect::<Vec<_>>(), vec![5, 6, 7]);
     }
 
     #[test]
     fn quote_change() {
-        let q = Quote { symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![] };
+        let q = Quote {
+            symbol: "X".into(),
+            last: 110.0,
+            prev_close: 100.0,
+            ts: 0,
+            spark: vec![],
+        };
         assert_eq!(q.change(), 10.0);
         assert!((q.change_pct() - 10.0).abs() < 1e-9);
     }

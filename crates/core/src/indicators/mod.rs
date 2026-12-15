@@ -74,23 +74,32 @@ impl Ohlcv {
 
     /// Typical price, (high + low + close) / 3.
     pub fn hlc3(&self) -> Vec<f64> {
-        (0..self.len()).map(|i| (self.high[i] + self.low[i] + self.close[i]) / 3.0).collect()
+        (0..self.len())
+            .map(|i| (self.high[i] + self.low[i] + self.close[i]) / 3.0)
+            .collect()
     }
 
     /// Average price, (open + high + low + close) / 4.
     pub fn ohlc4(&self) -> Vec<f64> {
-        (0..self.len()).map(|i| (self.open[i] + self.high[i] + self.low[i] + self.close[i]) / 4.0).collect()
+        (0..self.len())
+            .map(|i| (self.open[i] + self.high[i] + self.low[i] + self.close[i]) / 4.0)
+            .collect()
     }
 
     /// Weighted close, (high + low + 2 × close) / 4.
     pub fn hlcc4(&self) -> Vec<f64> {
-        (0..self.len()).map(|i| (self.high[i] + self.low[i] + 2.0 * self.close[i]) / 4.0).collect()
+        (0..self.len())
+            .map(|i| (self.high[i] + self.low[i] + 2.0 * self.close[i]) / 4.0)
+            .collect()
     }
 }
 
 /// Run `f` on `values` from the first finite one on; leading NaNs stay NaN.
 fn from_first(values: &[f64], f: impl FnOnce(&[f64]) -> Vec<f64>) -> Vec<f64> {
-    let start = values.iter().position(|v| v.is_finite()).unwrap_or(values.len());
+    let start = values
+        .iter()
+        .position(|v| v.is_finite())
+        .unwrap_or(values.len());
     let mut out = vec![NAN; start];
     out.extend(f(&values[start..]));
     debug_assert_eq!(out.len(), values.len());
@@ -122,7 +131,10 @@ mod tests {
     fn assert_series(got: &[f64], want: &[f64]) {
         assert_eq!(got.len(), want.len());
         for (i, (g, w)) in got.iter().zip(want).enumerate() {
-            assert!((g.is_nan() && w.is_nan()) || close_to(*g, *w), "index {i}: got {g}, want {w}");
+            assert!(
+                (g.is_nan() && w.is_nan()) || close_to(*g, *w),
+                "index {i}: got {g}, want {w}"
+            );
         }
     }
 
@@ -142,15 +154,18 @@ mod tests {
         // Constant input stays constant.
         assert!(close_to(ema(&[7.0; 50], 10)[49], 7.0));
         // Leading NaNs (another indicator's warm-up) delay the seed instead of poisoning it.
-        assert_series(&ema(&[N, N, 1.0, 2.0, 3.0, 4.0], 3), &[N, N, N, N, 2.0, 3.0]);
+        assert_series(
+            &ema(&[N, N, 1.0, 2.0, 3.0, 4.0], 3),
+            &[N, N, N, N, 2.0, 3.0],
+        );
     }
 
     #[test]
     fn rsi_reference_values() {
         // Wilder's original 14-period example (New Concepts in Technical Trading Systems).
         let closes = [
-            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61, 46.28, 46.28,
-            46.00, 46.03, 46.41, 46.22, 45.64,
+            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03,
+            45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
         ];
         let r = rsi(&closes, 14);
         assert!(r[13].is_nan());
@@ -168,7 +183,9 @@ mod tests {
 
     #[test]
     fn macd_matches_manual_emas() {
-        let closes: Vec<f64> = (0..60).map(|i| 100.0 + (i as f64 * 0.3).sin() * 5.0 + i as f64 * 0.1).collect();
+        let closes: Vec<f64> = (0..60)
+            .map(|i| 100.0 + (i as f64 * 0.3).sin() * 5.0 + i as f64 * 0.1)
+            .collect();
         let m = macd(&closes, 12, 26, 9);
         let f = ema(&closes, 12);
         let s = ema(&closes, 26);

@@ -111,9 +111,17 @@ pub enum TopicReq {
     /// Prices for many markets in one subscription, at most `max_hz` deltas a second.
     Quotes { keys: Vec<MarketKey>, max_hz: u8 },
     /// Snapshot: the last `history` bars, the forming bar last. Deltas: [`BarDelta`].
-    Bars { key: MarketKey, tf: Timeframe, history: u32 },
+    Bars {
+        key: MarketKey,
+        tf: Timeframe,
+        history: u32,
+    },
     /// The top `depth` levels a side, bucketed to multiples of `group` when set.
-    Book { key: MarketKey, depth: u8, group: Option<f64> },
+    Book {
+        key: MarketKey,
+        depth: u8,
+        group: Option<f64>,
+    },
     /// Snapshot: recent trades. Deltas: new trades, oldest first.
     Trades { key: MarketKey },
 }
@@ -123,7 +131,12 @@ pub enum TopicReq {
 pub enum Rpc {
     /// Up to `limit` bars before `end` (Unix seconds; `None` = now), oldest first. The same
     /// contract as `MarketData::history` in `tr-data`.
-    History { key: MarketKey, tf: Timeframe, end: Option<i64>, limit: u32 },
+    History {
+        key: MarketKey,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: u32,
+    },
     /// Every market the server can stream right now.
     Markets,
 }
@@ -402,8 +415,12 @@ impl std::error::Error for CodecError {}
 /// Encode a message as one frame: postcard in a binary frame, or JSON in a text frame.
 pub fn encode<T: Serialize>(msg: &T, encoding: Encoding) -> Result<Frame, CodecError> {
     match encoding {
-        Encoding::Postcard => postcard::to_stdvec(msg).map(Frame::Binary).map_err(|e| CodecError(e.to_string())),
-        Encoding::Json => serde_json::to_string(msg).map(Frame::Text).map_err(|e| CodecError(e.to_string())),
+        Encoding::Postcard => postcard::to_stdvec(msg)
+            .map(Frame::Binary)
+            .map_err(|e| CodecError(e.to_string())),
+        Encoding::Json => serde_json::to_string(msg)
+            .map(Frame::Text)
+            .map_err(|e| CodecError(e.to_string())),
     }
 }
 
@@ -440,10 +457,18 @@ mod tests {
     fn book(levels: usize) -> Book {
         let side = |sign: f64| {
             (0..levels)
-                .map(|i| Level { px: 76_530.0 + sign * i as f64, sz: 1.5 + i as f64 * 0.1, n: 3 + i as u32 })
+                .map(|i| Level {
+                    px: 76_530.0 + sign * i as f64,
+                    sz: 1.5 + i as f64 * 0.1,
+                    n: 3 + i as u32,
+                })
                 .collect()
         };
-        Book { bids: side(-1.0), asks: side(1.0), time_ms: 1_793_325_942_459 }
+        Book {
+            bids: side(-1.0),
+            asks: side(1.0),
+            time_ms: 1_793_325_942_459,
+        }
     }
 
     fn quote(k: &str, src: &str) -> Quote {
@@ -458,7 +483,13 @@ mod tests {
     }
 
     fn trade(i: u64) -> Trade {
-        Trade { px: 76_528.0, sz: 0.41745, side: Side::Buy, time_ms: 1_793_325_941_395, tid: 1_005_251_635_753_713 + i }
+        Trade {
+            px: 76_528.0,
+            sz: 0.41745,
+            side: Side::Buy,
+            time_ms: 1_793_325_941_395,
+            tid: 1_005_251_635_753_713 + i,
+        }
     }
 
     fn client_msgs() -> Vec<ClientMsg> {
@@ -466,26 +497,42 @@ mod tests {
             ClientMsg::Hello {
                 version: PROTOCOL_VERSION,
                 encoding: Encoding::Postcard,
-                client: ClientInfo { name: "tr-cli".into(), version: "0.1.1".into() },
+                client: ClientInfo {
+                    name: "tr-cli".into(),
+                    version: "0.1.1".into(),
+                },
                 token: None,
                 resume: None,
             },
             ClientMsg::Subscribe {
                 id: 1,
-                topic: TopicReq::Quotes { keys: vec![key("BTC"), key("xyz:TSLA")], max_hz: 4 },
+                topic: TopicReq::Quotes {
+                    keys: vec![key("BTC"), key("xyz:TSLA")],
+                    max_hz: 4,
+                },
             },
             ClientMsg::Unsubscribe { id: 1 },
             ClientMsg::Resync { id: 2 },
             ClientMsg::Request {
                 id: 7,
-                req: Rpc::History { key: key("BTCUSD Curncy"), tf: Timeframe::M1, end: None, limit: 500 },
+                req: Rpc::History {
+                    key: key("BTCUSD Curncy"),
+                    tf: Timeframe::M1,
+                    end: None,
+                    limit: 500,
+                },
             },
             ClientMsg::Ping { t: 42 },
         ]
     }
 
     fn server_msgs() -> Vec<ServerMsg> {
-        let limits = Limits { max_subscriptions: 64, max_quote_keys: 512, max_book_depth: 20, max_history: 5000 };
+        let limits = Limits {
+            max_subscriptions: 64,
+            max_quote_keys: 512,
+            max_book_depth: 20,
+            max_history: 5000,
+        };
         vec![
             ServerMsg::Welcome {
                 version: PROTOCOL_VERSION,
@@ -494,16 +541,39 @@ mod tests {
                 server_time_ms: 1_793_325_942_000,
                 limits,
             },
-            ServerMsg::Snapshot { id: 1, seq: 0, data: TopicData::Quotes(vec![quote("BTCUSD Curncy", "BTC")]) },
-            ServerMsg::Delta { id: 1, seq: 1, data: TopicDelta::Bar(BarDelta::Closed(bar(60))) },
-            ServerMsg::Resync { id: 1, reason: ResyncReason::Overflow },
-            ServerMsg::Reply { id: 7, result: Ok(RpcResult::History(vec![bar(0), bar(60)])) },
+            ServerMsg::Snapshot {
+                id: 1,
+                seq: 0,
+                data: TopicData::Quotes(vec![quote("BTCUSD Curncy", "BTC")]),
+            },
+            ServerMsg::Delta {
+                id: 1,
+                seq: 1,
+                data: TopicDelta::Bar(BarDelta::Closed(bar(60))),
+            },
+            ServerMsg::Resync {
+                id: 1,
+                reason: ResyncReason::Overflow,
+            },
+            ServerMsg::Reply {
+                id: 7,
+                result: Ok(RpcResult::History(vec![bar(0), bar(60)])),
+            },
             ServerMsg::Status {
                 id: 3,
-                status: TopicStatus::Unavailable { reason: UnavailableReason::Capacity, detail: "budget".into() },
+                status: TopicStatus::Unavailable {
+                    reason: UnavailableReason::Capacity,
+                    detail: "budget".into(),
+                },
             },
-            ServerMsg::Pong { t: 42, server_time_ms: 1_793_325_942_000 },
-            ServerMsg::Error { code: ErrorCode::BadMessage, message: "nope".into() },
+            ServerMsg::Pong {
+                t: 42,
+                server_time_ms: 1_793_325_942_000,
+            },
+            ServerMsg::Error {
+                code: ErrorCode::BadMessage,
+                message: "nope".into(),
+            },
         ]
     }
 
@@ -519,12 +589,36 @@ mod tests {
                 assert_eq!(decode::<ServerMsg>(&f).unwrap(), m, "{enc:?}");
             }
             let extra = [
-                ServerMsg::Snapshot { id: 4, seq: 10, data: TopicData::Book(book(20)) },
-                ServerMsg::Snapshot { id: 5, seq: 0, data: TopicData::Trades(vec![trade(0), trade(1)]) },
-                ServerMsg::Snapshot { id: 6, seq: 0, data: TopicData::Bars(vec![bar(0)]) },
-                ServerMsg::Delta { id: 4, seq: 11, data: TopicDelta::Book(book(5)) },
-                ServerMsg::Delta { id: 5, seq: 1, data: TopicDelta::Trades(vec![trade(2)]) },
-                ServerMsg::Delta { id: 1, seq: 2, data: TopicDelta::Quotes(vec![quote("BTC", "BTC")]) },
+                ServerMsg::Snapshot {
+                    id: 4,
+                    seq: 10,
+                    data: TopicData::Book(book(20)),
+                },
+                ServerMsg::Snapshot {
+                    id: 5,
+                    seq: 0,
+                    data: TopicData::Trades(vec![trade(0), trade(1)]),
+                },
+                ServerMsg::Snapshot {
+                    id: 6,
+                    seq: 0,
+                    data: TopicData::Bars(vec![bar(0)]),
+                },
+                ServerMsg::Delta {
+                    id: 4,
+                    seq: 11,
+                    data: TopicDelta::Book(book(5)),
+                },
+                ServerMsg::Delta {
+                    id: 5,
+                    seq: 1,
+                    data: TopicDelta::Trades(vec![trade(2)]),
+                },
+                ServerMsg::Delta {
+                    id: 1,
+                    seq: 2,
+                    data: TopicDelta::Quotes(vec![quote("BTC", "BTC")]),
+                },
                 ServerMsg::Reply {
                     id: 8,
                     result: Ok(RpcResult::Markets(vec![MarketInfo {
@@ -535,9 +629,15 @@ mod tests {
                 },
                 ServerMsg::Reply {
                     id: 9,
-                    result: Err(ApiError { code: ErrorCode::UnknownMarket, message: "x".into() }),
+                    result: Err(ApiError {
+                        code: ErrorCode::UnknownMarket,
+                        message: "x".into(),
+                    }),
                 },
-                ServerMsg::Status { id: 1, status: TopicStatus::Stale { since_ms: 5 } },
+                ServerMsg::Status {
+                    id: 1,
+                    status: TopicStatus::Stale { since_ms: 5 },
+                },
             ];
             for m in extra {
                 assert_eq!(decode::<ServerMsg>(&encode(&m, enc).unwrap()).unwrap(), m);
@@ -548,8 +648,14 @@ mod tests {
     #[test]
     fn encodings_pick_the_frame_kind() {
         let m = ClientMsg::Ping { t: 1 };
-        assert!(matches!(encode(&m, Encoding::Postcard).unwrap(), Frame::Binary(_)));
-        assert_eq!(encode(&m, Encoding::Json).unwrap(), Frame::Text(r#"{"Ping":{"t":1}}"#.into()));
+        assert!(matches!(
+            encode(&m, Encoding::Postcard).unwrap(),
+            Frame::Binary(_)
+        ));
+        assert_eq!(
+            encode(&m, Encoding::Json).unwrap(),
+            Frame::Text(r#"{"Ping":{"t":1}}"#.into())
+        );
         assert!(decode_binary::<ClientMsg>(&[0xff, 0xff]).is_err());
         assert!(decode_text::<ClientMsg>("{}").is_err());
     }
@@ -562,49 +668,101 @@ mod tests {
             Frame::Binary(b) => b[0],
             Frame::Text(_) => unreachable!(),
         };
-        let client: Vec<u8> = client_msgs().iter().map(|m| tag(encode(m, Encoding::Postcard).unwrap())).collect();
+        let client: Vec<u8> = client_msgs()
+            .iter()
+            .map(|m| tag(encode(m, Encoding::Postcard).unwrap()))
+            .collect();
         assert_eq!(client, [0, 1, 2, 3, 4, 5]);
-        let server: Vec<u8> = server_msgs().iter().map(|m| tag(encode(m, Encoding::Postcard).unwrap())).collect();
+        let server: Vec<u8> = server_msgs()
+            .iter()
+            .map(|m| tag(encode(m, Encoding::Postcard).unwrap()))
+            .collect();
         assert_eq!(server, [0, 1, 2, 3, 4, 5, 6, 7]);
         let t = |v: Vec<u8>| v[0];
         let topics = [
-            TopicReq::Quotes { keys: vec![], max_hz: 1 },
-            TopicReq::Bars { key: key("BTC"), tf: Timeframe::M1, history: 1 },
-            TopicReq::Book { key: key("BTC"), depth: 1, group: None },
+            TopicReq::Quotes {
+                keys: vec![],
+                max_hz: 1,
+            },
+            TopicReq::Bars {
+                key: key("BTC"),
+                tf: Timeframe::M1,
+                history: 1,
+            },
+            TopicReq::Book {
+                key: key("BTC"),
+                depth: 1,
+                group: None,
+            },
             TopicReq::Trades { key: key("BTC") },
         ];
-        assert_eq!(topics.map(|x| t(postcard::to_stdvec(&x).unwrap())), [0, 1, 2, 3]);
-        let data =
-            [TopicData::Quotes(vec![]), TopicData::Bars(vec![]), TopicData::Book(book(0)), TopicData::Trades(vec![])];
-        assert_eq!(data.map(|x| t(postcard::to_stdvec(&x).unwrap())), [0, 1, 2, 3]);
+        assert_eq!(
+            topics.map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            [0, 1, 2, 3]
+        );
+        let data = [
+            TopicData::Quotes(vec![]),
+            TopicData::Bars(vec![]),
+            TopicData::Book(book(0)),
+            TopicData::Trades(vec![]),
+        ];
+        assert_eq!(
+            data.map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            [0, 1, 2, 3]
+        );
         let deltas = [
             TopicDelta::Quotes(vec![]),
             TopicDelta::Bar(BarDelta::Forming(bar(0))),
             TopicDelta::Book(book(0)),
             TopicDelta::Trades(vec![]),
         ];
-        assert_eq!(deltas.map(|x| t(postcard::to_stdvec(&x).unwrap())), [0, 1, 2, 3]);
         assert_eq!(
-            [BarDelta::Forming(bar(0)), BarDelta::Closed(bar(0))].map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            deltas.map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(
+            [BarDelta::Forming(bar(0)), BarDelta::Closed(bar(0))]
+                .map(|x| t(postcard::to_stdvec(&x).unwrap())),
             [0, 1]
         );
         assert_eq!(
-            [Rpc::History { key: key("B"), tf: Timeframe::M1, end: None, limit: 1 }, Rpc::Markets]
-                .map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            [
+                Rpc::History {
+                    key: key("B"),
+                    tf: Timeframe::M1,
+                    end: None,
+                    limit: 1
+                },
+                Rpc::Markets
+            ]
+            .map(|x| t(postcard::to_stdvec(&x).unwrap())),
             [0, 1]
         );
         let status = [
             TopicStatus::Live,
             TopicStatus::Stale { since_ms: 0 },
-            TopicStatus::Unavailable { reason: UnavailableReason::Upstream, detail: String::new() },
+            TopicStatus::Unavailable {
+                reason: UnavailableReason::Upstream,
+                detail: String::new(),
+            },
         ];
-        assert_eq!(status.map(|x| t(postcard::to_stdvec(&x).unwrap())), [0, 1, 2]);
+        assert_eq!(
+            status.map(|x| t(postcard::to_stdvec(&x).unwrap())),
+            [0, 1, 2]
+        );
         // tr-core types are part of the wire format. Existing tags stay fixed; the full
         // minute-resolution interval set is exposed for Bybit BTCUSDT local resampling.
-        let tfs: Vec<u8> = Timeframe::ALL.iter().map(|tf| t(postcard::to_stdvec(tf).unwrap())).collect();
+        let tfs: Vec<u8> = Timeframe::ALL
+            .iter()
+            .map(|tf| t(postcard::to_stdvec(tf).unwrap()))
+            .collect();
         assert_eq!(tfs, (0..Timeframe::ALL.len() as u8).collect::<Vec<_>>());
         let b = postcard::to_stdvec(&Bar::new(1, 2.0, 3.0, 4.0, 5.0, 6.0)).unwrap();
-        assert_eq!(b.len(), 1 + 5 * 8, "ts as a varint, then five f64 in field order");
+        assert_eq!(
+            b.len(),
+            1 + 5 * 8,
+            "ts as a varint, then five f64 in field order"
+        );
         assert_eq!(&b[1..9], &2.0f64.to_le_bytes());
     }
 
@@ -612,14 +770,38 @@ mod tests {
     #[test]
     fn frame_sizes() {
         let size = |m: &ServerMsg, e| encode(m, e).unwrap().len();
-        let one_quote = ServerMsg::Delta { id: 1, seq: 1234, data: TopicDelta::Quotes(vec![quote("BTC", "BTC")]) };
-        let book20 = ServerMsg::Delta { id: 2, seq: 1234, data: TopicDelta::Book(book(20)) };
-        let one_trade = ServerMsg::Delta { id: 3, seq: 1234, data: TopicDelta::Trades(vec![trade(0)]) };
-        let forming = ServerMsg::Delta { id: 4, seq: 1234, data: TopicDelta::Bar(BarDelta::Forming(bar(60))) };
-        let rows = [("quote", &one_quote), ("book 20x2", &book20), ("trade", &one_trade), ("bar", &forming)];
+        let one_quote = ServerMsg::Delta {
+            id: 1,
+            seq: 1234,
+            data: TopicDelta::Quotes(vec![quote("BTC", "BTC")]),
+        };
+        let book20 = ServerMsg::Delta {
+            id: 2,
+            seq: 1234,
+            data: TopicDelta::Book(book(20)),
+        };
+        let one_trade = ServerMsg::Delta {
+            id: 3,
+            seq: 1234,
+            data: TopicDelta::Trades(vec![trade(0)]),
+        };
+        let forming = ServerMsg::Delta {
+            id: 4,
+            seq: 1234,
+            data: TopicDelta::Bar(BarDelta::Forming(bar(60))),
+        };
+        let rows = [
+            ("quote", &one_quote),
+            ("book 20x2", &book20),
+            ("trade", &one_trade),
+            ("bar", &forming),
+        ];
         for (name, m) in rows {
             let (p, j) = (size(m, Encoding::Postcard), size(m, Encoding::Json));
-            println!("{name:>9}: postcard {p:>4} B, json {j:>5} B ({:.1}x)", j as f64 / p as f64);
+            println!(
+                "{name:>9}: postcard {p:>4} B, json {j:>5} B ({:.1}x)",
+                j as f64 / p as f64
+            );
             assert!(p < j, "{name}: postcard should be smaller");
         }
         assert!(size(&one_quote, Encoding::Postcard) <= 40);

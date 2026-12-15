@@ -43,7 +43,11 @@ pub struct RegisteredHypothesis {
 
 pub fn registered_hypotheses() -> &'static [RegisteredHypothesis] {
     &[
-        RegisteredHypothesis { id: "donchian_fixed", entry: EntryFamily::Donchian, exit: ExitModel::FixedBracket },
+        RegisteredHypothesis {
+            id: "donchian_fixed",
+            entry: EntryFamily::Donchian,
+            exit: ExitModel::FixedBracket,
+        },
         RegisteredHypothesis {
             id: "ema_momentum_bracket",
             entry: EntryFamily::EmaMomentum,
@@ -54,13 +58,21 @@ pub fn registered_hypotheses() -> &'static [RegisteredHypothesis] {
             entry: EntryFamily::VolatilityVolume,
             exit: ExitModel::AtrBracket,
         },
-        RegisteredHypothesis { id: "donchian_ema_atr", entry: EntryFamily::DonchianEma, exit: ExitModel::AtrBracket },
+        RegisteredHypothesis {
+            id: "donchian_ema_atr",
+            entry: EntryFamily::DonchianEma,
+            exit: ExitModel::AtrBracket,
+        },
         RegisteredHypothesis {
             id: "donchian_volume_bracket",
             entry: EntryFamily::DonchianVolume,
             exit: ExitModel::AtrBracket,
         },
-        RegisteredHypothesis { id: "ema_volume_fixed", entry: EntryFamily::EmaVolume, exit: ExitModel::FixedBracket },
+        RegisteredHypothesis {
+            id: "ema_volume_fixed",
+            entry: EntryFamily::EmaVolume,
+            exit: ExitModel::FixedBracket,
+        },
     ]
 }
 
@@ -73,10 +85,14 @@ pub fn select_validated_hypothesis(
     results
         .iter()
         .filter(|(_, r)| {
-            r.total_trades >= 20 && r.max_drawdown <= 20.0 && r.total_return_pct > baseline.total_return_pct
+            r.total_trades >= 20
+                && r.max_drawdown <= 20.0
+                && r.total_return_pct > baseline.total_return_pct
         })
         .max_by(|(_, a), (_, b)| {
-            a.total_return_pct.total_cmp(&b.total_return_pct).then_with(|| b.max_drawdown.total_cmp(&a.max_drawdown))
+            a.total_return_pct
+                .total_cmp(&b.total_return_pct)
+                .then_with(|| b.max_drawdown.total_cmp(&a.max_drawdown))
         })
         .map(|(h, _)| *h)
 }
@@ -93,12 +109,25 @@ mod tests {
     use super::*;
     #[test]
     fn registry_contains_materially_distinct_families() {
-        assert!(registered_hypotheses().iter().map(|h| h.entry).collect::<std::collections::HashSet<_>>().len() >= 4);
+        assert!(
+            registered_hypotheses()
+                .iter()
+                .map(|h| h.entry)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                >= 4
+        );
     }
 
     #[test]
     fn five_entry_router_has_distinct_families() {
         assert_eq!(FIVE_ENTRY_ROUTER_FAMILIES.len(), 5);
-        assert_eq!(FIVE_ENTRY_ROUTER_FAMILIES.iter().collect::<std::collections::HashSet<_>>().len(), 5);
+        assert_eq!(
+            FIVE_ENTRY_ROUTER_FAMILIES
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            5
+        );
     }
 }

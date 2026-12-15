@@ -59,7 +59,9 @@ impl MarketSessionPhase {
     pub fn description(&self) -> &'static str {
         match self {
             Self::IdleOffSession => "Off-session idle state.",
-            Self::WakingPreSession => "Pre-session warm-up: ingesting quotes and calculating risk state.",
+            Self::WakingPreSession => {
+                "Pre-session warm-up: ingesting quotes and calculating risk state."
+            }
             Self::OpenSessionActive => {
                 "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; fixed 35m candles)."
             }
@@ -223,22 +225,44 @@ impl StrategyParams {
     /// This is deliberately shared by optimizer and signal evaluation callers.
     pub fn validated_for_entry(&self) -> Self {
         let mut out = self.clone();
-        out.donchian_lookback =
-            out.donchian_lookback.clamp(ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1);
-        out.entry_ema_fast = out.entry_ema_fast.clamp(ENTRY_EMA_FAST_BOUNDS.0, ENTRY_EMA_FAST_BOUNDS.1);
-        out.entry_ema_slow = out.entry_ema_slow.clamp(ENTRY_EMA_SLOW_BOUNDS.0, ENTRY_EMA_SLOW_BOUNDS.1);
+        out.donchian_lookback = out.donchian_lookback.clamp(
+            ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0,
+            ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1,
+        );
+        out.entry_ema_fast = out
+            .entry_ema_fast
+            .clamp(ENTRY_EMA_FAST_BOUNDS.0, ENTRY_EMA_FAST_BOUNDS.1);
+        out.entry_ema_slow = out
+            .entry_ema_slow
+            .clamp(ENTRY_EMA_SLOW_BOUNDS.0, ENTRY_EMA_SLOW_BOUNDS.1);
         if out.entry_ema_slow <= out.entry_ema_fast {
             out.entry_ema_slow = (out.entry_ema_fast + 1).min(ENTRY_EMA_SLOW_BOUNDS.1);
         }
-        out.atr_period = out.atr_period.clamp(ATR_PERIOD_BOUNDS.0, ATR_PERIOD_BOUNDS.1);
-        out.atr_regime_period = out.atr_regime_period.clamp(ATR_REGIME_PERIOD_BOUNDS.0, ATR_REGIME_PERIOD_BOUNDS.1);
-        out.efficiency_period = out.efficiency_period.clamp(EFFICIENCY_PERIOD_BOUNDS.0, EFFICIENCY_PERIOD_BOUNDS.1);
-        out.ema_period = out.ema_period.clamp(EMA_PERIOD_BOUNDS.0, EMA_PERIOD_BOUNDS.1);
-        out.vwap_window = out.vwap_window.clamp(VWAP_WINDOW_BOUNDS.0, VWAP_WINDOW_BOUNDS.1);
-        out.volatility_band_period =
-            out.volatility_band_period.clamp(VOLATILITY_BAND_PERIOD_BOUNDS.0, VOLATILITY_BAND_PERIOD_BOUNDS.1);
-        out.volume_multiplier = out.volume_multiplier.clamp(VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1);
-        out.min_rel_volume = out.min_rel_volume.clamp(MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        out.atr_period = out
+            .atr_period
+            .clamp(ATR_PERIOD_BOUNDS.0, ATR_PERIOD_BOUNDS.1);
+        out.atr_regime_period = out
+            .atr_regime_period
+            .clamp(ATR_REGIME_PERIOD_BOUNDS.0, ATR_REGIME_PERIOD_BOUNDS.1);
+        out.efficiency_period = out
+            .efficiency_period
+            .clamp(EFFICIENCY_PERIOD_BOUNDS.0, EFFICIENCY_PERIOD_BOUNDS.1);
+        out.ema_period = out
+            .ema_period
+            .clamp(EMA_PERIOD_BOUNDS.0, EMA_PERIOD_BOUNDS.1);
+        out.vwap_window = out
+            .vwap_window
+            .clamp(VWAP_WINDOW_BOUNDS.0, VWAP_WINDOW_BOUNDS.1);
+        out.volatility_band_period = out.volatility_band_period.clamp(
+            VOLATILITY_BAND_PERIOD_BOUNDS.0,
+            VOLATILITY_BAND_PERIOD_BOUNDS.1,
+        );
+        out.volume_multiplier = out
+            .volume_multiplier
+            .clamp(VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1);
+        out.min_rel_volume = out
+            .min_rel_volume
+            .clamp(MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
         out
     }
 }
@@ -276,7 +300,8 @@ mod tests {
             params: StrategyParams::default(),
             signal,
         };
-        let restored: PendingPaperEntry = serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
+        let restored: PendingPaperEntry =
+            serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
         assert_eq!(restored, pending);
         assert!(restored.execution_bucket > restored.signal_bar_time);
     }
@@ -551,7 +576,10 @@ impl BacktestResult {
         let mut campaigns: Vec<(String, u64, f64)> = Vec::new();
         for trade in &self.trades {
             let key = (trade.entry_time.clone(), trade.entry_price.to_bits());
-            if let Some(campaign) = campaigns.iter_mut().find(|(time, price, _)| *time == key.0 && *price == key.1) {
+            if let Some(campaign) = campaigns
+                .iter_mut()
+                .find(|(time, price, _)| *time == key.0 && *price == key.1)
+            {
                 campaign.2 += trade.net_pnl;
             } else {
                 campaigns.push((key.0, key.1, trade.net_pnl));
@@ -559,9 +587,21 @@ impl BacktestResult {
         }
         let count = campaigns.len();
         let wins = campaigns.iter().filter(|(_, _, pnl)| *pnl > 0.0).count();
-        let gross_profit: f64 = campaigns.iter().filter(|(_, _, pnl)| *pnl > 0.0).map(|(_, _, pnl)| *pnl).sum();
-        let gross_loss: f64 = campaigns.iter().filter(|(_, _, pnl)| *pnl < 0.0).map(|(_, _, pnl)| pnl.abs()).sum();
-        let win_rate = if count > 0 { wins as f64 * 100.0 / count as f64 } else { 0.0 };
+        let gross_profit: f64 = campaigns
+            .iter()
+            .filter(|(_, _, pnl)| *pnl > 0.0)
+            .map(|(_, _, pnl)| *pnl)
+            .sum();
+        let gross_loss: f64 = campaigns
+            .iter()
+            .filter(|(_, _, pnl)| *pnl < 0.0)
+            .map(|(_, _, pnl)| pnl.abs())
+            .sum();
+        let win_rate = if count > 0 {
+            wins as f64 * 100.0 / count as f64
+        } else {
+            0.0
+        };
         let profit_factor = if gross_loss > 0.0 {
             gross_profit / gross_loss
         } else if gross_profit > 0.0 {

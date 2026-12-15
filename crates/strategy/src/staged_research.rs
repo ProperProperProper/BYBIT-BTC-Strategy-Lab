@@ -9,7 +9,8 @@ use crate::alternative_grid::{AlternativeEntry, AlternativeGridParams};
 use crate::ema_grid_optimizer::{RESEARCH_WINDOW_35M_CANDLE_COUNT, exact_trailing_five_day_35m};
 use crate::model::BacktestResult;
 use crate::randomized_research::{
-    RandomizedResearchBounds, RandomizedResearchConfig, sample_randomized_candidates, sample_randomized_exit_candidates,
+    RandomizedResearchBounds, RandomizedResearchConfig, sample_randomized_candidates,
+    sample_randomized_exit_candidates,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -25,7 +26,8 @@ pub const DETERMINISTIC_JEPA_VERSION: &str = "jepa-deterministic-v3";
 /// not a second optimizer and may not recursively refine its own offspring.
 pub const MAX_RISK_REFINEMENT_PARENTS: usize = 8;
 pub const MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT: usize = 11;
-pub const MAX_RISK_REFINEMENT_OFFSPRING: usize = MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT;
+pub const MAX_RISK_REFINEMENT_OFFSPRING: usize =
+    MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT;
 /// Risk refinement is intentionally not capped by drawdown. Positive-profit
 /// candidates remain eligible so the refinement pass can attempt to reduce
 /// their risk; promotion gates still enforce their own drawdown requirements.
@@ -269,8 +271,13 @@ pub fn run_staged_research(
             slippage_bps: config.slippage_bps,
             commission: config.commission,
         };
-        let candidates = sample_randomized_exit_candidates(exit_config, stage_bounds, parent.params.clone())?;
-        stage2_pool.extend(candidates.into_iter().map(|params| (params, vec![parent.candidate_id.clone()])));
+        let candidates =
+            sample_randomized_exit_candidates(exit_config, stage_bounds, parent.params.clone())?;
+        stage2_pool.extend(
+            candidates
+                .into_iter()
+                .map(|params| (params, vec![parent.candidate_id.clone()])),
+        );
     }
     let stage2 = evaluate_stage_with_parents(
         symbol,
@@ -287,14 +294,18 @@ pub fn run_staged_research(
     )?;
     let exit_finalists = finalist_candidates(&stage2);
     if entry_finalists.is_empty() || exit_finalists.is_empty() {
-        return Err("staged research cannot build combinations without entry and exit finalists".into());
+        return Err(
+            "staged research cannot build combinations without entry and exit finalists".into(),
+        );
     }
 
     let stage3_seed = deterministic_seed ^ 0x434F_4D42_0000_0003;
     let sampled = sample_randomized_candidates(
         RandomizedResearchConfig {
             seed: stage3_seed,
-            candidate_count: config.candidates_per_stage.max(entry_finalists.len() * exit_finalists.len()),
+            candidate_count: config
+                .candidates_per_stage
+                .max(entry_finalists.len() * exit_finalists.len()),
             capital: config.capital,
             allocation: config.allocation,
             slippage_bps: config.slippage_bps,
@@ -306,8 +317,10 @@ pub fn run_staged_research(
     // made the displayed count look complete while skipping finalist pairs.
     let pair_count = entry_finalists.len().saturating_mul(exit_finalists.len());
     let mut stage3_pool = Vec::with_capacity(sampled.len().max(pair_count));
-    for (index, (entry_parent, exit_parent)) in
-        entry_finalists.iter().flat_map(|entry| exit_finalists.iter().map(move |exit| (entry, exit))).enumerate()
+    for (index, (entry_parent, exit_parent)) in entry_finalists
+        .iter()
+        .flat_map(|entry| exit_finalists.iter().map(move |exit| (entry, exit)))
+        .enumerate()
     {
         let random = sampled[index % sampled.len()].clone();
         stage3_pool.push((
@@ -316,7 +329,10 @@ pub fn run_staged_research(
                 exits: exit_parent.params.exits.clone(),
                 ..random
             },
-            vec![entry_parent.candidate_id.clone(), exit_parent.candidate_id.clone()],
+            vec![
+                entry_parent.candidate_id.clone(),
+                exit_parent.candidate_id.clone(),
+            ],
         ));
     }
     // Remaining budget explores new grid/activation/sizing variants while
@@ -330,7 +346,10 @@ pub fn run_staged_research(
                 exits: exit_parent.params.exits.clone(),
                 ..random
             },
-            vec![entry_parent.candidate_id.clone(), exit_parent.candidate_id.clone()],
+            vec![
+                entry_parent.candidate_id.clone(),
+                exit_parent.candidate_id.clone(),
+            ],
         ));
     }
     // Replay the strongest complete configuration exactly, including its grid.
@@ -364,7 +383,10 @@ pub fn run_staged_research(
     let refinements = risk_refinements(symbol, &window, config, &stage3)?;
     let mut stage3 = stage3;
     stage3.candidates.extend(refinements);
-    stage3.candidates.iter_mut().for_each(|candidate| candidate.selected_as_finalist = false);
+    stage3
+        .candidates
+        .iter_mut()
+        .for_each(|candidate| candidate.selected_as_finalist = false);
     stage3.candidates_generated = stage3.candidates.len();
     stage3.candidates_evaluated = stage3.candidates.len();
     stage3.unique_candidates = stage3
@@ -384,7 +406,12 @@ pub fn run_staged_research(
     let stage4_seed = deterministic_seed ^ 0x4655_4C4C_0000_0004;
     let stage4_pool = combination_finalists
         .iter()
-        .map(|candidate| (candidate.params.clone(), vec![candidate.candidate_id.clone()]))
+        .map(|candidate| {
+            (
+                candidate.params.clone(),
+                vec![candidate.candidate_id.clone()],
+            )
+        })
         .collect();
     // Stage four replays retained finalists across the complete scored window.
     let stage4 = evaluate_stage_with_parents(
@@ -427,7 +454,10 @@ pub fn run_staged_research(
     })
 }
 
-pub fn persist_staged_research_report(path: &Path, report: &StagedResearchReport) -> Result<(), String> {
+pub fn persist_staged_research_report(
+    path: &Path,
+    report: &StagedResearchReport,
+) -> Result<(), String> {
     if report.stages.len() != 4
         || report.stages[0].stage != ResearchStageKind::EntryFinalists
         || report.stages[1].stage != ResearchStageKind::ExitRatchetFinalists
@@ -436,9 +466,13 @@ pub fn persist_staged_research_report(path: &Path, report: &StagedResearchReport
     {
         return Err("refusing to persist incomplete staged research report".into());
     }
-    let parent = path.parent().ok_or_else(|| "report path has no parent directory".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("creating report directory failed: {error}"))?;
-    let bytes = serde_json::to_vec(report).map_err(|error| format!("serializing report failed: {error}"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "report path has no parent directory".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("creating report directory failed: {error}"))?;
+    let bytes = serde_json::to_vec(report)
+        .map_err(|error| format!("serializing report failed: {error}"))?;
     fs::write(path, bytes).map_err(|error| format!("writing report failed: {error}"))
 }
 
@@ -467,8 +501,8 @@ fn entry_only_pool(
             allocation: candidate.allocation,
             ..base.clone()
         };
-        let key =
-            serde_json::to_string(&(params.entries.clone(), params.allocation)).map_err(|error| error.to_string())?;
+        let key = serde_json::to_string(&(params.entries.clone(), params.allocation))
+            .map_err(|error| error.to_string())?;
         if seen.insert(key) {
             pool.push((params, Vec::new()));
         }
@@ -539,7 +573,11 @@ fn evaluate_stage_with_parents(
             config.allocation,
             config.slippage_bps,
             config.commission,
-            crate::canonical::ReplayRange { score_start, score_end, activation_ts: None },
+            crate::canonical::ReplayRange {
+                score_start,
+                score_end,
+                activation_ts: None,
+            },
         )?
         .result;
         evaluated.push(StagedCandidateReport {
@@ -555,9 +593,8 @@ fn evaluate_stage_with_parents(
             family: match stage {
                 ResearchStageKind::EntryFinalists => CandidateFamily::EntryOnly,
                 ResearchStageKind::ExitRatchetFinalists => CandidateFamily::ExitOnly,
-                ResearchStageKind::EntryExitGridCombinations | ResearchStageKind::FullWindowSelection => {
-                    CandidateFamily::Combined
-                }
+                ResearchStageKind::EntryExitGridCombinations
+                | ResearchStageKind::FullWindowSelection => CandidateFamily::Combined,
             },
         });
     }
@@ -578,7 +615,9 @@ fn evaluate_stage_with_parents(
         candidates_evaluated: evaluated.len(),
         unique_candidates: evaluated
             .iter()
-            .map(|candidate| serde_json::to_string(&candidate.params).expect("params are serializable"))
+            .map(|candidate| {
+                serde_json::to_string(&candidate.params).expect("params are serializable")
+            })
             .collect::<HashSet<_>>()
             .len(),
         theoretical_combinations,
@@ -597,12 +636,17 @@ fn select_stage_finalists(
     evaluated: &mut [StagedCandidateReport],
     limit: usize,
 ) -> Vec<String> {
-    let exploratory = matches!(stage, ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists);
+    let exploratory = matches!(
+        stage,
+        ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists
+    );
     evaluated.sort_by(|left, right| {
         if exploratory {
             rank(left, right)
         } else {
-            qualifies(right).cmp(&qualifies(left)).then_with(|| rank(left, right))
+            qualifies(right)
+                .cmp(&qualifies(left))
+                .then_with(|| rank(left, right))
         }
     });
     let mut selected = Vec::with_capacity(limit);
@@ -610,7 +654,10 @@ fn select_stage_finalists(
         let mut families = HashSet::new();
         for candidate in evaluated.iter_mut() {
             let family = entry_scenario_family(&candidate.params);
-            if (exploratory || qualifies(candidate)) && families.insert(family) && selected.len() < limit {
+            if (exploratory || qualifies(candidate))
+                && families.insert(family)
+                && selected.len() < limit
+            {
                 candidate.selected_as_finalist = true;
                 selected.push(candidate.candidate_id.clone());
             }
@@ -641,16 +688,31 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
 
 fn qualifies(candidate: &StagedCandidateReport) -> bool {
     candidate.result.max_drawdown.is_finite()
-        && (0.0..crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&candidate.result.max_drawdown)
+        && (0.0..crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT)
+            .contains(&candidate.result.max_drawdown)
 }
 
 fn rank(left: &StagedCandidateReport, right: &StagedCandidateReport) -> std::cmp::Ordering {
     qualifies(right)
         .cmp(&qualifies(left))
         .then_with(|| research_score(&right.result).total_cmp(&research_score(&left.result)))
-        .then_with(|| right.result.total_return_pct.total_cmp(&left.result.total_return_pct))
-        .then_with(|| right.result.profit_factor.total_cmp(&left.result.profit_factor))
-        .then_with(|| left.result.max_drawdown.total_cmp(&right.result.max_drawdown))
+        .then_with(|| {
+            right
+                .result
+                .total_return_pct
+                .total_cmp(&left.result.total_return_pct)
+        })
+        .then_with(|| {
+            right
+                .result
+                .profit_factor
+                .total_cmp(&left.result.profit_factor)
+        })
+        .then_with(|| {
+            left.result
+                .max_drawdown
+                .total_cmp(&right.result.max_drawdown)
+        })
         .then_with(|| left.candidate_id.cmp(&right.candidate_id))
 }
 
@@ -670,7 +732,11 @@ fn research_score(result: &BacktestResult) -> f64 {
 }
 
 fn finalist_candidates(stage: &ResearchStageReport) -> Vec<&StagedCandidateReport> {
-    stage.candidates.iter().filter(|candidate| candidate.selected_as_finalist).collect()
+    stage
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.selected_as_finalist)
+        .collect()
 }
 
 /// Mutate profitable complete combinations. The bounded variants cover entry,
@@ -686,7 +752,12 @@ fn risk_refinements(
     let mut parents: Vec<&StagedCandidateReport> = stage
         .candidates
         .iter()
-        .filter(|candidate| risk_refinement_eligible(candidate.result.total_return_pct, candidate.result.max_drawdown))
+        .filter(|candidate| {
+            risk_refinement_eligible(
+                candidate.result.total_return_pct,
+                candidate.result.max_drawdown,
+            )
+        })
         .collect();
     parents.sort_by(|left, right| {
         right
@@ -715,56 +786,81 @@ fn risk_refinements(
         });
         // 7-10: deterministic exit-only alternatives.
         variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[crate::alternative_grid::GridExitFamily::Ladder]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::AtrTrailing { atr_period: 14, multiplier: 2.0 },
-            ]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::TimedProfit { max_hold_bars: 24, min_profit_pct: 0.001 },
-            ]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[crate::alternative_grid::GridExitFamily::Ratchet {
-                activation_pct: 0.002,
-                step: 0.001,
-                offset: 0.001,
-                atr_period: 14,
-                mode: crate::alternative_grid::RatchetMode::Percentage,
-                cross_down_override: crate::alternative_grid::CrossDownOverride::FirstStopTranche,
-            }]),
-            ..p.clone()
-        });
-        // 11: the maximum five-family stack: four selected exits plus EMA.
-        variants.push(AlternativeGridParams {
             exits: crate::alternative_grid::canonical_exit_stack(&[
                 crate::alternative_grid::GridExitFamily::Ladder,
-                crate::alternative_grid::GridExitFamily::AtrTrailing { atr_period: 14, multiplier: 2.0 },
-                crate::alternative_grid::GridExitFamily::TimedProfit { max_hold_bars: 24, min_profit_pct: 0.001 },
+            ]),
+            ..p.clone()
+        });
+        variants.push(AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::AtrTrailing {
+                    atr_period: 14,
+                    multiplier: 2.0,
+                },
+            ]),
+            ..p.clone()
+        });
+        variants.push(AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::TimedProfit {
+                    max_hold_bars: 24,
+                    min_profit_pct: 0.001,
+                },
+            ]),
+            ..p.clone()
+        });
+        variants.push(AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
                 crate::alternative_grid::GridExitFamily::Ratchet {
                     activation_pct: 0.002,
                     step: 0.001,
                     offset: 0.001,
                     atr_period: 14,
                     mode: crate::alternative_grid::RatchetMode::Percentage,
-                    cross_down_override: crate::alternative_grid::CrossDownOverride::FirstStopTranche,
+                    cross_down_override:
+                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
+                },
+            ]),
+            ..p.clone()
+        });
+        // 11: the maximum five-family stack: four selected exits plus EMA.
+        variants.push(AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::Ladder,
+                crate::alternative_grid::GridExitFamily::AtrTrailing {
+                    atr_period: 14,
+                    multiplier: 2.0,
+                },
+                crate::alternative_grid::GridExitFamily::TimedProfit {
+                    max_hold_bars: 24,
+                    min_profit_pct: 0.001,
+                },
+                crate::alternative_grid::GridExitFamily::Ratchet {
+                    activation_pct: 0.002,
+                    step: 0.001,
+                    offset: 0.001,
+                    atr_period: 14,
+                    mode: crate::alternative_grid::RatchetMode::Percentage,
+                    cross_down_override:
+                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
                 },
             ]),
             ..p.clone()
         });
         // 2: fewer levels reduce stacked exposure during adverse moves.
-        variants.push(AlternativeGridParams { levels: p.levels.saturating_sub(1).max(1), ..p.clone() });
+        variants.push(AlternativeGridParams {
+            levels: p.levels.saturating_sub(1).max(1),
+            ..p.clone()
+        });
         // 3/4: wider spacing reduces clustered fills in a drawdown.
         variants.push(widen_grid(p, spacing_factor));
         variants.push(widen_grid(p, spacing_factor + 0.25));
         // 5: responsive safety exit within the user-required bounds.
-        variants.push(AlternativeGridParams { safety_ema_fast: 2, safety_ema_slow: 14, ..p.clone() });
+        variants.push(AlternativeGridParams {
+            safety_ema_fast: 2,
+            safety_ema_slow: 14,
+            ..p.clone()
+        });
         // 6: require a causal ATR band before opening a grid.
         variants.push(AlternativeGridParams {
             activation: crate::alternative_grid::GridActivation::AtrBand {
@@ -828,7 +924,10 @@ fn risk_refinements(
                 && robustness_result.total_return_pct > 0.0
                 && robustness_result.max_drawdown.is_finite();
             let parents = vec![parent.candidate_id.clone()];
-            let id = format!("{}:risk-refine-{}-{}", stage.stage_id, parent.candidate_id, variant_index);
+            let id = format!(
+                "{}:risk-refine-{}-{}",
+                stage.stage_id, parent.candidate_id, variant_index
+            );
             offspring.push(StagedCandidateReport {
                 candidate_id: id,
                 generation_seed: stage.stage_seed,
@@ -851,7 +950,10 @@ fn risk_refinements(
 }
 
 fn risk_refinement_eligible(total_return_pct: f64, max_drawdown_pct: f64) -> bool {
-    total_return_pct.is_finite() && total_return_pct > 0.0 && max_drawdown_pct.is_finite() && max_drawdown_pct >= 0.0
+    total_return_pct.is_finite()
+        && total_return_pct > 0.0
+        && max_drawdown_pct.is_finite()
+        && max_drawdown_pct >= 0.0
 }
 
 /// Return a bounded causal risk score in [0, 1]. JEPA observes only completed
@@ -861,8 +963,13 @@ fn jepa_risk_assessment(candles: &[Bar]) -> Result<f64, String> {
     if !crate::jepa::observe_completed(&mut state, candles) {
         return Err("JEPA could not build a causal completed-window assessment".into());
     }
-    let forecast = crate::jepa::forecast(&state).ok_or_else(|| "JEPA produced no causal forecast".to_string())?;
-    let adverse = forecast.horizons.iter().map(|horizon| horizon.expected_adverse_move.max(0.0)).sum::<f64>()
+    let forecast = crate::jepa::forecast(&state)
+        .ok_or_else(|| "JEPA produced no causal forecast".to_string())?;
+    let adverse = forecast
+        .horizons
+        .iter()
+        .map(|horizon| horizon.expected_adverse_move.max(0.0))
+        .sum::<f64>()
         / forecast.horizons.len() as f64;
     Ok((adverse + forecast.uncertainty).clamp(0.0, 1.0))
 }
@@ -870,12 +977,16 @@ fn jepa_risk_assessment(candles: &[Bar]) -> Result<f64, String> {
 fn widen_grid(params: &AlternativeGridParams, factor: f64) -> AlternativeGridParams {
     use crate::alternative_grid::GridConstruction;
     let construction = match params.construction {
-        GridConstruction::Percentage { spacing_pct } => {
-            GridConstruction::Percentage { spacing_pct: spacing_pct * factor }
-        }
-        GridConstruction::AtrSpaced { atr_period, multiplier } => {
-            GridConstruction::AtrSpaced { atr_period, multiplier: multiplier * factor }
-        }
+        GridConstruction::Percentage { spacing_pct } => GridConstruction::Percentage {
+            spacing_pct: spacing_pct * factor,
+        },
+        GridConstruction::AtrSpaced {
+            atr_period,
+            multiplier,
+        } => GridConstruction::AtrSpaced {
+            atr_period,
+            multiplier: multiplier * factor,
+        },
         GridConstruction::VolatilityAdaptive {
             atr_period,
             baseline_period,
@@ -890,11 +1001,20 @@ fn widen_grid(params: &AlternativeGridParams, factor: f64) -> AlternativeGridPar
             max_factor,
         },
     };
-    AlternativeGridParams { construction, ..params.clone() }
+    AlternativeGridParams {
+        construction,
+        ..params.clone()
+    }
 }
 
-fn candidate_id(stage_id: &str, index: usize, params: AlternativeGridParams, parents: &[String]) -> String {
-    let payload = serde_json::to_vec(&(params, parents)).expect("research candidate is serializable");
+fn candidate_id(
+    stage_id: &str,
+    index: usize,
+    params: AlternativeGridParams,
+    parents: &[String],
+) -> String {
+    let payload =
+        serde_json::to_vec(&(params, parents)).expect("research candidate is serializable");
     format!("{stage_id}:candidate-{index}-{:016x}", fnv1a64(&payload))
 }
 
@@ -911,7 +1031,10 @@ fn spec_hash(
         "config": config,
         "bounds": bounds,
     });
-    format!("fnv1a64:{:016x}", fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable")))
+    format!(
+        "fnv1a64:{:016x}",
+        fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable"))
+    )
 }
 
 fn deterministic_seed(
@@ -959,7 +1082,14 @@ mod tests {
                 let block = (i / 80) % 8;
                 let drift = if block % 2 == 0 { 0.10 } else { -0.08 };
                 let close = 100.0 + phase as f64 * drift;
-                Bar::new(1_700_000_080 + i as i64 * 2100, close, close + 0.8, close - 0.8, close, 1_000.0)
+                Bar::new(
+                    1_700_000_080 + i as i64 * 2100,
+                    close,
+                    close + 0.8,
+                    close - 0.8,
+                    close,
+                    1_000.0,
+                )
             })
             .collect()
     }
@@ -980,15 +1110,36 @@ mod tests {
     #[test]
     fn all_stages_score_the_complete_window() {
         let candles = synthetic_five_days();
-        let report =
-            run_staged_research("BTCUSDT", &candles, test_config(), RandomizedResearchBounds::default()).unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &candles,
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         assert_eq!(report.stages.len(), 4);
         assert!(report.stages.iter().all(|stage| {
-            stage.score_start == STAGED_RESEARCH_WARMUP_START && stage.score_end == STAGED_REQUIRED_CANDLE_COUNT
+            stage.score_start == STAGED_RESEARCH_WARMUP_START
+                && stage.score_end == STAGED_REQUIRED_CANDLE_COUNT
         }));
-        assert!(report.stages.iter().all(|stage| stage.finalist_ids.len() == 2));
-        assert!(report.stages.iter().all(|stage| stage.candidates_generated == stage.candidates_evaluated));
-        assert!(report.stages.iter().all(|stage| stage.unique_candidates > 0));
+        assert!(
+            report
+                .stages
+                .iter()
+                .all(|stage| stage.finalist_ids.len() == 2)
+        );
+        assert!(
+            report
+                .stages
+                .iter()
+                .all(|stage| stage.candidates_generated == stage.candidates_evaluated)
+        );
+        assert!(
+            report
+                .stages
+                .iter()
+                .all(|stage| stage.unique_candidates > 0)
+        );
         let combinations = &report.stages[2];
         assert!(combinations.covered_combinations >= 4);
         assert!(combinations.unique_candidates >= combinations.covered_combinations);
@@ -1004,7 +1155,10 @@ mod tests {
         assert_eq!(first.seed, second.seed);
         assert_eq!(first.run_id, second.run_id);
         assert_eq!(first.strategy_spec_hash, second.strategy_spec_hash);
-        assert_eq!(serde_json::to_vec(&first).unwrap(), serde_json::to_vec(&second).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&first).unwrap(),
+            serde_json::to_vec(&second).unwrap()
+        );
     }
 
     #[test]
@@ -1032,20 +1186,30 @@ mod tests {
         assert_ne!(first.seed, second.seed);
         assert_ne!(first.run_id, second.run_id);
         assert_ne!(first.strategy_spec_hash, second.strategy_spec_hash);
-        assert_eq!(serde_json::to_vec(&first).unwrap(), serde_json::to_vec(&first_replay).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&first).unwrap(),
+            serde_json::to_vec(&first_replay).unwrap()
+        );
     }
 
     #[test]
     fn parent_candidate_provenance_freezes_entry_then_combines_entry_and_exit() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let stage1 = &report.stages[0];
         let stage2 = &report.stages[1];
         let stage3 = &report.stages[2];
         for candidate in &stage2.candidates {
-            let parent =
-                stage1.candidates.iter().find(|item| item.candidate_id == candidate.parent_candidate_ids[0]).unwrap();
+            let parent = stage1
+                .candidates
+                .iter()
+                .find(|item| item.candidate_id == candidate.parent_candidate_ids[0])
+                .unwrap();
             assert_eq!(candidate.params.entries, parent.params.entries);
         }
         let pairs: HashSet<_> = stage3
@@ -1054,7 +1218,10 @@ mod tests {
             .filter(|c| c.parent_candidate_ids.len() == 2)
             .map(|c| &c.parent_candidate_ids)
             .collect();
-        assert_eq!(pairs.len(), stage1.finalist_ids.len() * stage2.finalist_ids.len());
+        assert_eq!(
+            pairs.len(),
+            stage1.finalist_ids.len() * stage2.finalist_ids.len()
+        );
         let best = stage1
             .candidates
             .iter()
@@ -1062,7 +1229,11 @@ mod tests {
             .filter(|c| qualifies(c))
             .min_by(|a, b| rank(a, b))
             .unwrap();
-        let carried = stage3.candidates.iter().find(|c| c.parent_candidate_ids == [best.candidate_id.clone()]).unwrap();
+        let carried = stage3
+            .candidates
+            .iter()
+            .find(|c| c.parent_candidate_ids == [best.candidate_id.clone()])
+            .unwrap();
         assert_eq!(carried.params, best.params);
         for stage in &report.stages[2..] {
             let winner = finalist_candidates(stage)[0];
@@ -1076,12 +1247,22 @@ mod tests {
                 .unwrap();
             assert_eq!(candidate.params, parent.params);
         }
-        for candidate in stage3.candidates.iter().filter(|c| c.parent_candidate_ids.len() != 1) {
+        for candidate in stage3
+            .candidates
+            .iter()
+            .filter(|c| c.parent_candidate_ids.len() != 1)
+        {
             assert_eq!(candidate.parent_candidate_ids.len(), 2);
-            let entry_parent =
-                stage1.candidates.iter().find(|item| item.candidate_id == candidate.parent_candidate_ids[0]).unwrap();
-            let exit_parent =
-                stage2.candidates.iter().find(|item| item.candidate_id == candidate.parent_candidate_ids[1]).unwrap();
+            let entry_parent = stage1
+                .candidates
+                .iter()
+                .find(|item| item.candidate_id == candidate.parent_candidate_ids[0])
+                .unwrap();
+            let exit_parent = stage2
+                .candidates
+                .iter()
+                .find(|item| item.candidate_id == candidate.parent_candidate_ids[1])
+                .unwrap();
             assert_eq!(candidate.params.entries, entry_parent.params.entries);
             assert_eq!(candidate.params.exits, exit_parent.params.exits);
         }
@@ -1089,9 +1270,13 @@ mod tests {
 
     #[test]
     fn full_window_finalists_prefer_completed_campaign_evidence() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut qualified = report
             .stages
             .iter()
@@ -1101,31 +1286,50 @@ mod tests {
             .clone();
         let fill = qualified.result.trades[0].clone();
         qualified.result.trades = (0..crate::model::MIN_BACKTEST_TRADES)
-            .map(|index| crate::model::Trade { entry_time: index.to_string(), net_pnl: 1.0, ..fill.clone() })
+            .map(|index| crate::model::Trade {
+                entry_time: index.to_string(),
+                net_pnl: 1.0,
+                ..fill.clone()
+            })
             .collect();
-        qualified.result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT - 1.0;
+        qualified.result.max_drawdown =
+            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT - 1.0;
         qualified.result.total_return_pct = 1.0;
         qualified.selected_as_finalist = false;
         let mut weak = qualified.clone();
         weak.candidate_id.push_str("-weak");
         weak.result.total_return_pct = 10.0;
         weak.result.trades.pop();
-        for stage in [ResearchStageKind::EntryExitGridCombinations, ResearchStageKind::FullWindowSelection] {
+        for stage in [
+            ResearchStageKind::EntryExitGridCombinations,
+            ResearchStageKind::FullWindowSelection,
+        ] {
             let mut candidates = [weak.clone(), qualified.clone()];
-            assert_eq!(select_stage_finalists(stage, &mut candidates, 1), [weak.candidate_id.clone()]);
+            assert_eq!(
+                select_stage_finalists(stage, &mut candidates, 1),
+                [weak.candidate_id.clone()]
+            );
         }
     }
 
     #[test]
     fn coverage_counts_distinct_tested_parent_pairs_and_excludes_carryover() {
-        let mut report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let mut report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut telemetry = crate::staged_telemetry::StagedResearchTelemetry::default();
         telemetry.complete(&report);
         assert_eq!(telemetry.finalist_pair_coverage, Some((4, 4)));
         let combinations = &mut report.stages[2].candidates;
-        let pair = combinations.iter().find(|c| c.parent_candidate_ids.len() == 2).unwrap().clone();
+        let pair = combinations
+            .iter()
+            .find(|c| c.parent_candidate_ids.len() == 2)
+            .unwrap()
+            .clone();
         combinations.retain(|c| c.parent_candidate_ids.len() == 1);
         combinations.extend([pair.clone(), pair]);
         telemetry.complete(&report);
@@ -1134,16 +1338,24 @@ mod tests {
 
     #[test]
     fn exploratory_stages_can_advance_above_the_drawdown_limit() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut candidate = report.stages[0].candidates[0].clone();
-        candidate.result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
+        candidate.result.max_drawdown =
+            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
         for stage in &report.stages {
             candidate.selected_as_finalist = false;
-            let selected = select_stage_finalists(stage.stage, std::slice::from_mut(&mut candidate), 1);
-            let exploratory =
-                matches!(stage.stage, ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists);
+            let selected =
+                select_stage_finalists(stage.stage, std::slice::from_mut(&mut candidate), 1);
+            let exploratory = matches!(
+                stage.stage,
+                ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists
+            );
             assert_eq!(!selected.is_empty(), exploratory);
             assert_eq!(candidate.selected_as_finalist, exploratory);
         }
@@ -1151,9 +1363,13 @@ mod tests {
 
     #[test]
     fn ranking_penalizes_drawdown_and_weak_campaign_evidence() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut supported = report.stages[0].candidates[0].clone();
         let fill = supported.result.trades.first().cloned().unwrap();
         supported.result.trades = (0..20)
@@ -1175,9 +1391,13 @@ mod tests {
 
     #[test]
     fn persisted_report_contains_stage_ids_seeds_bounds_and_reports() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let path = std::env::temp_dir().join(format!("staged-research-{}.json", report.run_id));
         persist_staged_research_report(&path, &report).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -1193,15 +1413,25 @@ mod tests {
     fn over_drawdown_candidates_receive_one_bounded_deterministic_refinement_pass() {
         let candles = synthetic_five_days();
         let config = test_config();
-        let report = run_staged_research("BTCUSDT", &candles, config, RandomizedResearchBounds::default()).unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &candles,
+            config,
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut stage = report.stages[2].clone();
         stage.candidates[0].result.total_return_pct = 54.81;
-        stage.candidates[0].result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 4.82;
+        stage.candidates[0].result.max_drawdown =
+            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 4.82;
 
         let first = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         let second = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         assert!(!first.is_empty());
-        assert_eq!(serde_json::to_vec(&first).unwrap(), serde_json::to_vec(&second).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&first).unwrap(),
+            serde_json::to_vec(&second).unwrap()
+        );
         assert!(first.len() <= MAX_RISK_REFINEMENT_OFFSPRING);
         assert!(first.iter().all(|candidate| {
             candidate.parent_candidate_ids.len() == 1
@@ -1210,10 +1440,14 @@ mod tests {
                 && candidate.params.safety_ema_fast <= 7
                 && candidate.params.safety_ema_slow >= 8
                 && candidate.params.safety_ema_slow <= 14
-                && candidate.params.exits == crate::alternative_grid::canonical_exit_stack(&candidate.params.exits)
+                && candidate.params.exits
+                    == crate::alternative_grid::canonical_exit_stack(&candidate.params.exits)
         }));
         assert!(first.iter().any(|candidate| {
-            stage.candidates.iter().any(|parent| candidate.parent_candidate_ids == vec![parent.candidate_id.clone()])
+            stage
+                .candidates
+                .iter()
+                .any(|parent| candidate.parent_candidate_ids == vec![parent.candidate_id.clone()])
         }));
     }
 
@@ -1221,22 +1455,36 @@ mod tests {
     fn risk_refinement_budget_is_hard_bounded_by_parent_and_offspring_limits() {
         let candles = synthetic_five_days();
         let config = test_config();
-        let report = run_staged_research("BTCUSDT", &candles, config, RandomizedResearchBounds::default()).unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &candles,
+            config,
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut stage = report.stages[2].clone();
         for candidate in &mut stage.candidates {
             candidate.result.total_return_pct = 10.0;
-            candidate.result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
+            candidate.result.max_drawdown =
+                crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
         }
         let refinements = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         assert!(refinements.len() <= MAX_RISK_REFINEMENT_OFFSPRING);
-        assert!(refinements.len() <= MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
+        assert!(
+            refinements.len()
+                <= MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT
+        );
     }
 
     #[test]
     fn over_drawdown_refinement_never_changes_the_promotion_gate() {
-        let report =
-            run_staged_research("BTCUSDT", &synthetic_five_days(), test_config(), RandomizedResearchBounds::default())
-                .unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &synthetic_five_days(),
+            test_config(),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut result = report.stages[2].candidates[0].result.clone();
         result.total_return_pct = 54.81;
         result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 0.01;
@@ -1256,7 +1504,13 @@ mod tests {
     fn risk_refinement_records_deterministic_jepa_directive() {
         let candles = synthetic_five_days();
         let config = test_config();
-        let report = run_staged_research("BTCUSDT", &candles, config, RandomizedResearchBounds::default()).unwrap();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &candles,
+            config,
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         let mut stage = report.stages[2].clone();
         stage.candidates[0].result.total_return_pct = 54.81;
         stage.candidates[0].result.max_drawdown = 19.999;
@@ -1264,15 +1518,26 @@ mod tests {
         let second = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         assert!(!first.is_empty());
         assert!(first.iter().all(|candidate| {
-            candidate.jepa_risk_score.is_some_and(|score| (0.0..=1.0).contains(&score))
+            candidate
+                .jepa_risk_score
+                .is_some_and(|score| (0.0..=1.0).contains(&score))
                 && candidate.parent_candidate_ids.len() == 1
         }));
         assert!(first.iter().any(|candidate| {
-            stage.candidates.iter().any(|parent| candidate.parent_candidate_ids == vec![parent.candidate_id.clone()])
+            stage
+                .candidates
+                .iter()
+                .any(|parent| candidate.parent_candidate_ids == vec![parent.candidate_id.clone()])
         }));
         assert_eq!(
-            first.iter().map(|candidate| candidate.jepa_risk_score).collect::<Vec<_>>(),
-            second.iter().map(|candidate| candidate.jepa_risk_score).collect::<Vec<_>>()
+            first
+                .iter()
+                .map(|candidate| candidate.jepa_risk_score)
+                .collect::<Vec<_>>(),
+            second
+                .iter()
+                .map(|candidate| candidate.jepa_risk_score)
+                .collect::<Vec<_>>()
         );
     }
 }

@@ -60,25 +60,60 @@ fn parse_args() -> Args {
         let Some(value) = iter.next() else { usage() };
         values.insert(flag, value);
     }
-    let bars_db = values.get("--bars-db").map(PathBuf::from).unwrap_or_else(|| usage());
-    let output = values.get("--output").map(PathBuf::from).unwrap_or_else(|| usage());
-    let symbol = values.get("--symbol").cloned().unwrap_or_else(|| "BTCUSDT".into());
-    let timeframe = values.get("--timeframe").cloned().unwrap_or_else(|| "35m".into());
-    let limit = values.get("--limit").map(|v| v.parse().unwrap_or_else(|_| usage())).unwrap_or(0);
+    let bars_db = values
+        .get("--bars-db")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| usage());
+    let output = values
+        .get("--output")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| usage());
+    let symbol = values
+        .get("--symbol")
+        .cloned()
+        .unwrap_or_else(|| "BTCUSDT".into());
+    let timeframe = values
+        .get("--timeframe")
+        .cloned()
+        .unwrap_or_else(|| "35m".into());
+    let limit = values
+        .get("--limit")
+        .map(|v| v.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(0);
     if symbol != "BTCUSDT" || timeframe != "35m" {
         usage()
     }
-    Args { bars_db, output, symbol, timeframe, limit }
+    Args {
+        bars_db,
+        output,
+        symbol,
+        timeframe,
+        limit,
+    }
 }
 
 fn load_bars(args: &Args) -> Result<Vec<Bar>> {
     let connection = Connection::open_with_flags(&args.bars_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("opening read-only bars database {}", args.bars_db.display()))?;
-    let limit = if args.limit == 0 { i64::MAX } else { args.limit as i64 };
-    let mut query =
-        connection.prepare("SELECT ts, o, h, l, c, v FROM bars WHERE symbol=?1 AND tf=?2 ORDER BY ts ASC LIMIT ?3")?;
+        .with_context(|| {
+        format!("opening read-only bars database {}", args.bars_db.display())
+    })?;
+    let limit = if args.limit == 0 {
+        i64::MAX
+    } else {
+        args.limit as i64
+    };
+    let mut query = connection.prepare(
+        "SELECT ts, o, h, l, c, v FROM bars WHERE symbol=?1 AND tf=?2 ORDER BY ts ASC LIMIT ?3",
+    )?;
     let rows = query.query_map(params![&args.symbol, &args.timeframe, limit], |row| {
-        Ok(Bar::new(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        Ok(Bar::new(
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+        ))
     })?;
     let bars = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if bars.len() < 2 {
@@ -102,7 +137,9 @@ fn main() -> Result<()> {
         if !observe_completed(&mut state, prefix) {
             continue;
         }
-        let Some(features) = completed_features(prefix) else { continue };
+        let Some(features) = completed_features(prefix) else {
+            continue;
+        };
         let row = ExportRow {
             schema_version: "bybit-jepa-v1",
             episode_id: format!("{}-35m-{}", args.symbol, bars[index].ts),
@@ -124,6 +161,10 @@ fn main() -> Result<()> {
         exported += 1;
     }
     writer.flush()?;
-    eprintln!("exported {} causal JEPA rows to {}", exported, args.output.display());
+    eprintln!(
+        "exported {} causal JEPA rows to {}",
+        exported,
+        args.output.display()
+    );
     Ok(())
 }

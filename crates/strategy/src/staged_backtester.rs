@@ -12,7 +12,9 @@
 //! causal range. This module controls research boundaries, candidate identity,
 //! selection, and auditable reporting.
 
-use crate::alternative_grid::{AlternativeEntry, AlternativeGridParams, GridExitFamily, canonical_exit_stack};
+use crate::alternative_grid::{
+    AlternativeEntry, AlternativeGridParams, GridExitFamily, canonical_exit_stack,
+};
 use crate::model::{BacktestResult, PromotionGate};
 use crate::parity::LedgerParityReport;
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,8 @@ use tr_core::Bar;
 
 pub const STAGED_INTERVAL_MINUTES: usize = 35;
 pub const STAGED_SELECTION_CANDLE_COUNT: usize = crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
-pub const STAGED_REQUIRED_CANDLE_COUNT: usize = STAGED_WARMUP_CANDLE_COUNT + STAGED_SELECTION_CANDLE_COUNT;
+pub const STAGED_REQUIRED_CANDLE_COUNT: usize =
+    STAGED_WARMUP_CANDLE_COUNT + STAGED_SELECTION_CANDLE_COUNT;
 /// Candles retained for indicator warm-up but excluded from all scored replay.
 /// This matches the four-stage JEPA research contract.
 pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
@@ -94,32 +97,47 @@ impl StagedBacktestConfig {
 
         let mut parameter_keys = HashSet::new();
         for (index, entry) in self.entry_candidates.iter().copied().enumerate() {
-            let candidate = AlternativeGridParams { entries: vec![entry], ..self.baseline.clone() };
-            candidate.validate().map_err(|error| format!("entry candidate {index} invalid: {error}"))?;
+            let candidate = AlternativeGridParams {
+                entries: vec![entry],
+                ..self.baseline.clone()
+            };
+            candidate
+                .validate()
+                .map_err(|error| format!("entry candidate {index} invalid: {error}"))?;
             if !parameter_keys.insert(params_key(&candidate)) {
                 return Err(format!("duplicate entry candidate at index {index}"));
             }
         }
         parameter_keys.clear();
         for (index, exit) in self.exit_candidates.iter().copied().enumerate() {
-            let candidate = AlternativeGridParams { exits: canonical_exit_stack(&[exit]), ..self.baseline.clone() };
-            candidate.validate().map_err(|error| format!("exit candidate {index} invalid: {error}"))?;
+            let candidate = AlternativeGridParams {
+                exits: canonical_exit_stack(&[exit]),
+                ..self.baseline.clone()
+            };
+            candidate
+                .validate()
+                .map_err(|error| format!("exit candidate {index} invalid: {error}"))?;
             if !parameter_keys.insert(params_key(&candidate)) {
                 return Err(format!("duplicate exit candidate at index {index}"));
             }
         }
         for (index, exits) in self.exit_combinations.iter().enumerate() {
-            let candidate = AlternativeGridParams { exits: canonical_exit_stack(exits), ..self.baseline.clone() };
-            candidate.validate().map_err(|error| format!("exit combination {index} invalid: {error}"))?;
+            let candidate = AlternativeGridParams {
+                exits: canonical_exit_stack(exits),
+                ..self.baseline.clone()
+            };
+            candidate
+                .validate()
+                .map_err(|error| format!("exit combination {index} invalid: {error}"))?;
             if !parameter_keys.insert(params_key(&candidate)) {
                 return Err(format!("duplicate exit combination at index {index}"));
             }
         }
         parameter_keys.clear();
         for (index, candidate) in self.combination_candidates.iter().cloned().enumerate() {
-            candidate
-                .validate_for_promotion()
-                .map_err(|error| format!("combination candidate {index} is not promotable: {error}"))?;
+            candidate.validate_for_promotion().map_err(|error| {
+                format!("combination candidate {index} is not promotable: {error}")
+            })?;
             if !parameter_keys.insert(params_key(&candidate)) {
                 return Err(format!("duplicate combination candidate at index {index}"));
             }
@@ -281,7 +299,12 @@ pub fn run_staged_backtest_for_research_leader(
     research_leader_params
         .validate_for_promotion()
         .map_err(|error| format!("research leader is not promotable: {error}"))?;
-    run_staged_backtest_internal(symbol, candles, config, Some((research_leader_id, research_leader_params)))
+    run_staged_backtest_internal(
+        symbol,
+        candles,
+        config,
+        Some((research_leader_id, research_leader_params)),
+    )
 }
 
 /// Attaches executable paper/backtest evidence to a staged report. The paper
@@ -299,8 +322,11 @@ pub fn attach_paper_parity(
     if paper_result.symbol != report.symbol || paper_result.interval != report.interval_minutes {
         return Err("paper parity result identity does not match staged report".into());
     }
-    report.paper_parity =
-        Some(crate::parity::compare_backtest_paper_results(&report.full_window.result, paper_result, initial_balance));
+    report.paper_parity = Some(crate::parity::compare_backtest_paper_results(
+        &report.full_window.result,
+        paper_result,
+        initial_balance,
+    ));
     Ok(())
 }
 
@@ -314,9 +340,18 @@ fn run_staged_backtest_internal(
     validate_exact_window(candles)?;
     let mut entry_search = Vec::with_capacity(config.entry_candidates.len());
     for (index, entry) in config.entry_candidates.iter().copied().enumerate() {
-        let params = AlternativeGridParams { entries: vec![entry], ..config.baseline.clone() };
-        let full_window =
-            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_REQUIRED_CANDLE_COUNT, params.clone(), config)?;
+        let params = AlternativeGridParams {
+            entries: vec![entry],
+            ..config.baseline.clone()
+        };
+        let full_window = replay(
+            symbol,
+            candles,
+            STAGED_WARMUP_CANDLE_COUNT,
+            STAGED_REQUIRED_CANDLE_COUNT,
+            params.clone(),
+            config,
+        )?;
         let attribution = causal_drawdown_attribution(
             symbol,
             candles,
@@ -342,8 +377,14 @@ fn run_staged_backtest_internal(
             exits: canonical_exit_stack(&[exit]),
             ..config.baseline.clone()
         };
-        let full_window =
-            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_REQUIRED_CANDLE_COUNT, params.clone(), config)?;
+        let full_window = replay(
+            symbol,
+            candles,
+            STAGED_WARMUP_CANDLE_COUNT,
+            STAGED_REQUIRED_CANDLE_COUNT,
+            params.clone(),
+            config,
+        )?;
         let attribution = causal_drawdown_attribution(
             symbol,
             candles,
@@ -352,7 +393,13 @@ fn run_staged_backtest_internal(
             STAGED_WARMUP_CANDLE_COUNT,
             STAGED_REQUIRED_CANDLE_COUNT,
         )?;
-        exit_search.push(candidate_result(StagedSearchStage::ExitOnly, index, params, &full_window, Some(attribution)));
+        exit_search.push(candidate_result(
+            StagedSearchStage::ExitOnly,
+            index,
+            params,
+            &full_window,
+            Some(attribution),
+        ));
     }
     let exit_offset = config.exit_candidates.len();
     for (index, exits) in config.exit_combinations.iter().enumerate() {
@@ -361,8 +408,14 @@ fn run_staged_backtest_internal(
             exits: canonical_exit_stack(exits),
             ..config.baseline.clone()
         };
-        let full_window =
-            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_REQUIRED_CANDLE_COUNT, params.clone(), config)?;
+        let full_window = replay(
+            symbol,
+            candles,
+            STAGED_WARMUP_CANDLE_COUNT,
+            STAGED_REQUIRED_CANDLE_COUNT,
+            params.clone(),
+            config,
+        )?;
         let attribution = causal_drawdown_attribution(
             symbol,
             candles,
@@ -383,8 +436,14 @@ fn run_staged_backtest_internal(
 
     let mut combination_search = Vec::with_capacity(config.combination_candidates.len());
     for (index, params) in config.combination_candidates.iter().cloned().enumerate() {
-        let full_window =
-            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_REQUIRED_CANDLE_COUNT, params.clone(), config)?;
+        let full_window = replay(
+            symbol,
+            candles,
+            STAGED_WARMUP_CANDLE_COUNT,
+            STAGED_REQUIRED_CANDLE_COUNT,
+            params.clone(),
+            config,
+        )?;
         let attribution = causal_drawdown_attribution(
             symbol,
             candles,
@@ -407,7 +466,10 @@ fn run_staged_backtest_internal(
         // selected combination for this evidence run, even when another
         // reconstructed candidate would rank higher in the compatibility
         // search.
-        if let Some(index) = combination_search.iter().position(|item| item.params == *leader_params) {
+        if let Some(index) = combination_search
+            .iter()
+            .position(|item| item.params == *leader_params)
+        {
             for item in &mut combination_search {
                 item.selected = false;
             }
@@ -529,7 +591,10 @@ fn run_staged_backtest_internal(
 /// promotable merely because it contains a high return: it must include the
 /// full-window replay and satisfy the common result gate plus the stronger
 /// staged evidence requirements.
-pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: &BacktestResult) -> PromotionGate {
+pub fn evaluate_staged_promotion_gate(
+    report: &StagedBacktestReport,
+    _baseline: &BacktestResult,
+) -> PromotionGate {
     let candidate = &report.full_window.result;
     let mut failures = Vec::new();
     if report.symbol.trim().is_empty()
@@ -537,22 +602,31 @@ pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: 
         || report.start_ts <= 0
         || report.end_ts <= report.start_ts
         || report.end_ts - report.start_ts
-            != (STAGED_REQUIRED_CANDLE_COUNT.saturating_sub(1) * STAGED_INTERVAL_MINUTES * 60) as i64
+            != (STAGED_REQUIRED_CANDLE_COUNT.saturating_sub(1) * STAGED_INTERVAL_MINUTES * 60)
+                as i64
     {
-        failures.push("staged report has incomplete or inconsistent source-window identity".to_string());
+        failures.push(
+            "staged report has incomplete or inconsistent source-window identity".to_string(),
+        );
     }
     if let Err(error) = report.full_window.params.validate_for_promotion() {
-        failures.push(format!("staged full-window parameters are invalid: {error}"));
+        failures.push(format!(
+            "staged full-window parameters are invalid: {error}"
+        ));
     }
     if report.full_window.params.exits.len() > 5
-        || report.full_window.params.exits.last().copied() != Some(crate::alternative_grid::fixed_ema_exit())
+        || report.full_window.params.exits.last().copied()
+            != Some(crate::alternative_grid::fixed_ema_exit())
     {
-        failures.push("staged winner does not have the fixed EMA exit in the final slot".to_string());
+        failures
+            .push("staged winner does not have the fixed EMA exit in the final slot".to_string());
     }
     if report.full_window.metrics.campaign_count != report.full_window.result.campaign_metrics().0
         || report.full_window.metrics.fill_count != report.full_window.result.exit_fill_count()
     {
-        failures.push("staged full-window campaign/fill counts do not match the replay ledger".to_string());
+        failures.push(
+            "staged full-window campaign/fill counts do not match the replay ledger".to_string(),
+        );
     }
     if report.candle_count != STAGED_REQUIRED_CANDLE_COUNT
         || report.scored_candle_count != STAGED_SELECTION_CANDLE_COUNT
@@ -562,32 +636,61 @@ pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: 
         || !report.shared_order_engine
         || !report.fees_included
     {
-        failures.push("staged replay is not compatible with the production paper executor".to_string());
+        failures
+            .push("staged replay is not compatible with the production paper executor".to_string());
     }
     match report.paper_parity.as_ref() {
         Some(parity) if parity.equal => {}
-        Some(_) => failures.push("staged paper/backtest parity evidence contains ledger mismatches".to_string()),
-        None => failures.push("staged promotion requires an executable paper/backtest parity report".to_string()),
+        Some(_) => failures
+            .push("staged paper/backtest parity evidence contains ledger mismatches".to_string()),
+        None => failures.push(
+            "staged promotion requires an executable paper/backtest parity report".to_string(),
+        ),
     }
     if report.cost_robustness.candidate_id != report.full_window.candidate_id
         || report.cost_robustness.params != report.full_window.params
         || report.cost_robustness.scored_candle_start != STAGED_WARMUP_CANDLE_COUNT
-        || !metrics_match_result(&report.cost_robustness.metrics, &report.cost_robustness.result)
+        || !metrics_match_result(
+            &report.cost_robustness.metrics,
+            &report.cost_robustness.result,
+        )
     {
         failures.push("doubled-cost robustness evidence is incomplete or failed".to_string());
     }
     match report.research_leader_id.as_deref() {
-        None => failures
-            .push("promotion evidence is missing the required upstream JEPA research leader provenance".to_string()),
-        Some(id) if id != report.full_window.candidate_id => {
-            failures.push("promotion evidence is not bound to the exact upstream JEPA research leader".to_string())
-        }
+        None => failures.push(
+            "promotion evidence is missing the required upstream JEPA research leader provenance"
+                .to_string(),
+        ),
+        Some(id) if id != report.full_window.candidate_id => failures.push(
+            "promotion evidence is not bound to the exact upstream JEPA research leader"
+                .to_string(),
+        ),
         Some(_) => {}
     }
-    validate_evidence_metrics("doubled-cost robustness", &report.cost_robustness.metrics, &mut failures);
-    validate_search_evidence(&report.entry_search, StagedSearchStage::EntryOnly, "entry", &mut failures);
-    validate_search_evidence(&report.exit_search, StagedSearchStage::ExitOnly, "exit", &mut failures);
-    validate_search_evidence(&report.combination_search, StagedSearchStage::Combination, "combination", &mut failures);
+    validate_evidence_metrics(
+        "doubled-cost robustness",
+        &report.cost_robustness.metrics,
+        &mut failures,
+    );
+    validate_search_evidence(
+        &report.entry_search,
+        StagedSearchStage::EntryOnly,
+        "entry",
+        &mut failures,
+    );
+    validate_search_evidence(
+        &report.exit_search,
+        StagedSearchStage::ExitOnly,
+        "exit",
+        &mut failures,
+    );
+    validate_search_evidence(
+        &report.combination_search,
+        StagedSearchStage::Combination,
+        "combination",
+        &mut failures,
+    );
     if report.full_window.scored_candle_start != STAGED_WARMUP_CANDLE_COUNT
         || report.full_window.scored_candle_end_exclusive != STAGED_REQUIRED_CANDLE_COUNT
     {
@@ -599,33 +702,60 @@ pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: 
             report.full_window.scored_candle_end_exclusive
         ));
     }
-    let selected_entry = report.entry_search.iter().find(|item| item.candidate_id == report.selected_entry_id);
-    let selected_exit = report.exit_search.iter().find(|item| item.candidate_id == report.selected_exit_id);
-    let selected_combination =
-        report.combination_search.iter().find(|item| item.candidate_id == report.selected_combination_id);
+    let selected_entry = report
+        .entry_search
+        .iter()
+        .find(|item| item.candidate_id == report.selected_entry_id);
+    let selected_exit = report
+        .exit_search
+        .iter()
+        .find(|item| item.candidate_id == report.selected_exit_id);
+    let selected_combination = report
+        .combination_search
+        .iter()
+        .find(|item| item.candidate_id == report.selected_combination_id);
     if selected_entry.is_none() || selected_exit.is_none() || selected_combination.is_none() {
-        failures.push("staged selection references a candidate absent from its search report".to_string());
+        failures.push(
+            "staged selection references a candidate absent from its search report".to_string(),
+        );
     }
-    if let (Some(entry), Some(exit), Some(combination)) = (selected_entry, selected_exit, selected_combination) {
-        let entry_index = report.entry_search.iter().position(|item| item.candidate_id == entry.candidate_id);
-        let exit_index = report.exit_search.iter().position(|item| item.candidate_id == exit.candidate_id);
-        let combination_index =
-            report.combination_search.iter().position(|item| item.candidate_id == combination.candidate_id);
-        let ids_are_provenance_bound = entry_index
-            .is_some_and(|i| entry.candidate_id == candidate_key(StagedSearchStage::EntryOnly, i, &entry.params))
-            && exit_index
-                .is_some_and(|i| exit.candidate_id == candidate_key(StagedSearchStage::ExitOnly, i, &exit.params))
-            && combination_index.is_some_and(|i| {
-                combination.candidate_id == candidate_key(StagedSearchStage::Combination, i, &combination.params)
-            });
+    if let (Some(entry), Some(exit), Some(combination)) =
+        (selected_entry, selected_exit, selected_combination)
+    {
+        let entry_index = report
+            .entry_search
+            .iter()
+            .position(|item| item.candidate_id == entry.candidate_id);
+        let exit_index = report
+            .exit_search
+            .iter()
+            .position(|item| item.candidate_id == exit.candidate_id);
+        let combination_index = report
+            .combination_search
+            .iter()
+            .position(|item| item.candidate_id == combination.candidate_id);
+        let ids_are_provenance_bound = entry_index.is_some_and(|i| {
+            entry.candidate_id == candidate_key(StagedSearchStage::EntryOnly, i, &entry.params)
+        }) && exit_index.is_some_and(|i| {
+            exit.candidate_id == candidate_key(StagedSearchStage::ExitOnly, i, &exit.params)
+        }) && combination_index.is_some_and(|i| {
+            combination.candidate_id
+                == candidate_key(StagedSearchStage::Combination, i, &combination.params)
+        });
         if !ids_are_provenance_bound {
-            failures.push("staged candidate ID does not match its recorded stage/index/parameters".to_string());
+            failures.push(
+                "staged candidate ID does not match its recorded stage/index/parameters"
+                    .to_string(),
+            );
         }
         if !entry.selected || !exit.selected || !combination.selected {
-            failures.push("staged selected IDs are not marked selected by their search stages".to_string());
+            failures.push(
+                "staged selected IDs are not marked selected by their search stages".to_string(),
+            );
         }
         let full_window_matches_search = [entry, exit, combination].iter().any(|item| {
-            item.candidate_id == report.full_window.candidate_id && item.params == report.full_window.params
+            item.candidate_id == report.full_window.candidate_id
+                && item.params == report.full_window.params
         });
         // A JEPA handoff is deliberately allowed to be absent from the
         // compatibility search: the upstream leader must be replayed exactly,
@@ -635,16 +765,24 @@ pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: 
         let full_window_matches_upstream =
             report.research_leader_id.as_deref() == Some(report.full_window.candidate_id.as_str());
         if !full_window_matches_search && !full_window_matches_upstream {
-            failures.push("staged full-window parameters do not match the selected candidate provenance".to_string());
+            failures.push(
+                "staged full-window parameters do not match the selected candidate provenance"
+                    .to_string(),
+            );
         }
         if !metrics_match_result(&report.full_window.metrics, &report.full_window.result) {
-            failures.push("staged full-window metrics do not match the embedded replay result".to_string());
+            failures.push(
+                "staged full-window metrics do not match the embedded replay result".to_string(),
+            );
         }
     }
     if report.generator_version != crate::staged_research::DETERMINISTIC_JEPA_VERSION
         || report.strategy_spec_hash.is_empty()
     {
-        failures.push("staged full-window evidence has incomplete or inconsistent deterministic identity".to_string());
+        failures.push(
+            "staged full-window evidence has incomplete or inconsistent deterministic identity"
+                .to_string(),
+        );
     }
     // Staged promotion deliberately does not reject on campaign count or
     // profit factor. Those remain telemetry only; the staged eligibility
@@ -667,7 +805,11 @@ pub fn evaluate_staged_promotion_gate(report: &StagedBacktestReport, _baseline: 
             beats_baseline: true,
         }
     } else {
-        PromotionGate { allowed: false, reason: failures.join("; "), beats_baseline: false }
+        PromotionGate {
+            allowed: false,
+            reason: failures.join("; "),
+            beats_baseline: false,
+        }
     }
 }
 
@@ -693,20 +835,28 @@ fn validate_search_evidence(
             failures.push(format!("{label} search contains duplicate candidate ID"));
         }
         if item.stage != expected_stage {
-            failures.push(format!("{label} candidate {index} has an invalid stage tag"));
+            failures.push(format!(
+                "{label} candidate {index} has an invalid stage tag"
+            ));
         }
         if item.candidate_id != candidate_key(expected_stage, index, &item.params) {
-            failures.push(format!("{label} candidate {index} ID is not bound to its index and parameters"));
+            failures.push(format!(
+                "{label} candidate {index} ID is not bound to its index and parameters"
+            ));
         }
         if !finite_metrics(&item.metrics) {
-            failures.push(format!("{label} candidate {index} contains non-finite metrics"));
+            failures.push(format!(
+                "{label} candidate {index} contains non-finite metrics"
+            ));
         }
         if item.selected {
             selected_count += 1;
         }
     }
     if selected_count != 1 {
-        failures.push(format!("{label} search must contain exactly one selected candidate, found {selected_count}"));
+        failures.push(format!(
+            "{label} search must contain exactly one selected candidate, found {selected_count}"
+        ));
     }
 }
 
@@ -726,7 +876,11 @@ fn replay(
         config.allocation,
         config.slippage_bps,
         config.commission,
-        crate::canonical::ReplayRange { score_start, score_end, activation_ts: None },
+        crate::canonical::ReplayRange {
+            score_start,
+            score_end,
+            activation_ts: None,
+        },
     )
     .map(|result| result.result)
 }
@@ -739,13 +893,23 @@ pub fn causal_drawdown_attribution(
     score_start: usize,
     score_end: usize,
 ) -> Result<DrawdownAttribution, String> {
-    let base = replay(symbol, candles, score_start, score_end, params.clone(), config)?;
+    let base = replay(
+        symbol,
+        candles,
+        score_start,
+        score_end,
+        params.clone(),
+        config,
+    )?;
     let entry = replay(
         symbol,
         candles,
         score_start,
         score_end,
-        AlternativeGridParams { entries: config.baseline.entries.clone(), ..params.clone() },
+        AlternativeGridParams {
+            entries: config.baseline.entries.clone(),
+            ..params.clone()
+        },
         config,
     )?;
     let exit = replay(
@@ -753,7 +917,10 @@ pub fn causal_drawdown_attribution(
         candles,
         score_start,
         score_end,
-        AlternativeGridParams { exits: canonical_exit_stack(&[GridExitFamily::Ladder]), ..params.clone() },
+        AlternativeGridParams {
+            exits: canonical_exit_stack(&[GridExitFamily::Ladder]),
+            ..params.clone()
+        },
         config,
     )?;
     let exposure_grid = replay(
@@ -762,7 +929,9 @@ pub fn causal_drawdown_attribution(
         score_start,
         score_end,
         AlternativeGridParams {
-            allocation: Some((params.allocation.unwrap_or(config.allocation) * 0.5).clamp(0.0, 1.0)),
+            allocation: Some(
+                (params.allocation.unwrap_or(config.allocation) * 0.5).clamp(0.0, 1.0),
+            ),
             levels: 1,
             ..params.clone()
         },
@@ -811,7 +980,10 @@ fn staged_spec_hash(symbol: &str, candles: &[Bar], config: &StagedBacktestConfig
         "candles": candle_data_hash(candles),
         "config": config,
     });
-    format!("fnv1a64:{:016x}", fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable")))
+    format!(
+        "fnv1a64:{:016x}",
+        fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable"))
+    )
 }
 
 fn staged_seed(symbol: &str, candles: &[Bar], config: &StagedBacktestConfig) -> u64 {
@@ -819,7 +991,11 @@ fn staged_seed(symbol: &str, candles: &[Bar], config: &StagedBacktestConfig) -> 
 }
 
 fn select_best(results: &mut [StagedCandidateResult]) -> Result<StagedCandidateResult, String> {
-    if results.is_empty() || results.iter().any(|result| !finite_metrics(&result.metrics)) {
+    if results.is_empty()
+        || results
+            .iter()
+            .any(|result| !finite_metrics(&result.metrics))
+    {
         return Err("cannot select from an incomplete or non-finite stage".into());
     }
     let best_index = results
@@ -838,8 +1014,8 @@ fn compare_metrics(left: &StagedMetrics, right: &StagedMetrics) -> std::cmp::Ord
             && m.total_return_pct > 0.0
             && m.max_drawdown_pct.is_finite()
             && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
-        let within_limit =
-            m.max_drawdown_pct.is_finite() && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
+        let within_limit = m.max_drawdown_pct.is_finite()
+            && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
         (qualified, within_limit)
     };
     rank(left)
@@ -868,9 +1044,14 @@ fn validate_evidence_metrics(label: &str, metrics: &StagedMetrics, failures: &mu
         return;
     }
     if metrics.total_return_pct <= 0.0 {
-        failures.push(format!("{label} evidence net return must be > 0% (got {:.2}%)", metrics.total_return_pct));
+        failures.push(format!(
+            "{label} evidence net return must be > 0% (got {:.2}%)",
+            metrics.total_return_pct
+        ));
     }
-    if metrics.max_drawdown_pct < 0.0 || metrics.max_drawdown_pct >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT {
+    if metrics.max_drawdown_pct < 0.0
+        || metrics.max_drawdown_pct >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT
+    {
         failures.push(format!(
             "{label} evidence max drawdown must be >= 0% and < {:.2}% (got {:.2}%)",
             STAGED_MAX_PROMOTION_DRAWDOWN_PCT, metrics.max_drawdown_pct
@@ -885,7 +1066,10 @@ fn candidate_key(stage: StagedSearchStage, index: usize, params: &AlternativeGri
         StagedSearchStage::Combination => "combination",
         StagedSearchStage::FullWindow => "full_window",
     };
-    format!("{stage_name}-{index:04}-{:016x}", fnv1a64(params_key(params).as_bytes()))
+    format!(
+        "{stage_name}-{index:04}-{:016x}",
+        fnv1a64(params_key(params).as_bytes())
+    )
 }
 
 fn params_key(params: &AlternativeGridParams) -> String {
@@ -901,10 +1085,14 @@ fn validate_exact_window(candles: &[Bar]) -> Result<(), String> {
     }
     if candles.iter().any(|bar| bar.ts <= 0)
         || candles.windows(2).any(|pair| {
-            pair[1].ts.checked_sub(pair[0].ts) != Some((tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES * 60) as i64)
+            pair[1].ts.checked_sub(pair[0].ts)
+                != Some((tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES * 60) as i64)
         })
     {
-        return Err("staged backtest requires a complete 35-minute cadence without gaps or duplicates".into());
+        return Err(
+            "staged backtest requires a complete 35-minute cadence without gaps or duplicates"
+                .into(),
+        );
     }
     if candles.iter().any(|bar| {
         !bar.open.is_finite()
@@ -929,7 +1117,14 @@ fn validate_exact_window(candles: &[Bar]) -> Result<(), String> {
 fn candle_data_hash(candles: &[Bar]) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for bar in candles {
-        for value in [bar.ts as f64, bar.open, bar.high, bar.low, bar.close, bar.volume] {
+        for value in [
+            bar.ts as f64,
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+            bar.volume,
+        ] {
             for byte in value.to_bits().to_le_bytes() {
                 hash ^= u64::from(byte);
                 hash = hash.wrapping_mul(0x100000001b3);
@@ -940,7 +1135,9 @@ fn candle_data_hash(candles: &[Bar]) -> String {
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3))
+    bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
 }
 
 #[cfg(test)]
@@ -970,16 +1167,27 @@ mod tests {
             allocation: None,
             safety_ema_fast: 5,
             safety_ema_slow: 12,
-            entries: vec![AlternativeEntry::Breakout { lookback: 24, buffer_pct: 0.001 }],
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 24,
+                buffer_pct: 0.001,
+            }],
             construction: GridConstruction::Percentage { spacing_pct: 0.01 },
             levels: 2,
             sizing: TrancheSizing::EqualQuantity,
             activation: GridActivation::Always,
-            exits: canonical_exit_stack(&[GridExitFamily::CrossDownFull { min_profit_pct: 0.0 }]),
+            exits: canonical_exit_stack(&[GridExitFamily::CrossDownFull {
+                min_profit_pct: 0.0,
+            }]),
         };
         StagedBacktestConfig {
             baseline: baseline.clone(),
-            entry_candidates: vec![baseline.entries[0], AlternativeEntry::Breakout { lookback: 48, buffer_pct: 0.001 }],
+            entry_candidates: vec![
+                baseline.entries[0],
+                AlternativeEntry::Breakout {
+                    lookback: 48,
+                    buffer_pct: 0.001,
+                },
+            ],
             exit_candidates: vec![baseline.exits[0], GridExitFamily::Ladder],
             exit_combinations: Vec::new(),
             combination_candidates: vec![baseline],
@@ -1005,11 +1213,18 @@ mod tests {
         let report = run_staged_backtest("BTCUSDT", &bars(), &config()).unwrap();
         let candidate = report.entry_search.first().unwrap();
         let attribution = candidate.drawdown_attribution.as_ref().unwrap();
-        assert_eq!(attribution.method, "same-window-cost-inclusive-one-dimension-counterfactual");
+        assert_eq!(
+            attribution.method,
+            "same-window-cost-inclusive-one-dimension-counterfactual"
+        );
         assert!(attribution.base_max_drawdown_pct.is_finite());
         assert!(attribution.entry_counterfactual_return_pct.is_finite());
         assert!(attribution.exit_counterfactual_return_pct.is_finite());
-        assert!(attribution.exposure_grid_counterfactual_return_pct.is_finite());
+        assert!(
+            attribution
+                .exposure_grid_counterfactual_return_pct
+                .is_finite()
+        );
         let encoded = serde_json::to_value(candidate).unwrap();
         assert!(encoded["drawdown_attribution"]["entry_dd_delta_pct"].is_number());
         let decoded: StagedCandidateResult = serde_json::from_value(encoded).unwrap();
@@ -1021,8 +1236,14 @@ mod tests {
         let mut cfg = config();
         cfg.exit_combinations = vec![vec![
             GridExitFamily::Ladder,
-            GridExitFamily::AtrTrailing { atr_period: 14, multiplier: 2.0 },
-            GridExitFamily::TimedProfit { max_hold_bars: 24, min_profit_pct: 0.001 },
+            GridExitFamily::AtrTrailing {
+                atr_period: 14,
+                multiplier: 2.0,
+            },
+            GridExitFamily::TimedProfit {
+                max_hold_bars: 24,
+                min_profit_pct: 0.001,
+            },
             GridExitFamily::Ratchet {
                 activation_pct: 0.002,
                 step: 0.001,
@@ -1033,10 +1254,17 @@ mod tests {
             },
         ]];
         let report = run_staged_backtest("BTCUSDT", &bars(), &cfg).unwrap();
-        let multi = report.exit_search.iter().find(|candidate| candidate.params.exits.len() == 5).unwrap();
+        let multi = report
+            .exit_search
+            .iter()
+            .find(|candidate| candidate.params.exits.len() == 5)
+            .unwrap();
         assert!(multi.drawdown_attribution.is_some());
         assert_eq!(multi.params.exits.len(), 5);
-        assert_eq!(multi.params.exits.last(), Some(&crate::alternative_grid::fixed_ema_exit()));
+        assert_eq!(
+            multi.params.exits.last(),
+            Some(&crate::alternative_grid::fixed_ema_exit())
+        );
     }
 
     #[test]
@@ -1056,14 +1284,19 @@ mod tests {
     #[test]
     fn isolated_stages_change_only_their_declared_dimension() {
         let cfg = config();
-        let entry = AlternativeGridParams { entries: vec![cfg.entry_candidates[1]], ..cfg.baseline.clone() };
+        let entry = AlternativeGridParams {
+            entries: vec![cfg.entry_candidates[1]],
+            ..cfg.baseline.clone()
+        };
         assert_eq!(entry.construction, cfg.baseline.construction);
         assert_eq!(entry.levels, cfg.baseline.levels);
         assert_eq!(entry.sizing, cfg.baseline.sizing);
         assert_eq!(entry.activation, cfg.baseline.activation);
         assert_eq!(entry.exits, cfg.baseline.exits);
-        let exit =
-            AlternativeGridParams { exits: canonical_exit_stack(&[cfg.exit_candidates[1]]), ..cfg.baseline.clone() };
+        let exit = AlternativeGridParams {
+            exits: canonical_exit_stack(&[cfg.exit_candidates[1]]),
+            ..cfg.baseline.clone()
+        };
         assert_eq!(exit.entries, cfg.baseline.entries);
         assert_eq!(exit.construction, cfg.baseline.construction);
         assert_eq!(exit.levels, cfg.baseline.levels);
@@ -1079,13 +1312,35 @@ mod tests {
         assert_eq!(report.scored_candle_count, STAGED_SELECTION_CANDLE_COUNT);
         assert!(report.paper_parity.is_none());
         assert!(STAGED_WARMUP_CANDLE_COUNT < report.selection_candle_count);
-        assert!(report.entry_search.iter().all(|candidate| candidate.params.validate().is_ok()));
-        assert_eq!(report.full_window.scored_candle_start, STAGED_WARMUP_CANDLE_COUNT);
-        assert_eq!(report.full_window.scored_candle_end_exclusive, STAGED_REQUIRED_CANDLE_COUNT);
-        assert_eq!(report.combination_search.iter().filter(|item| item.selected).count(), 1);
         assert!(
-            [report.selected_entry_id.as_str(), &report.selected_exit_id, &report.selected_combination_id]
-                .contains(&report.full_window.candidate_id.as_str())
+            report
+                .entry_search
+                .iter()
+                .all(|candidate| candidate.params.validate().is_ok())
+        );
+        assert_eq!(
+            report.full_window.scored_candle_start,
+            STAGED_WARMUP_CANDLE_COUNT
+        );
+        assert_eq!(
+            report.full_window.scored_candle_end_exclusive,
+            STAGED_REQUIRED_CANDLE_COUNT
+        );
+        assert_eq!(
+            report
+                .combination_search
+                .iter()
+                .filter(|item| item.selected)
+                .count(),
+            1
+        );
+        assert!(
+            [
+                report.selected_entry_id.as_str(),
+                &report.selected_exit_id,
+                &report.selected_combination_id
+            ]
+            .contains(&report.full_window.candidate_id.as_str())
         );
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("staged_five_day_35m_backtest"));
@@ -1103,10 +1358,16 @@ mod tests {
             leader.clone(),
         )
         .unwrap();
-        assert_eq!(report.research_leader_id.as_deref(), Some("jepa-raw-leader-001"));
+        assert_eq!(
+            report.research_leader_id.as_deref(),
+            Some("jepa-raw-leader-001")
+        );
         assert_eq!(report.full_window.candidate_id, "jepa-raw-leader-001");
         assert_eq!(report.full_window.params, leader);
-        assert_eq!(report.cost_robustness.candidate_id, report.full_window.candidate_id);
+        assert_eq!(
+            report.cost_robustness.candidate_id,
+            report.full_window.candidate_id
+        );
     }
 
     #[test]
@@ -1115,10 +1376,12 @@ mod tests {
         let baseline = report.full_window.result.clone();
 
         let mut tampered_robustness = report;
-        tampered_robustness.research_leader_id = Some(tampered_robustness.full_window.candidate_id.clone());
+        tampered_robustness.research_leader_id =
+            Some(tampered_robustness.full_window.candidate_id.clone());
         tampered_robustness.full_window.result.total_return_pct = 2.0;
         tampered_robustness.full_window.result.max_drawdown = 1.0;
-        tampered_robustness.full_window.metrics = StagedMetrics::from(&tampered_robustness.full_window.result);
+        tampered_robustness.full_window.metrics =
+            StagedMetrics::from(&tampered_robustness.full_window.result);
         tampered_robustness.cost_robustness.params.levels += 1;
         assert!(!evaluate_staged_promotion_gate(&tampered_robustness, &baseline).allowed);
     }
@@ -1129,7 +1392,10 @@ mod tests {
         let baseline = report.full_window.result.clone();
         let gate = evaluate_staged_promotion_gate(&report, &baseline);
         assert!(!gate.allowed);
-        assert!(gate.reason.contains("missing the required upstream JEPA research leader provenance"));
+        assert!(
+            gate.reason
+                .contains("missing the required upstream JEPA research leader provenance")
+        );
     }
 
     #[test]
@@ -1155,7 +1421,11 @@ mod tests {
         let baseline = base.full_window.result.clone();
         for (return_pct, drawdown, expected) in [
             (-0.01, 1.0, "net return must be > 0%"),
-            (1.0, STAGED_MAX_PROMOTION_DRAWDOWN_PCT, "max drawdown must be >= 0% and <"),
+            (
+                1.0,
+                STAGED_MAX_PROMOTION_DRAWDOWN_PCT,
+                "max drawdown must be >= 0% and <",
+            ),
         ] {
             let mut report = base.clone();
             report.research_leader_id = Some(report.full_window.candidate_id.clone());
@@ -1171,7 +1441,10 @@ mod tests {
     #[test]
     fn staged_promotion_drawdown_boundary_is_strictly_below_fifteen_percent() {
         assert_eq!(STAGED_MAX_PROMOTION_DRAWDOWN_PCT, 15.0);
-        let mut result = run_staged_backtest("BTCUSDT", &bars(), &config()).unwrap().full_window.result;
+        let mut result = run_staged_backtest("BTCUSDT", &bars(), &config())
+            .unwrap()
+            .full_window
+            .result;
         result.total_return_pct = 1.0;
         result.max_drawdown = 14.999_999;
         assert!(staged_result_is_quantitatively_eligible(&result));
@@ -1211,7 +1484,10 @@ mod tests {
                 1 => &mut report.exit_search,
                 _ => &mut report.combination_search,
             };
-            let selected = candidates.iter_mut().find(|candidate| candidate.selected).unwrap();
+            let selected = candidates
+                .iter_mut()
+                .find(|candidate| candidate.selected)
+                .unwrap();
             selected.metrics = report.full_window.metrics.clone();
             report.full_window.params = selected.params.clone();
             report.full_window.candidate_id = selected.candidate_id.clone();
@@ -1249,7 +1525,10 @@ mod tests {
         tampered.entry_search[0].selected = false;
         let gate = evaluate_staged_promotion_gate(&tampered, &baseline);
         assert!(!gate.allowed);
-        assert!(gate.reason.contains("metrics do not match") || gate.reason.contains("not marked selected"));
+        assert!(
+            gate.reason.contains("metrics do not match")
+                || gate.reason.contains("not marked selected")
+        );
     }
 
     #[test]
@@ -1321,7 +1600,10 @@ mod tests {
             selected: false,
             drawdown_attribution: None,
         }];
-        assert_eq!(select_best(&mut candidates).unwrap().candidate_id, "over-limit");
+        assert_eq!(
+            select_best(&mut candidates).unwrap().candidate_id,
+            "over-limit"
+        );
         assert!(candidates[0].selected);
     }
 
@@ -1388,8 +1670,12 @@ mod tests {
             ending_equity: 100.0,
             funding_pnl: 0.0,
         };
-        assert!(staged_result_is_quantitatively_eligible(&result(0.01, 14.99)));
-        assert!(!staged_result_is_quantitatively_eligible(&result(0.01, 15.0)));
+        assert!(staged_result_is_quantitatively_eligible(&result(
+            0.01, 14.99
+        )));
+        assert!(!staged_result_is_quantitatively_eligible(&result(
+            0.01, 15.0
+        )));
         assert!(!staged_result_is_quantitatively_eligible(&result(0.0, 1.0)));
     }
 }

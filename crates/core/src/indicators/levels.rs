@@ -41,7 +41,9 @@ impl PivotKind {
     /// Level names, in the order [`pivots`] returns them.
     pub fn names(self) -> &'static [&'static str] {
         match self {
-            PivotKind::Classic | PivotKind::Fibonacci | PivotKind::Woodie => &["P", "R1", "S1", "R2", "S2", "R3", "S3"],
+            PivotKind::Classic | PivotKind::Fibonacci | PivotKind::Woodie => {
+                &["P", "R1", "S1", "R2", "S2", "R3", "S3"]
+            }
             PivotKind::Camarilla => &["P", "R1", "S1", "R2", "S2", "R3", "S3", "R4", "S4"],
             PivotKind::Demark => &["P", "R1", "S1"],
         }
@@ -49,10 +51,24 @@ impl PivotKind {
 
     /// Levels from the previous session `s`, given the current session's `open`.
     fn levels(self, s: Session, open: f64) -> Vec<f64> {
-        let Session { open: o, high: h, low: l, close: c } = s;
+        let Session {
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+        } = s;
         let range = h - l;
-        let classic =
-            |p: f64| vec![p, 2.0 * p - l, 2.0 * p - h, p + range, p - range, h + 2.0 * (p - l), l - 2.0 * (h - p)];
+        let classic = |p: f64| {
+            vec![
+                p,
+                2.0 * p - l,
+                2.0 * p - h,
+                p + range,
+                p - range,
+                h + 2.0 * (p - l),
+                l - 2.0 * (h - p),
+            ]
+        };
         match self {
             PivotKind::Classic => classic((h + l + c) / 3.0),
             PivotKind::Woodie => classic((h + l + 2.0 * open) / 4.0),
@@ -99,7 +115,11 @@ impl PivotKind {
 
 /// Pivot levels for each bar from the previous session's prices (`session_of` maps a
 /// timestamp to its session); the first session has none.
-pub fn pivots(o: &Ohlcv, session_of: impl Fn(i64) -> i64, kind: PivotKind) -> Vec<(&'static str, Vec<f64>)> {
+pub fn pivots(
+    o: &Ohlcv,
+    session_of: impl Fn(i64) -> i64,
+    kind: PivotKind,
+) -> Vec<(&'static str, Vec<f64>)> {
     let names = kind.names();
     let len = o.len();
     let mut out = vec![vec![NAN; len]; names.len()];
@@ -107,7 +127,12 @@ pub fn pivots(o: &Ohlcv, session_of: impl Fn(i64) -> i64, kind: PivotKind) -> Ve
     let mut cur: Option<Session> = None;
     let mut levels: Option<Vec<f64>> = None;
     for i in 0..len {
-        let bar = Session { open: o.open[i], high: o.high[i], low: o.low[i], close: o.close[i] };
+        let bar = Session {
+            open: o.open[i],
+            high: o.high[i],
+            low: o.low[i],
+            close: o.close[i],
+        };
         match cur.as_mut() {
             Some(s) if keys[i] == keys[i - 1] => {
                 s.high = s.high.max(bar.high);
@@ -155,7 +180,12 @@ pub fn price_grid(o: &Ohlcv, lookback: usize) -> Vec<(&'static str, Vec<f64>)> {
         for k in (i - lookback)..i {
             // Guard against multi-day / weekend session gaps: if we have bars in the current day,
             // don't let bars from a previous day across a large gap dominate the intraday grid.
-            if cur_day > 0 && o.ts.get(k).is_some_and(|&kts| kts.div_euclid(86_400) < cur_day) && i - k > 2 {
+            if cur_day > 0
+                && o.ts
+                    .get(k)
+                    .is_some_and(|&kts| kts.div_euclid(86_400) < cur_day)
+                && i - k > 2
+            {
                 continue;
             }
             if o.high[k] > prior_h {
@@ -174,7 +204,12 @@ pub fn price_grid(o: &Ohlcv, lookback: usize) -> Vec<(&'static str, Vec<f64>)> {
         }
     }
 
-    vec![("Grid Top", top), ("Grid Upper Mid", upper_mid), ("Grid Lower Mid", lower_mid), ("Grid Bottom", bottom)]
+    vec![
+        ("Grid Top", top),
+        ("Grid Upper Mid", upper_mid),
+        ("Grid Lower Mid", lower_mid),
+        ("Grid Bottom", bottom),
+    ]
 }
 
 #[cfg(test)]
@@ -216,7 +251,10 @@ mod tests {
         assert_eq!((dm[0].1[2], dm[1].1[2], dm[2].1[2]), (12.75, 17.5, 10.5));
         let w = pivots(&o, |ts| ts.div_euclid(day), PivotKind::Woodie);
         assert_eq!(w[0].1[2], (15.0 + 8.0 + 2.0 * 13.0) / 4.0);
-        assert_eq!(pivots(&o, |ts| ts.div_euclid(day), PivotKind::Camarilla).len(), 9);
+        assert_eq!(
+            pivots(&o, |ts| ts.div_euclid(day), PivotKind::Camarilla).len(),
+            9
+        );
     }
 
     #[test]

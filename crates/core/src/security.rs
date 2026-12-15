@@ -35,12 +35,22 @@ pub enum YellowKey {
 }
 
 impl YellowKey {
-    pub const ALL: [YellowKey; 6] =
-        [YellowKey::Equity, YellowKey::Index, YellowKey::Curncy, YellowKey::Govt, YellowKey::Comdty, YellowKey::Perp];
+    pub const ALL: [YellowKey; 6] = [
+        YellowKey::Equity,
+        YellowKey::Index,
+        YellowKey::Curncy,
+        YellowKey::Govt,
+        YellowKey::Comdty,
+        YellowKey::Perp,
+    ];
 
     /// Accepts `<CRNCY>`, `CURNCY`, `crncy`, `CMDTY`, `COMDTY`, `GOVT`, `INDEX`, `EQUITY`, `EQ`, `ETF`.
     pub fn parse(s: &str) -> Option<Self> {
-        let t = s.trim().trim_start_matches('<').trim_end_matches('>').to_ascii_uppercase();
+        let t = s
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_ascii_uppercase();
         Some(match t.as_str() {
             "EQUITY" | "EQ" | "EQTY" | "ETF" => YellowKey::Equity,
             "INDEX" | "IDX" => YellowKey::Index,
@@ -108,8 +118,8 @@ impl AssetClass {
 }
 
 const FIAT: [&str; 26] = [
-    "USD", "EUR", "JPY", "GBP", "CHF", "AUD", "CAD", "NZD", "SEK", "NOK", "DKK", "CNH", "CNY", "HKD", "SGD", "MXN",
-    "BRL", "ZAR", "TRY", "INR", "KRW", "PLN", "HUF", "CZK", "ILS", "THB",
+    "USD", "EUR", "JPY", "GBP", "CHF", "AUD", "CAD", "NZD", "SEK", "NOK", "DKK", "CNH", "CNY",
+    "HKD", "SGD", "MXN", "BRL", "ZAR", "TRY", "INR", "KRW", "PLN", "HUF", "CZK", "ILS", "THB",
 ];
 
 pub fn is_fiat(code: &str) -> bool {
@@ -125,7 +135,10 @@ pub struct Security {
 
 impl Security {
     pub fn new(ticker: impl Into<String>, class: AssetClass) -> Self {
-        Self { ticker: ticker.into().to_ascii_uppercase(), class }
+        Self {
+            ticker: ticker.into().to_ascii_uppercase(),
+            class,
+        }
     }
 
     pub fn equity(ticker: &str) -> Self {
@@ -134,7 +147,10 @@ impl Security {
 
     /// A HIP-3 perp from its venue key in any case (`XYZ:aapl` is `xyz:AAPL`).
     pub fn perp(key: &str) -> Option<Self> {
-        Some(Self { ticker: perps::normalize(key)?, class: AssetClass::Perp })
+        Some(Self {
+            ticker: perps::normalize(key)?,
+            class: AssetClass::Perp,
+        })
     }
 
     /// Canonical market key, e.g. `AAPL US Equity`, `NVDA-USD US Equity`, `BTCUSD Curncy`, `xyz:AAPL`.
@@ -207,7 +223,9 @@ impl Security {
                 }
             }
             Some(YellowKey::Equity) | Some(YellowKey::Perp) => AssetClass::Equity,
-            None if ticker.len() == 6 && is_fiat(&ticker[..3]) && is_fiat(&ticker[3..]) => AssetClass::Fx,
+            None if ticker.len() == 6 && is_fiat(&ticker[..3]) && is_fiat(&ticker[3..]) => {
+                AssetClass::Fx
+            }
             None => AssetClass::Equity,
         };
         Self::new(ticker, class)
@@ -218,7 +236,9 @@ impl Security {
         if self.class == AssetClass::Perp {
             return perps::link_for(&self.ticker).map(|l| l.name);
         }
-        catalog::lookup(&self.ticker, Some(self.class.yellow_key())).filter(|l| l.class == self.class).map(|l| l.name)
+        catalog::lookup(&self.ticker, Some(self.class.yellow_key()))
+            .filter(|l| l.class == self.class)
+            .map(|l| l.name)
     }
 
     /// Base/quote split for currency pairs (`BTCUSD` -> `BTC`, `USD`).
@@ -269,7 +289,9 @@ pub fn looks_like_ticker(s: &str) -> bool {
     let core = s.trim_start_matches('^');
     !core.is_empty()
         && core.len() <= 14
-        && core.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '='))
+        && core
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '='))
         && core.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
 }
 
@@ -284,7 +306,10 @@ mod tests {
     #[test]
     fn market_keys() {
         assert_eq!(r("BTCUSDT"), Security::new("BTCUSDT", AssetClass::Crypto));
-        assert_eq!(r("BTCUSDT <CRNCY>"), Security::new("BTCUSDT", AssetClass::Crypto));
+        assert_eq!(
+            r("BTCUSDT <CRNCY>"),
+            Security::new("BTCUSDT", AssetClass::Crypto)
+        );
     }
 
     #[test]
@@ -306,15 +331,32 @@ mod tests {
     #[test]
     fn hip3_perps_are_their_own_instruments() {
         let p = r("xyz:AAPL");
-        assert_eq!(p, Security { ticker: "xyz:AAPL".into(), class: AssetClass::Perp });
+        assert_eq!(
+            p,
+            Security {
+                ticker: "xyz:AAPL".into(),
+                class: AssetClass::Perp
+            }
+        );
         assert_eq!(r("XYZ:aapl"), p, "any case");
         assert_eq!(p.key(), "xyz:AAPL");
-        assert_eq!(r("AAPL"), Security::new("AAPL", AssetClass::Equity), "AAPL stays the listed stock");
+        assert_eq!(
+            r("AAPL"),
+            Security::new("AAPL", AssetClass::Equity),
+            "AAPL stays the listed stock"
+        );
         assert_eq!(r("AAPL US Equity").key(), "AAPL US Equity");
         assert_eq!(Security::resolve_tokens(&["xyz:AAPL", "5"]).unwrap().1, 1);
         assert_eq!(p.name(), Some("Apple Inc perp"));
-        assert_eq!(r("xyz:SKHX").name(), None, "unlinked perps have no catalog name");
-        assert_eq!((p.class.label(), p.class.yellow_key().label()), ("Perp", "Perp"));
+        assert_eq!(
+            r("xyz:SKHX").name(),
+            None,
+            "unlinked perps have no catalog name"
+        );
+        assert_eq!(
+            (p.class.label(), p.class.yellow_key().label()),
+            ("Perp", "Perp")
+        );
         assert!(p.class.trades_24_7() && !p.has_congress_trades() && p.pair().is_none());
         // Prices show the five significant figures Hyperliquid quotes.
         assert_eq!(r("xyz:EUR").decimals(1.1208), 4);
@@ -326,9 +368,15 @@ mod tests {
 
     #[test]
     fn keys_and_helpers() {
-        assert_eq!(Security::new("BTCUSD", AssetClass::Crypto).key(), "BTCUSD Curncy");
+        assert_eq!(
+            Security::new("BTCUSD", AssetClass::Crypto).key(),
+            "BTCUSD Curncy"
+        );
         assert_eq!(Security::new("US10Y", AssetClass::Govt).key(), "US10Y Govt");
-        assert_eq!(Security::new("BTCUSDT", AssetClass::Crypto).pair(), Some(("BTC", "USDT")));
+        assert_eq!(
+            Security::new("BTCUSDT", AssetClass::Crypto).pair(),
+            Some(("BTC", "USDT"))
+        );
         assert_eq!(Security::new("USDJPY", AssetClass::Fx).decimals(150.0), 3);
         assert!(!Security::new("BTCUSD", AssetClass::Crypto).has_congress_trades());
         assert_eq!(r("BTCUSDT").name(), Some("Bitcoin / USDT Perpetual"));

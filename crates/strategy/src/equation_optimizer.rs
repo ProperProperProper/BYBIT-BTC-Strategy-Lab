@@ -7,7 +7,9 @@
 //! 256 warm-up candles followed by exactly 1,800 scored F35-minute candles.
 
 use crate::agents::EquationRewrite;
-use crate::equation_backtest::{EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites};
+use crate::equation_backtest::{
+    EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites,
+};
 use crate::model::{BacktestResult, PromotionGate};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -31,13 +33,21 @@ pub struct EquationSearchEvidence {
 }
 
 impl EquationSearchEvidence {
-    pub fn from_search(search: &EquationSearchSpace, evaluated_count: usize) -> Result<Self, String> {
+    pub fn from_search(
+        search: &EquationSearchSpace,
+        evaluated_count: usize,
+    ) -> Result<Self, String> {
         search.validate()?;
         let mut required = BTreeSet::new();
         for rewrite in &search.candidates {
             required.extend(equation_parameter_paths(rewrite));
         }
-        let supplied = search.bounds.iter().map(|bound| bound.path.as_str()).collect::<BTreeSet<_>>().len();
+        let supplied = search
+            .bounds
+            .iter()
+            .map(|bound| bound.path.as_str())
+            .collect::<BTreeSet<_>>()
+            .len();
         Ok(Self {
             candidate_count: search.candidates.len(),
             evaluated_count,
@@ -88,7 +98,9 @@ pub fn evaluate_equation_promotion_gate(
         failures.push("parameter search evidence is incomplete".to_string());
     }
     if campaigns < MIN_FULL_WINDOW_CAMPAIGNS {
-        failures.push(format!("full-window campaign count {campaigns} is below {MIN_FULL_WINDOW_CAMPAIGNS}"));
+        failures.push(format!(
+            "full-window campaign count {campaigns} is below {MIN_FULL_WINDOW_CAMPAIGNS}"
+        ));
     }
     if !candidate.total_return_pct.is_finite() || candidate.total_return_pct <= 0.0 {
         failures.push("candidate net return is not positive".to_string());
@@ -119,7 +131,11 @@ pub fn evaluate_equation_promotion_gate(
             beats_baseline: true,
         }
     } else {
-        PromotionGate { allowed: false, reason: failures.join("; "), beats_baseline }
+        PromotionGate {
+            allowed: false,
+            reason: failures.join("; "),
+            beats_baseline,
+        }
     }
 }
 
@@ -152,7 +168,10 @@ pub fn rank_equation_rewrites(
             .cmp(&a.gate.allowed)
             .then_with(|| b.rank_score.total_cmp(&a.rank_score))
             .then_with(|| a.result.max_drawdown.total_cmp(&b.result.max_drawdown))
-            .then_with(|| b.full_window_campaign_count.cmp(&a.full_window_campaign_count))
+            .then_with(|| {
+                b.full_window_campaign_count
+                    .cmp(&a.full_window_campaign_count)
+            })
             .then_with(|| a.rewrite.strategy_id.cmp(&b.rewrite.strategy_id))
     });
     ranked
@@ -163,7 +182,9 @@ pub fn select_equation_rewrite(
     baseline: &BacktestResult,
     evidence: &EquationSearchEvidence,
 ) -> Option<EquationCandidateEvaluation> {
-    rank_equation_rewrites(evaluations, baseline, evidence).into_iter().find(|candidate| candidate.gate.allowed)
+    rank_equation_rewrites(evaluations, baseline, evidence)
+        .into_iter()
+        .find(|candidate| candidate.gate.allowed)
 }
 
 /// Replays, ranks, and selects JEPA rewrites against the canonical full
@@ -194,8 +215,15 @@ pub fn optimize_select_equation_rewrite(
     )?;
     let evidence = EquationSearchEvidence::from_search(search, evaluations.len())?;
     let ranked = rank_equation_rewrites(&evaluations, baseline, &evidence);
-    let selected = ranked.iter().find(|candidate| candidate.gate.allowed).cloned();
-    Ok(EquationOptimizationResult { evidence, ranked, selected })
+    let selected = ranked
+        .iter()
+        .find(|candidate| candidate.gate.allowed)
+        .cloned();
+    Ok(EquationOptimizationResult {
+        evidence,
+        ranked,
+        selected,
+    })
 }
 
 /// Persists only an already gate-approved rewrite using the same append-only
@@ -209,7 +237,10 @@ pub fn promote_equation_rewrite(
     source: &str,
 ) -> anyhow::Result<()> {
     if !selected.gate.allowed {
-        anyhow::bail!("equation rewrite is not promotion eligible: {}", selected.gate.reason);
+        anyhow::bail!(
+            "equation rewrite is not promotion eligible: {}",
+            selected.gate.reason
+        );
     }
     crate::storage::save_equation_winning_strategy(
         root,
@@ -298,11 +329,18 @@ mod tests {
     #[test]
     fn profitable_rewrite_is_selected_and_can_be_promoted() {
         let baseline = result(1.0, 5.0, 1.2);
-        let evaluations = vec![(rewrite("loser"), result(0.5, 4.0, 1.1)), (rewrite("winner"), result(4.0, 3.0, 1.8))];
-        let selected = select_equation_rewrite(&evaluations, &baseline, &evidence(2, 2)).expect("winner");
+        let evaluations = vec![
+            (rewrite("loser"), result(0.5, 4.0, 1.1)),
+            (rewrite("winner"), result(4.0, 3.0, 1.8)),
+        ];
+        let selected =
+            select_equation_rewrite(&evaluations, &baseline, &evidence(2, 2)).expect("winner");
         assert_eq!(selected.rewrite.strategy_id, "winner");
         assert!(selected.gate.allowed);
-        assert_eq!(selected.full_window_campaign_count, MIN_FULL_WINDOW_CAMPAIGNS);
+        assert_eq!(
+            selected.full_window_campaign_count,
+            MIN_FULL_WINDOW_CAMPAIGNS
+        );
 
         let root = std::env::temp_dir().join(format!(
             "tr_equation_promotion_test_{}",
@@ -311,9 +349,11 @@ mod tests {
         promote_equation_rewrite(&root, "BTCUSDT", &selected, &evidence(2, 2), 0, "test").unwrap();
         let connection = rusqlite::Connection::open(root.join("bars.sqlite3")).unwrap();
         let persisted: i64 = connection
-            .query_row("SELECT COUNT(*) FROM equation_winning_strategies WHERE strategy_id='winner'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM equation_winning_strategies WHERE strategy_id='winner'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(persisted, 1);
         let _ = std::fs::remove_dir_all(root);

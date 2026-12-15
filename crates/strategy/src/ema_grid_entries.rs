@@ -48,17 +48,33 @@ pub enum AlternativeEntryFamilyKind {
 pub enum AlternativeEntryFamily {
     /// Enter after an EMA cross-up remains positive for `confirm_bars` bars
     /// and the EMA spread is at least `min_spread_pct`.
-    EmaCrossConfirmation { confirm_bars: usize, min_spread_pct: f64 },
+    EmaCrossConfirmation {
+        confirm_bars: usize,
+        min_spread_pct: f64,
+    },
     /// Enter after an EMA cross-up when EMA slope and price ROC both confirm.
-    SlopeRocConfirmation { slope_lookback: usize, min_slope_pct: f64, roc_lookback: usize, min_roc_pct: f64 },
+    SlopeRocConfirmation {
+        slope_lookback: usize,
+        min_slope_pct: f64,
+        roc_lookback: usize,
+        min_roc_pct: f64,
+    },
     /// Enter after an EMA cross-up only in a bounded ATR-percent regime.
-    VolatilityAtrFilter { atr_period: usize, min_atr_pct: f64, max_atr_pct: f64 },
+    VolatilityAtrFilter {
+        atr_period: usize,
+        min_atr_pct: f64,
+        max_atr_pct: f64,
+    },
     /// Enter when the EMA trend is up and the completed candle breaks the
     /// preceding range by a bounded multiple of ATR.
     BreakoutConfirmation { lookback: usize, buffer_atr: f64 },
     /// Arm on an EMA cross-up, then enter only after a causal pullback to the
     /// fast EMA followed by `confirmation_bars` closes back above it.
-    PullbackRetest { max_wait_bars: usize, tolerance_pct: f64, confirmation_bars: usize },
+    PullbackRetest {
+        max_wait_bars: usize,
+        tolerance_pct: f64,
+        confirmation_bars: usize,
+    },
 }
 
 impl AlternativeEntryFamily {
@@ -74,7 +90,11 @@ impl AlternativeEntryFamily {
 
     pub fn validate(self) -> Result<Self, String> {
         let valid_usize = |name: &str, value: usize, bounds: (usize, usize)| {
-            if bounds.0 <= value && value <= bounds.1 { Ok(()) } else { Err(format!("{name} outside {bounds:?}")) }
+            if bounds.0 <= value && value <= bounds.1 {
+                Ok(())
+            } else {
+                Err(format!("{name} outside {bounds:?}"))
+            }
         };
         let valid_float = |name: &str, value: f64, bounds: (f64, f64)| {
             if value.is_finite() && bounds.0 <= value && value <= bounds.1 {
@@ -84,17 +104,29 @@ impl AlternativeEntryFamily {
             }
         };
         match self {
-            Self::EmaCrossConfirmation { confirm_bars, min_spread_pct } => {
+            Self::EmaCrossConfirmation {
+                confirm_bars,
+                min_spread_pct,
+            } => {
                 valid_usize("confirm_bars", confirm_bars, CONFIRM_BARS_BOUNDS)?;
                 valid_float("min_spread_pct", min_spread_pct, SPREAD_PCT_BOUNDS)?;
             }
-            Self::SlopeRocConfirmation { slope_lookback, min_slope_pct, roc_lookback, min_roc_pct } => {
+            Self::SlopeRocConfirmation {
+                slope_lookback,
+                min_slope_pct,
+                roc_lookback,
+                min_roc_pct,
+            } => {
                 valid_usize("slope_lookback", slope_lookback, SLOPE_LOOKBACK_BOUNDS)?;
                 valid_float("min_slope_pct", min_slope_pct, MIN_SLOPE_PCT_BOUNDS)?;
                 valid_usize("roc_lookback", roc_lookback, ROC_LOOKBACK_BOUNDS)?;
                 valid_float("min_roc_pct", min_roc_pct, MIN_ROC_PCT_BOUNDS)?;
             }
-            Self::VolatilityAtrFilter { atr_period, min_atr_pct, max_atr_pct } => {
+            Self::VolatilityAtrFilter {
+                atr_period,
+                min_atr_pct,
+                max_atr_pct,
+            } => {
                 valid_usize("atr_period", atr_period, ATR_PERIOD_BOUNDS)?;
                 valid_float("min_atr_pct", min_atr_pct, ATR_PCT_BOUNDS)?;
                 valid_float("max_atr_pct", max_atr_pct, ATR_PCT_BOUNDS)?;
@@ -102,14 +134,25 @@ impl AlternativeEntryFamily {
                     return Err("min_atr_pct must not exceed max_atr_pct".into());
                 }
             }
-            Self::BreakoutConfirmation { lookback, buffer_atr } => {
+            Self::BreakoutConfirmation {
+                lookback,
+                buffer_atr,
+            } => {
                 valid_usize("lookback", lookback, BREAKOUT_LOOKBACK_BOUNDS)?;
                 valid_float("buffer_atr", buffer_atr, BREAKOUT_BUFFER_ATR_BOUNDS)?;
             }
-            Self::PullbackRetest { max_wait_bars, tolerance_pct, confirmation_bars } => {
+            Self::PullbackRetest {
+                max_wait_bars,
+                tolerance_pct,
+                confirmation_bars,
+            } => {
                 valid_usize("max_wait_bars", max_wait_bars, PULLBACK_WAIT_BOUNDS)?;
                 valid_float("tolerance_pct", tolerance_pct, RETEST_TOLERANCE_PCT_BOUNDS)?;
-                valid_usize("confirmation_bars", confirmation_bars, RETEST_CONFIRM_BARS_BOUNDS)?;
+                valid_usize(
+                    "confirmation_bars",
+                    confirmation_bars,
+                    RETEST_CONFIRM_BARS_BOUNDS,
+                )?;
             }
         }
         Ok(self)
@@ -169,7 +212,10 @@ impl AlternativeEntrySearchSpace {
         }
     }
 
-    pub fn candidates(self, grid: EmaGridParams) -> Result<Vec<AlternativeEmaGridCandidate>, String> {
+    pub fn candidates(
+        self,
+        grid: EmaGridParams,
+    ) -> Result<Vec<AlternativeEmaGridCandidate>, String> {
         grid.validate()?;
         let dimensions = [
             self.confirm_bars.len(),
@@ -199,7 +245,10 @@ impl AlternativeEntrySearchSpace {
                 AlternativeEntryFamilyKind::EmaCrossConfirmation => {
                     for &confirm_bars in &self.confirm_bars {
                         for &min_spread_pct in &self.min_spread_pct {
-                            entries.push(AlternativeEntryFamily::EmaCrossConfirmation { confirm_bars, min_spread_pct });
+                            entries.push(AlternativeEntryFamily::EmaCrossConfirmation {
+                                confirm_bars,
+                                min_spread_pct,
+                            });
                         }
                     }
                 }
@@ -235,7 +284,10 @@ impl AlternativeEntrySearchSpace {
                 AlternativeEntryFamilyKind::BreakoutConfirmation => {
                     for &lookback in &self.breakout_lookback {
                         for &buffer_atr in &self.breakout_buffer_atr {
-                            entries.push(AlternativeEntryFamily::BreakoutConfirmation { lookback, buffer_atr });
+                            entries.push(AlternativeEntryFamily::BreakoutConfirmation {
+                                lookback,
+                                buffer_atr,
+                            });
                         }
                     }
                 }
@@ -322,8 +374,10 @@ pub fn run_alternative_ema_grid_backtest(
         if pending_entry && i >= score_start && position.is_none() {
             let fill = candles[i].open * (1.0 + slip);
             let unit_margin = fill * (1.0 / leverage + fee_rate);
-            let qty = (cash * candidate.grid.allocation / unit_margin / tr_data::EXECUTION_QTY_STEP).floor()
-                * tr_data::EXECUTION_QTY_STEP;
+            let qty =
+                (cash * candidate.grid.allocation / unit_margin / tr_data::EXECUTION_QTY_STEP)
+                    .floor()
+                    * tr_data::EXECUTION_QTY_STEP;
             if qty > 0.0 {
                 let entry_fee = fill * qty * fee_rate;
                 cash -= fill * qty / leverage + entry_fee;
@@ -365,11 +419,14 @@ pub fn run_alternative_ema_grid_backtest(
                 engine.fill_stop(qty, stop * (1.0 - slip), candles[i].ts);
             } else {
                 while open.qty > 0.0 && open.next_grid <= candidate.grid.grid_count {
-                    let target = open.entry_price * (1.0 + candidate.grid.grid_spacing_pct * open.next_grid as f64);
+                    let target = open.entry_price
+                        * (1.0 + candidate.grid.grid_spacing_pct * open.next_grid as f64);
                     if candles[i].high < target {
                         break;
                     }
-                    let tranche = (open.initial_qty / candidate.grid.grid_count as f64 / tr_data::EXECUTION_QTY_STEP)
+                    let tranche = (open.initial_qty
+                        / candidate.grid.grid_count as f64
+                        / tr_data::EXECUTION_QTY_STEP)
                         .floor()
                         * tr_data::EXECUTION_QTY_STEP;
                     let tranche = tranche.min(open.qty);
@@ -393,12 +450,15 @@ pub fn run_alternative_ema_grid_backtest(
 
                 if open.qty > 0.0 && ema_cross_down(&fast, &slow, i) && !open.cross_down_handled {
                     open.cross_down_handled = true;
-                    let profitable =
-                        candles[i].close / open.entry_price - 1.0 >= candidate.grid.cross_down_take_profit_pct;
+                    let profitable = candles[i].close / open.entry_price - 1.0
+                        >= candidate.grid.cross_down_take_profit_pct;
                     let qty = if profitable {
                         open.qty
                     } else {
-                        (open.initial_qty / candidate.grid.grid_count as f64 / tr_data::EXECUTION_QTY_STEP).floor()
+                        (open.initial_qty
+                            / candidate.grid.grid_count as f64
+                            / tr_data::EXECUTION_QTY_STEP)
+                            .floor()
                             * tr_data::EXECUTION_QTY_STEP
                     }
                     .min(open.qty);
@@ -408,16 +468,29 @@ pub fn run_alternative_ema_grid_backtest(
                             qty,
                             candles[i].close * (1.0 - slip),
                             candles[i].ts,
-                            if profitable { "EMA_CROSS_DOWN_TP" } else { "EMA_CROSS_DOWN_SL" },
+                            if profitable {
+                                "EMA_CROSS_DOWN_TP"
+                            } else {
+                                "EMA_CROSS_DOWN_SL"
+                            },
                             fee_rate,
                             leverage,
                             &mut cash,
                             &mut trades,
                         );
                         if profitable {
-                            engine.fill_tp1(qty, candles[i].close * (1.0 - slip), open.entry_price, candles[i].ts);
+                            engine.fill_tp1(
+                                qty,
+                                candles[i].close * (1.0 - slip),
+                                open.entry_price,
+                                candles[i].ts,
+                            );
                         } else {
-                            engine.fill_grid_partial(qty, candles[i].close * (1.0 - slip), candles[i].ts);
+                            engine.fill_grid_partial(
+                                qty,
+                                candles[i].close * (1.0 - slip),
+                                candles[i].ts,
+                            );
                         }
                     }
                 }
@@ -428,7 +501,8 @@ pub fn run_alternative_ema_grid_backtest(
         }
 
         let current_equity = position.as_ref().map_or(cash, |open| {
-            cash + open.qty * open.entry_price / leverage + open.qty * (candles[i].close - open.entry_price)
+            cash + open.qty * open.entry_price / leverage
+                + open.qty * (candles[i].close - open.entry_price)
         });
         peak_equity = peak_equity.max(current_equity);
         if peak_equity > 0.0 {
@@ -436,7 +510,15 @@ pub fn run_alternative_ema_grid_backtest(
         }
 
         if position.is_none() && i >= score_start && i + 1 < score_end {
-            pending_entry = entry_signal(&candidate.entry, i, candles, &fast, &slow, &atr, &mut entry_state);
+            pending_entry = entry_signal(
+                &candidate.entry,
+                i,
+                candles,
+                &fast,
+                &slow,
+                &atr,
+                &mut entry_state,
+            );
         }
     }
 
@@ -457,9 +539,20 @@ pub fn run_alternative_ema_grid_backtest(
         engine.end_of_data(qty, last.close * (1.0 - slip), last.ts);
     }
 
-    let wins = trades.iter().filter(|trade: &&Trade| trade.net_pnl > 0.0).count();
-    let gross_profit: f64 = trades.iter().filter(|trade| trade.net_pnl > 0.0).map(|trade| trade.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|trade| trade.net_pnl < 0.0).map(|trade| -trade.net_pnl).sum();
+    let wins = trades
+        .iter()
+        .filter(|trade: &&Trade| trade.net_pnl > 0.0)
+        .count();
+    let gross_profit: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl > 0.0)
+        .map(|trade| trade.net_pnl)
+        .sum();
+    let gross_loss: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl < 0.0)
+        .map(|trade| -trade.net_pnl)
+        .sum();
     Ok(BacktestResult {
         symbol: "BTCUSDT".into(),
         interval: 35,
@@ -469,8 +562,16 @@ pub fn run_alternative_ema_grid_backtest(
             ..Default::default()
         },
         total_return_pct: (cash / capital - 1.0) * 100.0,
-        win_rate: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
-        profit_factor: if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 },
+        win_rate: if trades.is_empty() {
+            0.0
+        } else {
+            wins as f64 / trades.len() as f64 * 100.0
+        },
+        profit_factor: if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else {
+            0.0
+        },
         max_drawdown,
         total_trades: trades.len(),
         sharpe: 0.0,
@@ -504,14 +605,23 @@ fn entry_signal(
 ) -> bool {
     let cross_up = ema_cross_up(fast, slow, i);
     match *entry {
-        AlternativeEntryFamily::EmaCrossConfirmation { confirm_bars, min_spread_pct } => {
+        AlternativeEntryFamily::EmaCrossConfirmation {
+            confirm_bars,
+            min_spread_pct,
+        } => {
             if !cross_up || i + 1 < confirm_bars {
                 return false;
             }
             let spread = fast[i] / slow[i] - 1.0;
-            spread >= min_spread_pct && (0..confirm_bars).all(|offset| fast[i - offset] > slow[i - offset])
+            spread >= min_spread_pct
+                && (0..confirm_bars).all(|offset| fast[i - offset] > slow[i - offset])
         }
-        AlternativeEntryFamily::SlopeRocConfirmation { slope_lookback, min_slope_pct, roc_lookback, min_roc_pct } => {
+        AlternativeEntryFamily::SlopeRocConfirmation {
+            slope_lookback,
+            min_slope_pct,
+            roc_lookback,
+            min_roc_pct,
+        } => {
             if !cross_up || i < slope_lookback.max(roc_lookback) {
                 return false;
             }
@@ -519,36 +629,53 @@ fn entry_signal(
             let roc = candles[i].close / candles[i - roc_lookback].close - 1.0;
             slope >= min_slope_pct && roc >= min_roc_pct
         }
-        AlternativeEntryFamily::VolatilityAtrFilter { min_atr_pct, max_atr_pct, .. } => {
-            cross_up && (min_atr_pct..=max_atr_pct).contains(&(atr[i] / candles[i].close))
-        }
-        AlternativeEntryFamily::BreakoutConfirmation { lookback, buffer_atr } => {
+        AlternativeEntryFamily::VolatilityAtrFilter {
+            min_atr_pct,
+            max_atr_pct,
+            ..
+        } => cross_up && (min_atr_pct..=max_atr_pct).contains(&(atr[i] / candles[i].close)),
+        AlternativeEntryFamily::BreakoutConfirmation {
+            lookback,
+            buffer_atr,
+        } => {
             if !fast[i].is_finite() || !slow[i].is_finite() || i < lookback || fast[i] <= slow[i] {
                 return false;
             }
-            let prior_high = candles[i - lookback..i].iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max);
+            let prior_high = candles[i - lookback..i]
+                .iter()
+                .map(|bar| bar.high)
+                .fold(f64::NEG_INFINITY, f64::max);
             candles[i].close > prior_high + buffer_atr * atr[i]
         }
-        AlternativeEntryFamily::PullbackRetest { max_wait_bars, tolerance_pct, confirmation_bars } => {
+        AlternativeEntryFamily::PullbackRetest {
+            max_wait_bars,
+            tolerance_pct,
+            confirmation_bars,
+        } => {
             if cross_up {
                 state.armed_at = Some(i);
                 state.retest_at = None;
                 return false;
             }
-            let Some(armed_at) = state.armed_at else { return false };
+            let Some(armed_at) = state.armed_at else {
+                return false;
+            };
             if i.saturating_sub(armed_at) > max_wait_bars || fast[i] <= slow[i] {
                 state.armed_at = None;
                 state.retest_at = None;
                 return false;
             }
-            let touched_fast =
-                candles[i].low <= fast[i] * (1.0 + tolerance_pct) && candles[i].low >= fast[i] * (1.0 - tolerance_pct);
+            let touched_fast = candles[i].low <= fast[i] * (1.0 + tolerance_pct)
+                && candles[i].low >= fast[i] * (1.0 - tolerance_pct);
             if touched_fast {
                 state.retest_at = Some(i);
             }
-            let Some(retest_at) = state.retest_at else { return false };
+            let Some(retest_at) = state.retest_at else {
+                return false;
+            };
             let confirmed = i >= retest_at + confirmation_bars - 1
-                && (0..confirmation_bars).all(|offset| candles[i - offset].close > fast[i - offset]);
+                && (0..confirmation_bars)
+                    .all(|offset| candles[i - offset].close > fast[i - offset]);
             if confirmed {
                 state.armed_at = None;
                 state.retest_at = None;
@@ -574,7 +701,9 @@ fn atr_series(candles: &[Bar], period: usize) -> Vec<f64> {
     let mut output = Vec::with_capacity(candles.len());
     let mut rolling = Vec::with_capacity(period);
     for (i, candle) in candles.iter().enumerate() {
-        let previous_close = i.checked_sub(1).map_or(candle.close, |index| candles[index].close);
+        let previous_close = i
+            .checked_sub(1)
+            .map_or(candle.close, |index| candles[index].close);
         let true_range = (candle.high - candle.low)
             .max((candle.high - previous_close).abs())
             .max((candle.low - previous_close).abs());
@@ -626,7 +755,11 @@ fn close_tranche(
         gross_pnl: gross,
         costs: entry_fee + exit_fee,
         net_pnl: gross - entry_fee - exit_fee,
-        return_pct: if released > 0.0 { (gross - entry_fee - exit_fee) / released * 100.0 } else { 0.0 },
+        return_pct: if released > 0.0 {
+            (gross - entry_fee - exit_fee) / released * 100.0
+        } else {
+            0.0
+        },
         reason: reason.into(),
         strategy_snapshot: None,
     });
@@ -641,7 +774,14 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, close)| {
-                Bar::new(1_700_000_000 + i as i64 * 2100, *close, *close + 0.5, *close - 0.5, *close, 1.0)
+                Bar::new(
+                    1_700_000_000 + i as i64 * 2100,
+                    *close,
+                    *close + 0.5,
+                    *close - 0.5,
+                    *close,
+                    1.0,
+                )
             })
             .collect()
     }
@@ -685,16 +825,32 @@ mod tests {
         };
         let candidates = space.candidates(grid()).unwrap();
         assert_eq!(candidates.len(), 5);
-        assert!(candidates.iter().all(|candidate| candidate.entry.validate().is_ok()));
-        assert!(candidates.iter().map(|candidate| candidate.entry.kind()).collect::<HashSet<_>>().len() == 5);
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.entry.validate().is_ok())
+        );
+        assert!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.entry.kind())
+                .collect::<HashSet<_>>()
+                .len()
+                == 5
+        );
     }
 
     #[test]
     fn alternative_replay_is_causal_and_uses_next_candle_open() {
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 105.0, 104.0, 106.0, 107.0]);
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 105.0, 104.0, 106.0, 107.0,
+        ]);
         let candidate = AlternativeEmaGridCandidate {
             grid: grid(),
-            entry: AlternativeEntryFamily::EmaCrossConfirmation { confirm_bars: 1, min_spread_pct: 0.0 },
+            entry: AlternativeEntryFamily::EmaCrossConfirmation {
+                confirm_bars: 1,
+                min_spread_pct: 0.0,
+            },
         };
         let mut mutated = source.clone();
         for bar in mutated.iter_mut().skip(7) {
@@ -703,18 +859,28 @@ mod tests {
             bar.low = 9_999.0;
             bar.close = 10_000.0;
         }
-        let original = run_alternative_ema_grid_backtest(&source, &candidate, 10_000.0, 1, 7).unwrap();
-        let changed = run_alternative_ema_grid_backtest(&mutated, &candidate, 10_000.0, 1, 7).unwrap();
-        assert_eq!(original.ending_equity.to_bits(), changed.ending_equity.to_bits());
+        let original =
+            run_alternative_ema_grid_backtest(&source, &candidate, 10_000.0, 1, 7).unwrap();
+        let changed =
+            run_alternative_ema_grid_backtest(&mutated, &candidate, 10_000.0, 1, 7).unwrap();
+        assert_eq!(
+            original.ending_equity.to_bits(),
+            changed.ending_equity.to_bits()
+        );
         if let Some(trade) = original.trades.first() {
-            let entry_index = source.iter().position(|bar| bar.ts.to_string() == trade.entry_time).unwrap();
+            let entry_index = source
+                .iter()
+                .position(|bar| bar.ts.to_string() == trade.entry_time)
+                .unwrap();
             assert!(entry_index > 0);
         }
     }
 
     #[test]
     fn pullback_retest_requires_a_causal_retest_and_confirmation() {
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 102.0, 101.0, 103.0, 105.0, 106.0]);
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 102.0, 101.0, 103.0, 105.0, 106.0,
+        ]);
         let candidate = AlternativeEmaGridCandidate {
             grid: grid(),
             entry: AlternativeEntryFamily::PullbackRetest {
@@ -723,7 +889,14 @@ mod tests {
                 confirmation_bars: 1,
             },
         };
-        let result = run_alternative_ema_grid_backtest(&source, &candidate, 10_000.0, 1, source.len()).unwrap();
-        assert!(result.trades.iter().all(|trade| trade.entry_time.parse::<i64>().unwrap() > source[0].ts));
+        let result =
+            run_alternative_ema_grid_backtest(&source, &candidate, 10_000.0, 1, source.len())
+                .unwrap();
+        assert!(
+            result
+                .trades
+                .iter()
+                .all(|trade| trade.entry_time.parse::<i64>().unwrap() > source[0].ts)
+        );
     }
 }

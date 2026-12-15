@@ -50,7 +50,11 @@ pub fn parse_offline_capability(line: &str) -> Result<NeuralCapabilityRecord, St
         return Err("capability vector dimensions are invalid".into());
     }
     if record.provenance.source_db_sha256.len() != 64
-        || !record.provenance.source_db_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !record
+            .provenance
+            .source_db_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
         || record.provenance.encoder != "NeuralJEPA"
         || record.provenance.target_encoder != "EMA(ContextEncoder)"
     {
@@ -89,7 +93,12 @@ mod tests {
 
     #[test]
     fn rejects_future_available_timestamp_and_nonfinite_values() {
-        assert!(parse_offline_capability(&valid().replace("\"available_ts\":100", "\"available_ts\":101")).is_err());
+        assert!(
+            parse_offline_capability(
+                &valid().replace("\"available_ts\":100", "\"available_ts\":101")
+            )
+            .is_err()
+        );
         assert!(parse_offline_capability(&valid().replace("0.4", "NaN")).is_err());
         assert!(parse_offline_capability(&valid().replace("NeuralJEPA", "unknown")).is_err());
     }

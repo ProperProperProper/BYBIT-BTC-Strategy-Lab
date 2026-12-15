@@ -62,7 +62,9 @@ impl EquationExpr {
         }
         match self {
             Self::Feature(name) if name.is_empty() => Err("equation feature name is empty".into()),
-            Self::Constant(value) if !value.is_finite() => Err("equation constant is not finite".into()),
+            Self::Constant(value) if !value.is_finite() => {
+                Err("equation constant is not finite".into())
+            }
             Self::Lag(inner, n) | Self::Sma(inner, n) | Self::Ema(inner, n) if *n == 0 => {
                 Err("equation window must be positive".into())
             }
@@ -88,7 +90,9 @@ impl EquationRewrite {
             || self.parent_commit.is_empty()
             || self.data_manifest.is_empty()
         {
-            return Err("equation rewrite requires identity, rationale, commit, and manifest".into());
+            return Err(
+                "equation rewrite requires identity, rationale, commit, and manifest".into(),
+            );
         }
         self.entry_long.validate(0)?;
         if let Some(entry_short) = &self.entry_short {
@@ -114,13 +118,19 @@ impl EquationRewrite {
     }
 }
 
-pub fn propose_strategy_hypothesis(cycle: u64, base: &StrategyParams) -> (RegisteredHypothesis, StrategyParams) {
+pub fn propose_strategy_hypothesis(
+    cycle: u64,
+    base: &StrategyParams,
+) -> (RegisteredHypothesis, StrategyParams) {
     let candidates = registered_hypotheses();
     let current = (base.entry_family, base.exit_model);
     let selected = candidates
         .iter()
         .copied()
-        .find(|h| (h.entry, h.exit) != current && h.id == candidates[(cycle as usize) % candidates.len()].id)
+        .find(|h| {
+            (h.entry, h.exit) != current
+                && h.id == candidates[(cycle as usize) % candidates.len()].id
+        })
         .unwrap_or(candidates[0]);
     (selected, apply(selected, base))
 }
@@ -137,7 +147,10 @@ pub struct SharedAgentState {
 impl Default for SharedAgentState {
     fn default() -> Self {
         Self {
-            goals: vec!["Protect paper account".into(), "Improve validated BTCUSDT strategy".into()],
+            goals: vec![
+                "Protect paper account".into(),
+                "Improve validated BTCUSDT strategy".into(),
+            ],
             history: Vec::new(),
             current_focus: AgentTask::ObserveMarket,
             last_owner: AgentKind::Orchestrator,
@@ -177,7 +190,10 @@ impl AgentOrchestrator {
             AgentTask::ObserveMarket
         };
         self.state.current_focus = task.clone();
-        self.state.record(AgentKind::Orchestrator, format!("cycle {} -> {:?}", self.state.cycle, task));
+        self.state.record(
+            AgentKind::Orchestrator,
+            format!("cycle {} -> {:?}", self.state.cycle, task),
+        );
         task
     }
 }
@@ -189,7 +205,10 @@ mod tests {
     #[test]
     fn focus_prioritizes_position_safety() {
         let mut loop_ = AgentOrchestrator::default();
-        assert_eq!(loop_.step(true, true, true), AgentTask::EvaluatePaperExecution);
+        assert_eq!(
+            loop_.step(true, true, true),
+            AgentTask::EvaluatePaperExecution
+        );
         assert_eq!(loop_.step(false, false, false), AgentTask::VerifyCompletion);
         assert!(loop_.state.history.len() == 2);
     }
@@ -198,8 +217,15 @@ mod tests {
     fn hypothesis_agent_changes_strategy_family_not_only_thresholds() {
         let base = StrategyParams::default();
         let (hypothesis, proposal) = propose_strategy_hypothesis(1, &base);
-        assert_ne!((proposal.entry_family, proposal.exit_model), (base.entry_family, base.exit_model));
-        assert!(registered_hypotheses().iter().any(|candidate| candidate.id == hypothesis.id));
+        assert_ne!(
+            (proposal.entry_family, proposal.exit_model),
+            (base.entry_family, base.exit_model)
+        );
+        assert!(
+            registered_hypotheses()
+                .iter()
+                .any(|candidate| candidate.id == hypothesis.id)
+        );
     }
 
     #[test]

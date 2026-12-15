@@ -26,7 +26,9 @@ pub fn validate_loopback_only(addr_str: &str) -> Result<()> {
 
     for scheme in prohibited_schemes {
         if lower.starts_with(scheme) {
-            let msg = format!("⚠️ SECURITY ALERT: Prohibited protocol blocked: '{scheme}' in '{addr_str}'.");
+            let msg = format!(
+                "⚠️ SECURITY ALERT: Prohibited protocol blocked: '{scheme}' in '{addr_str}'."
+            );
             eprintln!("{msg}");
             error!("{msg}");
             bail!(msg);
@@ -46,20 +48,28 @@ pub fn validate_loopback_only(addr_str: &str) -> Result<()> {
         bail!(msg);
     }
 
-    let url_to_parse = if lower.contains("://") { trimmed.to_string() } else { format!("http://{trimmed}") };
+    let url_to_parse = if lower.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
 
-    let parsed_url = reqwest::Url::parse(&url_to_parse)
-        .map_err(|e| anyhow::anyhow!("⚠️ SECURITY ALERT: Malformed target address '{addr_str}': {e}"))?;
+    let parsed_url = reqwest::Url::parse(&url_to_parse).map_err(|e| {
+        anyhow::anyhow!("⚠️ SECURITY ALERT: Malformed target address '{addr_str}': {e}")
+    })?;
 
     if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
-        let msg = format!("⚠️ SECURITY ALERT: URLs containing embedded credentials are blocked: '{addr_str}'");
+        let msg = format!(
+            "⚠️ SECURITY ALERT: URLs containing embedded credentials are blocked: '{addr_str}'"
+        );
         eprintln!("{msg}");
         error!("{msg}");
         bail!(msg);
     }
 
-    let host =
-        parsed_url.host_str().ok_or_else(|| anyhow::anyhow!("⚠️ SECURITY ALERT: Missing host in '{addr_str}'"))?;
+    let host = parsed_url
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("⚠️ SECURITY ALERT: Missing host in '{addr_str}'"))?;
 
     if let Some(p) = parsed_url.port() {
         let prohibited_ports = [20, 21, 22, 23, 25, 465, 587, 110, 995, 143, 993];

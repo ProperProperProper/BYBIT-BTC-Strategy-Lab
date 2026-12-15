@@ -64,8 +64,18 @@ pub fn norm_pdf(x: f64) -> f64 {
 
 /// Price and greeks. `t` is years to expiry, `r` and `q` continuous rates, `vol` annual.
 /// Returns `None` when inputs cannot be priced (expired, zero vol, bad prices).
-pub fn black_scholes(call: bool, spot: f64, strike: f64, t: f64, r: f64, q: f64, vol: f64) -> Option<(f64, Greeks)> {
-    if !(spot > 0.0 && strike > 0.0 && t > 0.0 && vol > 0.0) || !(spot.is_finite() && vol.is_finite()) {
+pub fn black_scholes(
+    call: bool,
+    spot: f64,
+    strike: f64,
+    t: f64,
+    r: f64,
+    q: f64,
+    vol: f64,
+) -> Option<(f64, Greeks)> {
+    if !(spot > 0.0 && strike > 0.0 && t > 0.0 && vol > 0.0)
+        || !(spot.is_finite() && vol.is_finite())
+    {
         return None;
     }
     let sq = vol * t.sqrt();
@@ -93,7 +103,16 @@ pub fn black_scholes(call: bool, spot: f64, strike: f64, t: f64, r: f64, q: f64,
             -strike * t * dr * n2 / 100.0,
         )
     };
-    Some((price, Greeks { delta, gamma, theta: theta_y / 365.0, vega, rho }))
+    Some((
+        price,
+        Greeks {
+            delta,
+            gamma,
+            theta: theta_y / 365.0,
+            vega,
+            rho,
+        },
+    ))
 }
 
 #[cfg(test)]

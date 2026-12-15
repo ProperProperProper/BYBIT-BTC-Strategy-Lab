@@ -8,9 +8,9 @@
 //! next-candle execution, fees, and slippage.
 
 use crate::alternative_grid::{
-    ALT_GRID_SAFETY_EMA_FAST_BOUNDS, ALT_GRID_SAFETY_EMA_SLOW_BOUNDS, AlternativeEntry, AlternativeGridParams,
-    CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode, TrancheSizing,
-    canonical_exit_stack, run_alternative_grid_backtest,
+    ALT_GRID_SAFETY_EMA_FAST_BOUNDS, ALT_GRID_SAFETY_EMA_SLOW_BOUNDS, AlternativeEntry,
+    AlternativeGridParams, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily,
+    RatchetMode, TrancheSizing, canonical_exit_stack, run_alternative_grid_backtest,
 };
 use crate::ema_grid_optimizer::{RESEARCH_WINDOW_35M_CANDLE_COUNT, exact_trailing_five_day_35m};
 use crate::model::BacktestResult;
@@ -23,7 +23,8 @@ use tr_core::Bar;
 /// Randomized research must use the same production strategy cadence as paper
 /// execution. Keep this as an alias rather than a second independently
 /// maintained literal, so a cadence change cannot silently split the paths.
-pub const RANDOMIZED_RESEARCH_INTERVAL_MINUTES: usize = tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES;
+pub const RANDOMIZED_RESEARCH_INTERVAL_MINUTES: usize =
+    tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES;
 pub const RANDOMIZED_RESEARCH_CANDLES: usize = RESEARCH_WINDOW_35M_CANDLE_COUNT;
 pub const RANDOMIZED_RESEARCH_MAX_ATTEMPTS_PER_CANDIDATE: usize = 256;
 
@@ -101,7 +102,10 @@ impl RandomizedResearchBounds {
             ("slope_bars", self.slope_bars),
             ("grid_levels", self.grid_levels),
             ("atr_period", self.atr_period),
-            ("volatility_baseline_period", self.volatility_baseline_period),
+            (
+                "volatility_baseline_period",
+                self.volatility_baseline_period,
+            ),
             ("activation_confirmations", self.activation_confirmations),
             ("exit_hold_bars", self.exit_hold_bars),
         ] {
@@ -114,7 +118,10 @@ impl RandomizedResearchBounds {
             ("slope_min_pct", self.slope_min_pct),
             ("percentage_spacing_pct", self.percentage_spacing_pct),
             ("atr_multiplier", self.atr_multiplier),
-            ("volatility_base_spacing_pct", self.volatility_base_spacing_pct),
+            (
+                "volatility_base_spacing_pct",
+                self.volatility_base_spacing_pct,
+            ),
             ("volatility_factor", self.volatility_factor),
             ("activation_atr_pct", self.activation_atr_pct),
             ("activation_range_pct", self.activation_range_pct),
@@ -132,7 +139,9 @@ impl RandomizedResearchBounds {
             return Err("safety EMA bounds must stay within fast 2..=7 and slow 8..=14".into());
         }
         if self.ema_fast.1 >= self.ema_slow.1 {
-            return Err("safety EMA bounds cannot produce fast < slow for every sampled candidate".into());
+            return Err(
+                "safety EMA bounds cannot produce fast < slow for every sampled candidate".into(),
+            );
         }
         if self.volatility_factor.0 <= 0.0 || self.volatility_factor.1 <= 0.0 {
             return Err("volatility factors must be positive".into());
@@ -264,8 +273,8 @@ pub fn sample_randomized_candidates(
         if candidate.validate_for_promotion().is_err() {
             continue;
         }
-        let key =
-            serde_json::to_string(&candidate).map_err(|error| format!("candidate serialization failed: {error}"))?;
+        let key = serde_json::to_string(&candidate)
+            .map_err(|error| format!("candidate serialization failed: {error}"))?;
         if seen.insert(key) {
             candidates.push(candidate);
         }
@@ -292,7 +301,10 @@ pub fn run_randomized_research(
     let bounds = bounds.validate()?;
     let window = exact_trailing_five_day_35m(candles)?;
     if window.len() != RANDOMIZED_RESEARCH_CANDLES {
-        return Err(format!("randomized research requires exactly {} candles", RANDOMIZED_RESEARCH_CANDLES));
+        return Err(format!(
+            "randomized research requires exactly {} candles",
+            RANDOMIZED_RESEARCH_CANDLES
+        ));
     }
     if window.is_empty() {
         return Err("randomized research window is empty".into());
@@ -314,7 +326,13 @@ pub fn run_randomized_research(
             candidate_index,
             entry_family: entry_family(params.entries.as_slice()),
             grid_family: grid_family(params.construction),
-            exit_family: exit_family(params.exits.first().copied().unwrap_or(GridExitFamily::Ladder)),
+            exit_family: exit_family(
+                params
+                    .exits
+                    .first()
+                    .copied()
+                    .unwrap_or(GridExitFamily::Ladder),
+            ),
             params: params.clone(),
             result,
         });
@@ -364,7 +382,9 @@ pub fn sample_randomized_exit_candidates(
     let mut rng = SplitMix64::new(config.seed);
     let mut result = Vec::with_capacity(config.candidate_count);
     let mut seen = HashSet::new();
-    let attempts = config.candidate_count.saturating_mul(RANDOMIZED_RESEARCH_MAX_ATTEMPTS_PER_CANDIDATE);
+    let attempts = config
+        .candidate_count
+        .saturating_mul(RANDOMIZED_RESEARCH_MAX_ATTEMPTS_PER_CANDIDATE);
     for index in 0..attempts {
         if result.len() == config.candidate_count {
             break;
@@ -398,7 +418,14 @@ pub fn run_randomized_exit_research(
     bounds: RandomizedResearchBounds,
 ) -> Result<RandomizedResearchReport, String> {
     let candidates = sample_randomized_exit_candidates(config, bounds, base)?;
-    let mut report = run_candidates(symbol, candles, config, bounds, candidates, "independent_exit_factorial")?;
+    let mut report = run_candidates(
+        symbol,
+        candles,
+        config,
+        bounds,
+        candidates,
+        "independent_exit_factorial",
+    )?;
     report.kind = "randomized_exit_family_research".into();
     Ok(report)
 }
@@ -433,7 +460,13 @@ fn run_candidates(
             candidate_index,
             entry_family: entry_family(params.entries.as_slice()),
             grid_family: grid_family(params.construction),
-            exit_family: exit_family(params.exits.first().copied().unwrap_or(GridExitFamily::Ladder)),
+            exit_family: exit_family(
+                params
+                    .exits
+                    .first()
+                    .copied()
+                    .unwrap_or(GridExitFamily::Ladder),
+            ),
             params,
             result,
         });
@@ -471,7 +504,10 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
     let mut grouped: std::collections::BTreeMap<String, Vec<&RandomizedCandidateEvaluation>> =
         std::collections::BTreeMap::new();
     for evaluation in evaluations {
-        grouped.entry(evaluation.exit_family.clone()).or_default().push(evaluation);
+        grouped
+            .entry(evaluation.exit_family.clone())
+            .or_default()
+            .push(evaluation);
     }
     let mut rankings: Vec<_> = grouped
         .into_iter()
@@ -479,9 +515,22 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
             let best = values.iter().copied().max_by(|left, right| {
                 randomized_research_score(&left.result)
                     .total_cmp(&randomized_research_score(&right.result))
-                    .then_with(|| left.result.total_return_pct.total_cmp(&right.result.total_return_pct))
-                    .then_with(|| left.result.profit_factor.total_cmp(&right.result.profit_factor))
-                    .then_with(|| right.result.max_drawdown.total_cmp(&left.result.max_drawdown))
+                    .then_with(|| {
+                        left.result
+                            .total_return_pct
+                            .total_cmp(&right.result.total_return_pct)
+                    })
+                    .then_with(|| {
+                        left.result
+                            .profit_factor
+                            .total_cmp(&right.result.profit_factor)
+                    })
+                    .then_with(|| {
+                        right
+                            .result
+                            .max_drawdown
+                            .total_cmp(&left.result.max_drawdown)
+                    })
             })?;
             Some(ExitFamilyRanking {
                 rank: 0,
@@ -505,7 +554,9 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
             .find(|evaluation| evaluation.candidate_index == right.best_candidate_index)
             .map(|evaluation| randomized_research_score(&evaluation.result))
             .unwrap_or(f64::NEG_INFINITY);
-        right_score.total_cmp(&left_score).then_with(|| right.best_return_pct.total_cmp(&left.best_return_pct))
+        right_score
+            .total_cmp(&left_score)
+            .then_with(|| right.best_return_pct.total_cmp(&left.best_return_pct))
     });
     for (rank, item) in rankings.iter_mut().enumerate() {
         item.rank = rank + 1;
@@ -528,15 +579,22 @@ fn randomized_research_score(result: &BacktestResult) -> f64 {
 /// Persist the complete report, including every candidate and its full trade
 /// ledger. Existing files are overwritten only at the explicit path supplied
 /// by the caller; the research example creates unique timestamped paths.
-pub fn persist_randomized_research_report(path: &Path, report: &RandomizedResearchReport) -> Result<(), String> {
+pub fn persist_randomized_research_report(
+    path: &Path,
+    report: &RandomizedResearchReport,
+) -> Result<(), String> {
     if report.metadata.candle_count != RANDOMIZED_RESEARCH_CANDLES
         || report.metadata.unique_candidates != report.evaluations.len()
     {
         return Err("refusing to persist an incomplete randomized research report".into());
     }
-    let parent = path.parent().ok_or_else(|| "report path has no parent directory".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("creating report directory failed: {error}"))?;
-    let bytes = serde_json::to_vec_pretty(report).map_err(|error| format!("serializing report failed: {error}"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "report path has no parent directory".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("creating report directory failed: {error}"))?;
+    let bytes = serde_json::to_vec_pretty(report)
+        .map_err(|error| format!("serializing report failed: {error}"))?;
     fs::write(path, bytes).map_err(|error| format!("writing report failed: {error}"))
 }
 
@@ -560,7 +618,10 @@ fn sample_candidate(
     }
     let construction = match rng.usize(0, 2) {
         0 => GridConstruction::Percentage {
-            spacing_pct: rng.f64(bounds.percentage_spacing_pct.0, bounds.percentage_spacing_pct.1),
+            spacing_pct: rng.f64(
+                bounds.percentage_spacing_pct.0,
+                bounds.percentage_spacing_pct.1,
+            ),
         },
         1 => GridConstruction::AtrSpaced {
             atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
@@ -568,28 +629,39 @@ fn sample_candidate(
         },
         _ => GridConstruction::VolatilityAdaptive {
             atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
-            baseline_period: rng.usize(bounds.volatility_baseline_period.0, bounds.volatility_baseline_period.1),
-            base_spacing_pct: rng.f64(bounds.volatility_base_spacing_pct.0, bounds.volatility_base_spacing_pct.1),
+            baseline_period: rng.usize(
+                bounds.volatility_baseline_period.0,
+                bounds.volatility_baseline_period.1,
+            ),
+            base_spacing_pct: rng.f64(
+                bounds.volatility_base_spacing_pct.0,
+                bounds.volatility_base_spacing_pct.1,
+            ),
             min_factor: rng.f64(bounds.volatility_factor.0, bounds.volatility_factor.1),
             max_factor: rng.f64(bounds.volatility_factor.0, bounds.volatility_factor.1),
         },
     };
     let (min_factor, max_factor) = match construction {
-        GridConstruction::VolatilityAdaptive { min_factor, max_factor, .. } => {
-            (min_factor.min(max_factor), min_factor.max(max_factor))
-        }
+        GridConstruction::VolatilityAdaptive {
+            min_factor,
+            max_factor,
+            ..
+        } => (min_factor.min(max_factor), min_factor.max(max_factor)),
         _ => (0.0, 0.0),
     };
     let construction = match construction {
-        GridConstruction::VolatilityAdaptive { atr_period, baseline_period, base_spacing_pct, .. } => {
-            GridConstruction::VolatilityAdaptive {
-                atr_period,
-                baseline_period,
-                base_spacing_pct,
-                min_factor,
-                max_factor,
-            }
-        }
+        GridConstruction::VolatilityAdaptive {
+            atr_period,
+            baseline_period,
+            base_spacing_pct,
+            ..
+        } => GridConstruction::VolatilityAdaptive {
+            atr_period,
+            baseline_period,
+            base_spacing_pct,
+            min_factor,
+            max_factor,
+        },
         other => other,
     };
     let activation = match rng.usize(0, 2) {
@@ -604,21 +676,39 @@ fn sample_candidate(
             }
         }
         _ => GridActivation::RangeCompression {
-            lookback: rng.usize(bounds.volatility_baseline_period.0, bounds.volatility_baseline_period.1),
+            lookback: rng.usize(
+                bounds.volatility_baseline_period.0,
+                bounds.volatility_baseline_period.1,
+            ),
             max_range_pct: rng.f64(bounds.activation_range_pct.0, bounds.activation_range_pct.1),
             max_atr_pct: rng.f64(bounds.activation_atr_pct.0, bounds.activation_atr_pct.1),
-            confirmations: rng.usize(bounds.activation_confirmations.0, bounds.activation_confirmations.1),
+            confirmations: rng.usize(
+                bounds.activation_confirmations.0,
+                bounds.activation_confirmations.1,
+            ),
         },
     };
     let exits = sample_exit(rng, bounds, ordinal);
-    let safety_ema_fast = rng.usize(bounds.ema_fast.0, bounds.ema_fast.1.min(bounds.ema_slow.1.saturating_sub(1)));
-    let safety_ema_slow = rng.usize(bounds.ema_slow.0.max(safety_ema_fast + 1), bounds.ema_slow.1);
+    let safety_ema_fast = rng.usize(
+        bounds.ema_fast.0,
+        bounds.ema_fast.1.min(bounds.ema_slow.1.saturating_sub(1)),
+    );
+    let safety_ema_slow = rng.usize(
+        bounds.ema_slow.0.max(safety_ema_fast + 1),
+        bounds.ema_slow.1,
+    );
     AlternativeGridParams {
-        allocation: Some(allocation * rng.f64(bounds.allocation_fraction.0, bounds.allocation_fraction.1)),
+        allocation: Some(
+            allocation * rng.f64(bounds.allocation_fraction.0, bounds.allocation_fraction.1),
+        ),
         entries,
         construction,
         levels: rng.usize(bounds.grid_levels.0, bounds.grid_levels.1),
-        sizing: if rng.usize(0, 1) == 0 { TrancheSizing::EqualQuantity } else { TrancheSizing::EqualDollar },
+        sizing: if rng.usize(0, 1) == 0 {
+            TrancheSizing::EqualQuantity
+        } else {
+            TrancheSizing::EqualDollar
+        },
         activation,
         safety_ema_fast,
         safety_ema_slow,
@@ -626,7 +716,10 @@ fn sample_candidate(
     }
 }
 
-fn sample_non_cross_entry(rng: &mut SplitMix64, bounds: RandomizedResearchBounds) -> AlternativeEntry {
+fn sample_non_cross_entry(
+    rng: &mut SplitMix64,
+    bounds: RandomizedResearchBounds,
+) -> AlternativeEntry {
     match rng.usize(0, 2) {
         0 => AlternativeEntry::Breakout {
             lookback: rng.usize(bounds.breakout_lookback.0, bounds.breakout_lookback.1),
@@ -645,7 +738,11 @@ fn sample_non_cross_entry(rng: &mut SplitMix64, bounds: RandomizedResearchBounds
     }
 }
 
-fn sample_exit(rng: &mut SplitMix64, bounds: RandomizedResearchBounds, ordinal: usize) -> GridExitFamily {
+fn sample_exit(
+    rng: &mut SplitMix64,
+    bounds: RandomizedResearchBounds,
+    ordinal: usize,
+) -> GridExitFamily {
     match ordinal % 8 {
         0 => GridExitFamily::Ladder,
         1 => GridExitFamily::CrossDownFull {
@@ -664,7 +761,11 @@ fn sample_exit(rng: &mut SplitMix64, bounds: RandomizedResearchBounds, ordinal: 
             step: rng.f64(0.0001, bounds.percentage_spacing_pct.1.min(0.05)),
             offset: rng.f64(0.0001, bounds.percentage_spacing_pct.1.min(0.05)),
             atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
-            mode: if ordinal.is_multiple_of(2) { RatchetMode::Percentage } else { RatchetMode::Atr },
+            mode: if ordinal.is_multiple_of(2) {
+                RatchetMode::Percentage
+            } else {
+                RatchetMode::Atr
+            },
             cross_down_override: if ordinal.is_multiple_of(3) {
                 CrossDownOverride::FullTakeProfit
             } else {
@@ -711,13 +812,23 @@ fn exit_family(exit: GridExitFamily) -> String {
         GridExitFamily::AtrTrailing { .. } => "atr_trailing",
         GridExitFamily::TimedProfit { .. } => "timed_profit",
         GridExitFamily::Ratchet {
-            mode: RatchetMode::Percentage, cross_down_override: CrossDownOverride::None, ..
+            mode: RatchetMode::Percentage,
+            cross_down_override: CrossDownOverride::None,
+            ..
         } => "ratchet_percentage",
-        GridExitFamily::Ratchet { mode: RatchetMode::Percentage, .. } => "ratchet_percentage_override",
-        GridExitFamily::Ratchet { mode: RatchetMode::Atr, cross_down_override: CrossDownOverride::None, .. } => {
-            "ratchet_atr"
-        }
-        GridExitFamily::Ratchet { mode: RatchetMode::Atr, .. } => "ratchet_atr_override",
+        GridExitFamily::Ratchet {
+            mode: RatchetMode::Percentage,
+            ..
+        } => "ratchet_percentage_override",
+        GridExitFamily::Ratchet {
+            mode: RatchetMode::Atr,
+            cross_down_override: CrossDownOverride::None,
+            ..
+        } => "ratchet_atr",
+        GridExitFamily::Ratchet {
+            mode: RatchetMode::Atr,
+            ..
+        } => "ratchet_atr_override",
     }
     .into()
 }
@@ -778,7 +889,10 @@ mod tests {
 
     #[test]
     fn randomized_research_uses_canonical_production_cadence() {
-        assert_eq!(RANDOMIZED_RESEARCH_INTERVAL_MINUTES, tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES);
+        assert_eq!(
+            RANDOMIZED_RESEARCH_INTERVAL_MINUTES,
+            tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES
+        );
         assert_eq!(RANDOMIZED_RESEARCH_INTERVAL_MINUTES, 35);
     }
     use std::collections::HashSet;
@@ -815,40 +929,69 @@ mod tests {
     #[test]
     fn seeded_sampling_is_reproducible_and_deduplicated() {
         let config = test_config(42, 64);
-        let first = sample_randomized_candidates(config, RandomizedResearchBounds::default()).unwrap();
-        let second = sample_randomized_candidates(config, RandomizedResearchBounds::default()).unwrap();
+        let first =
+            sample_randomized_candidates(config, RandomizedResearchBounds::default()).unwrap();
+        let second =
+            sample_randomized_candidates(config, RandomizedResearchBounds::default()).unwrap();
         assert_eq!(first, second);
-        let keys: HashSet<String> = first.iter().map(|candidate| serde_json::to_string(candidate).unwrap()).collect();
+        let keys: HashSet<String> = first
+            .iter()
+            .map(|candidate| serde_json::to_string(candidate).unwrap())
+            .collect();
         assert_eq!(keys.len(), first.len());
     }
 
     #[test]
     fn randomized_sampling_varies_entry_and_exit_grid_dimensions() {
-        let candidates = sample_randomized_candidates(test_config(7, 96), RandomizedResearchBounds::default()).unwrap();
-        let entries: HashSet<String> =
-            candidates.iter().map(|candidate| serde_json::to_string(&candidate.entries).unwrap()).collect();
-        let constructions: HashSet<String> =
-            candidates.iter().map(|candidate| serde_json::to_string(&candidate.construction).unwrap()).collect();
-        let exits: HashSet<String> =
-            candidates.iter().map(|candidate| serde_json::to_string(&candidate.exits).unwrap()).collect();
-        let levels: HashSet<usize> = candidates.iter().map(|candidate| candidate.levels).collect();
-        let safety_emas: HashSet<(usize, usize)> =
-            candidates.iter().map(|candidate| (candidate.safety_ema_fast, candidate.safety_ema_slow)).collect();
+        let candidates =
+            sample_randomized_candidates(test_config(7, 96), RandomizedResearchBounds::default())
+                .unwrap();
+        let entries: HashSet<String> = candidates
+            .iter()
+            .map(|candidate| serde_json::to_string(&candidate.entries).unwrap())
+            .collect();
+        let constructions: HashSet<String> = candidates
+            .iter()
+            .map(|candidate| serde_json::to_string(&candidate.construction).unwrap())
+            .collect();
+        let exits: HashSet<String> = candidates
+            .iter()
+            .map(|candidate| serde_json::to_string(&candidate.exits).unwrap())
+            .collect();
+        let levels: HashSet<usize> = candidates
+            .iter()
+            .map(|candidate| candidate.levels)
+            .collect();
+        let safety_emas: HashSet<(usize, usize)> = candidates
+            .iter()
+            .map(|candidate| (candidate.safety_ema_fast, candidate.safety_ema_slow))
+            .collect();
         assert!(entries.len() >= 3);
         assert!(constructions.len() >= 3);
         assert!(exits.len() >= 4);
         assert!(levels.len() >= 2);
         assert!(safety_emas.len() >= 2);
-        assert!(candidates.iter().all(|candidate| candidate.safety_ema_fast < candidate.safety_ema_slow));
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.safety_ema_fast < candidate.safety_ema_slow)
+        );
     }
 
     #[test]
     fn candidate_allocations_respect_bounds_and_exit_search_preserves_them() {
         let config = test_config(41, 8);
-        let bounds = RandomizedResearchBounds { allocation_fraction: (0.25, 0.5), ..Default::default() };
+        let bounds = RandomizedResearchBounds {
+            allocation_fraction: (0.25, 0.5),
+            ..Default::default()
+        };
         let candidates = sample_randomized_candidates(config, bounds).unwrap();
         let allocations: Vec<_> = candidates.iter().map(|c| c.allocation.unwrap()).collect();
-        assert!(allocations.iter().all(|a| (0.25 * config.allocation..=0.5 * config.allocation).contains(a)));
+        assert!(
+            allocations
+                .iter()
+                .all(|a| (0.25 * config.allocation..=0.5 * config.allocation).contains(a))
+        );
         assert!(allocations.windows(2).any(|w| w[0] != w[1]));
         assert!(
             sample_randomized_exit_candidates(config, bounds, candidates[0].clone())
@@ -859,7 +1002,10 @@ mod tests {
         assert!(
             sample_randomized_candidates(
                 config,
-                RandomizedResearchBounds { allocation_fraction: (0.5, 0.25), ..bounds }
+                RandomizedResearchBounds {
+                    allocation_fraction: (0.5, 0.25),
+                    ..bounds
+                }
             )
             .is_err()
         );
@@ -869,10 +1015,22 @@ mod tests {
     fn randomized_bounds_reject_ema_lower_bound_escapes() {
         let base = RandomizedResearchBounds::default();
         for bounds in [
-            RandomizedResearchBounds { ema_fast: (1, 7), ..base },
-            RandomizedResearchBounds { ema_fast: (2, 8), ..base },
-            RandomizedResearchBounds { ema_slow: (7, 14), ..base },
-            RandomizedResearchBounds { ema_slow: (8, 15), ..base },
+            RandomizedResearchBounds {
+                ema_fast: (1, 7),
+                ..base
+            },
+            RandomizedResearchBounds {
+                ema_fast: (2, 8),
+                ..base
+            },
+            RandomizedResearchBounds {
+                ema_slow: (7, 14),
+                ..base
+            },
+            RandomizedResearchBounds {
+                ema_slow: (8, 15),
+                ..base
+            },
         ] {
             assert!(sample_randomized_candidates(test_config(99, 1), bounds).is_err());
         }
@@ -880,10 +1038,14 @@ mod tests {
 
     #[test]
     fn randomized_candidates_never_escape_global_safety_ema_contract() {
-        let candidates =
-            sample_randomized_candidates(test_config(123, 256), RandomizedResearchBounds::default()).unwrap();
+        let candidates = sample_randomized_candidates(
+            test_config(123, 256),
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
         assert!(candidates.iter().all(|candidate| {
-            (ALT_GRID_SAFETY_EMA_FAST_BOUNDS.0..=ALT_GRID_SAFETY_EMA_FAST_BOUNDS.1).contains(&candidate.safety_ema_fast)
+            (ALT_GRID_SAFETY_EMA_FAST_BOUNDS.0..=ALT_GRID_SAFETY_EMA_FAST_BOUNDS.1)
+                .contains(&candidate.safety_ema_fast)
                 && (ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.0..=ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.1)
                     .contains(&candidate.safety_ema_slow)
                 && candidate.safety_ema_fast < candidate.safety_ema_slow
@@ -893,21 +1055,35 @@ mod tests {
     #[test]
     fn factorial_sampling_includes_no_ratchet_and_multiple_ratchet_variants() {
         let candidates =
-            sample_randomized_candidates(test_config(17, 16), RandomizedResearchBounds::default()).unwrap();
+            sample_randomized_candidates(test_config(17, 16), RandomizedResearchBounds::default())
+                .unwrap();
         let ratchets: Vec<_> = candidates
             .iter()
             .filter_map(|candidate| match candidate.exits.first().copied()? {
-                GridExitFamily::Ratchet { mode, cross_down_override, .. } => Some((mode, cross_down_override)),
+                GridExitFamily::Ratchet {
+                    mode,
+                    cross_down_override,
+                    ..
+                } => Some((mode, cross_down_override)),
                 _ => None,
             })
             .collect();
+        assert!(candidates.iter().any(|candidate| !matches!(
+            candidate.exits.first(),
+            Some(GridExitFamily::Ratchet { .. })
+        )));
         assert!(
-            candidates.iter().any(|candidate| !matches!(candidate.exits.first(), Some(GridExitFamily::Ratchet { .. })))
+            ratchets
+                .iter()
+                .any(|(mode, _)| *mode == RatchetMode::Percentage)
         );
-        assert!(ratchets.iter().any(|(mode, _)| *mode == RatchetMode::Percentage));
         assert!(ratchets.iter().any(|(mode, _)| *mode == RatchetMode::Atr));
         assert!(ratchets.len() >= 4);
-        assert!(candidates.iter().all(|candidate| candidate.validate().is_ok()));
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.validate().is_ok())
+        );
     }
 
     #[test]
@@ -919,40 +1095,88 @@ mod tests {
             RandomizedResearchBounds::default(),
         )
         .unwrap();
-        assert_eq!(report.metadata.candle_count, RESEARCH_WINDOW_35M_CANDLE_COUNT);
-        assert_eq!(report.metadata.expected_candle_count, RESEARCH_WINDOW_35M_CANDLE_COUNT);
+        assert_eq!(
+            report.metadata.candle_count,
+            RESEARCH_WINDOW_35M_CANDLE_COUNT
+        );
+        assert_eq!(
+            report.metadata.expected_candle_count,
+            RESEARCH_WINDOW_35M_CANDLE_COUNT
+        );
         assert_eq!(report.metadata.unique_candidates, 8);
         assert!(report.metadata.fees_included);
         assert!(report.metadata.shared_order_engine);
-        assert!(report.evaluations.iter().all(|evaluation| evaluation.result.interval == 35));
-        assert!(report.evaluations.iter().any(|evaluation| !evaluation.result.trades.is_empty()));
-        assert!(report.exit_rankings.iter().any(|ranking| ranking.exit_family.starts_with("ratchet")));
+        assert!(
+            report
+                .evaluations
+                .iter()
+                .all(|evaluation| evaluation.result.interval == 35)
+        );
+        assert!(
+            report
+                .evaluations
+                .iter()
+                .any(|evaluation| !evaluation.result.trades.is_empty())
+        );
+        assert!(
+            report
+                .exit_rankings
+                .iter()
+                .any(|ranking| ranking.exit_family.starts_with("ratchet"))
+        );
     }
 
     #[test]
     fn independent_exit_research_keeps_entry_and_grid_fixed() {
-        let base = sample_randomized_candidates(test_config(11, 1), RandomizedResearchBounds::default())
-            .unwrap()
-            .pop()
-            .unwrap();
-        let exits =
-            sample_randomized_exit_candidates(test_config(23, 8), RandomizedResearchBounds::default(), base.clone())
+        let base =
+            sample_randomized_candidates(test_config(11, 1), RandomizedResearchBounds::default())
+                .unwrap()
+                .pop()
                 .unwrap();
-        assert!(exits.iter().all(|candidate| candidate.entries == base.entries));
-        assert!(exits.iter().all(|candidate| candidate.construction == base.construction));
-        assert!(exits.iter().all(|candidate| candidate.activation == base.activation));
-        assert!(exits.iter().all(|candidate| candidate.sizing == base.sizing));
-        assert!(exits.iter().any(|candidate| matches!(candidate.exits.first(), Some(GridExitFamily::Ratchet { .. }))));
-        assert!(exits.iter().any(|candidate| !matches!(candidate.exits.first(), Some(GridExitFamily::Ratchet { .. }))));
+        let exits = sample_randomized_exit_candidates(
+            test_config(23, 8),
+            RandomizedResearchBounds::default(),
+            base.clone(),
+        )
+        .unwrap();
+        assert!(
+            exits
+                .iter()
+                .all(|candidate| candidate.entries == base.entries)
+        );
+        assert!(
+            exits
+                .iter()
+                .all(|candidate| candidate.construction == base.construction)
+        );
+        assert!(
+            exits
+                .iter()
+                .all(|candidate| candidate.activation == base.activation)
+        );
+        assert!(
+            exits
+                .iter()
+                .all(|candidate| candidate.sizing == base.sizing)
+        );
+        assert!(exits.iter().any(|candidate| matches!(
+            candidate.exits.first(),
+            Some(GridExitFamily::Ratchet { .. })
+        )));
+        assert!(exits.iter().any(|candidate| !matches!(
+            candidate.exits.first(),
+            Some(GridExitFamily::Ratchet { .. })
+        )));
     }
 
     #[test]
     fn future_candle_mutation_does_not_change_prior_trade_replay() {
         let source = synthetic_five_days();
-        let candidate = sample_randomized_candidates(test_config(123, 1), RandomizedResearchBounds::default())
-            .unwrap()
-            .pop()
-            .unwrap();
+        let candidate =
+            sample_randomized_candidates(test_config(123, 1), RandomizedResearchBounds::default())
+                .unwrap()
+                .pop()
+                .unwrap();
         let mut changed = source.clone();
         for bar in &mut changed[1_200..] {
             bar.open *= 4.0;
@@ -960,14 +1184,32 @@ mod tests {
             bar.low *= 4.0;
             bar.close *= 4.0;
         }
-        let before =
-            run_alternative_grid_backtest("BTCUSDT", 35, &source, candidate.clone(), 10_000.0, 0.5, 2.0, 0.00055)
-                .unwrap();
-        let after =
-            run_alternative_grid_backtest("BTCUSDT", 35, &changed, candidate, 10_000.0, 0.5, 2.0, 0.00055).unwrap();
+        let before = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            candidate.clone(),
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+        )
+        .unwrap();
+        let after = run_alternative_grid_backtest(
+            "BTCUSDT", 35, &changed, candidate, 10_000.0, 0.5, 2.0, 0.00055,
+        )
+        .unwrap();
         let cutoff = source[1_199].ts.to_string();
-        let before_prefix: Vec<_> = before.trades.iter().filter(|trade| trade.exit_time <= cutoff).collect();
-        let after_prefix: Vec<_> = after.trades.iter().filter(|trade| trade.exit_time <= cutoff).collect();
+        let before_prefix: Vec<_> = before
+            .trades
+            .iter()
+            .filter(|trade| trade.exit_time <= cutoff)
+            .collect();
+        let after_prefix: Vec<_> = after
+            .trades
+            .iter()
+            .filter(|trade| trade.exit_time <= cutoff)
+            .collect();
         assert_eq!(before_prefix.len(), after_prefix.len());
         for (left, right) in before_prefix.iter().zip(after_prefix.iter()) {
             assert_eq!(left.entry_time, right.entry_time);

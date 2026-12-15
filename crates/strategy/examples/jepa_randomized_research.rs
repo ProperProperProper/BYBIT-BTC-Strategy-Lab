@@ -20,17 +20,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(0x5EED_4C7B_2026_0004_u64);
-    let candidate_count =
-        std::env::var("JEPA_RESEARCH_CANDIDATES").ok().and_then(|value| value.parse().ok()).unwrap_or(128_usize);
-    let config =
-        RandomizedResearchConfig { seed, candidate_count, slippage_bps: BACKTEST_SLIPPAGE_BPS, ..Default::default() };
+    let candidate_count = std::env::var("JEPA_RESEARCH_CANDIDATES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(128_usize);
+    let config = RandomizedResearchConfig {
+        seed,
+        candidate_count,
+        slippage_bps: BACKTEST_SLIPPAGE_BPS,
+        ..Default::default()
+    };
     let cache = BarCache::open(runtime_dir().join("bars.sqlite3"))?;
     let cached = cache.load("BTCUSDT", Timeframe::M35, 2_400)?;
     let candles = exact_trailing_five_day_35m(&cached)?;
-    let report = run_randomized_research("BTCUSDT", &candles, config, RandomizedResearchBounds::default())?;
+    let report = run_randomized_research(
+        "BTCUSDT",
+        &candles,
+        config,
+        RandomizedResearchBounds::default(),
+    )?;
     let dir = runtime_dir().join("research");
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("jepa-randomized-{}-{}.json", seed, chrono::Utc::now().timestamp_millis()));
+    let path = dir.join(format!(
+        "jepa-randomized-{}-{}.json",
+        seed,
+        chrono::Utc::now().timestamp_millis()
+    ));
     persist_randomized_research_report(&path, &report)?;
     println!("report={}", path.display());
     println!(

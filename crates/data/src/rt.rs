@@ -55,8 +55,10 @@ pub fn sleep(d: Duration) -> impl Future<Output = ()> + Send {
     send_wrapper::SendWrapper::new(async move {
         let mut timer = Timer(None);
         let promise = js_sys::Promise::new(&mut |resolve, _| {
-            timer.0 = web_sys::window()
-                .and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok());
+            timer.0 = web_sys::window().and_then(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+                    .ok()
+            });
         });
         let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
         timer.0 = None; // it fired
@@ -92,7 +94,10 @@ pub struct Interval {
 }
 
 pub fn interval(period: Duration) -> Interval {
-    Interval { period, next: Instant::now() }
+    Interval {
+        period,
+        next: Instant::now(),
+    }
 }
 
 impl Interval {
@@ -115,7 +120,10 @@ mod tests {
         let mut iv = interval(Duration::from_millis(20));
         let t0 = Instant::now();
         iv.tick().await;
-        assert!(t0.elapsed() < Duration::from_millis(15), "first tick is immediate");
+        assert!(
+            t0.elapsed() < Duration::from_millis(15),
+            "first tick is immediate"
+        );
         iv.tick().await;
         iv.tick().await;
         assert!(t0.elapsed() >= Duration::from_millis(40));
@@ -126,7 +134,10 @@ mod tests {
     async fn timeout_stops_at_the_deadline() {
         assert_eq!(timeout(Duration::from_secs(5), async { 7 }).await, Ok(7));
         let t0 = Instant::now();
-        assert_eq!(timeout(Duration::from_millis(20), std::future::pending::<()>()).await, Err(Elapsed));
+        assert_eq!(
+            timeout(Duration::from_millis(20), std::future::pending::<()>()).await,
+            Err(Elapsed)
+        );
         assert!(t0.elapsed() >= Duration::from_millis(20));
     }
 }

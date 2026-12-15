@@ -8,8 +8,8 @@
 use crate::agents::{EquationExpr, EquationRewrite};
 use crate::equation::EquationContext;
 use crate::exits::{
-    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_stop_fill_price, long_trigger_fill_price,
+    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
+    exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price,
 };
 use crate::jepa::{FEATURE_COUNT, JepaFeatures, JepaRegime, features_at};
 use crate::model::{BacktestResult, StrategyParams, Trade, TradeDirection};
@@ -36,7 +36,9 @@ pub fn run_equation_backtest(
 ) -> Result<BacktestResult, String> {
     rewrite.validate()?;
     if candles.len() < 2 || capital <= 0.0 || !(0.0..=1.0).contains(&allocation) {
-        return Err("equation replay requires candles, positive capital, and bounded allocation".into());
+        return Err(
+            "equation replay requires candles, positive capital, and bounded allocation".into(),
+        );
     }
     let mut cash = capital;
     let mut qty = 0.0;
@@ -52,14 +54,20 @@ pub fn run_equation_backtest(
     let mut peak_equity = capital;
     let mut max_drawdown = 0.0_f64;
     let slip = slippage_bps.max(0.0) / 10_000.0;
-    let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+    let fee_rate = if commission > 0.0 {
+        commission
+    } else {
+        tr_data::TAKER_FEE_RATE
+    };
     let is_short = params.direction == TradeDirection::Short;
     let feature_history = candles
         .iter()
         .enumerate()
         .map(|(index, _)| {
-            features_at(candles, index)
-                .unwrap_or(JepaFeatures { values: [0.0; FEATURE_COUNT], regime: JepaRegime::Unknown })
+            features_at(candles, index).unwrap_or(JepaFeatures {
+                values: [0.0; FEATURE_COUNT],
+                regime: JepaRegime::Unknown,
+            })
         })
         .collect::<Vec<_>>();
     let context = EquationContext::new(&feature_history, candles)?;
@@ -75,11 +83,16 @@ pub fn run_equation_backtest(
         if qty > 0.0 {
             let t = tracker.as_mut().expect("position has risk tracker");
             t.update_extreme(candle.close);
-            let risk = [candle.low, candle.high].into_iter().find_map(|p| t.evaluate_intrabar_exit(p).map(|r| (r, p)));
-            let (risk_reason, risk_price) = risk
-                .map_or((None, None), |(reason, price)| (Some(reason), Some(t.executable_exit_price(reason, price))));
-            let equation_exit =
-                i + 1 >= equation_warmup && context.evaluate_at_completed(&rewrite.exit, i)?.is_sign_positive();
+            let risk = [candle.low, candle.high]
+                .into_iter()
+                .find_map(|p| t.evaluate_intrabar_exit(p).map(|r| (r, p)));
+            let (risk_reason, risk_price) = risk.map_or((None, None), |(reason, price)| {
+                (Some(reason), Some(t.executable_exit_price(reason, price)))
+            });
+            let equation_exit = i + 1 >= equation_warmup
+                && context
+                    .evaluate_at_completed(&rewrite.exit, i)?
+                    .is_sign_positive();
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 entry_price: entry,
                 current_price: risk_price.unwrap_or(candle.close),
@@ -109,7 +122,11 @@ pub fn run_equation_backtest(
                     engine.fill_stop(qty, base, candle.ts);
                 }
                 let exit_price = if reason == "STOP_LOSS" {
-                    if is_short { base * (1.0 + slip) } else { long_stop_fill_price(base, candle.low, slippage_bps) }
+                    if is_short {
+                        base * (1.0 + slip)
+                    } else {
+                        long_stop_fill_price(base, candle.low, slippage_bps)
+                    }
                 } else if reason == "TAKE_PROFIT" {
                     long_trigger_fill_price(base, slippage_bps)
                 } else if is_short {
@@ -118,7 +135,11 @@ pub fn run_equation_backtest(
                     base * (1.0 - slip)
                 };
                 let exit_fee = exit_price * qty * fee_rate;
-                let gross = if is_short { (entry - exit_price) * qty } else { (exit_price - entry) * qty };
+                let gross = if is_short {
+                    (entry - exit_price) * qty
+                } else {
+                    (exit_price - entry) * qty
+                };
                 let (_, costs, net, released, _) = exit_fill_accounting(
                     entry,
                     exit_price,
@@ -138,7 +159,11 @@ pub fn run_equation_backtest(
                     gross_pnl: gross,
                     costs,
                     net_pnl: net,
-                    return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+                    return_pct: if released > 0.0 {
+                        net / released * 100.0
+                    } else {
+                        0.0
+                    },
                     reason: reason.into(),
                     strategy_snapshot: None,
                 });
@@ -151,10 +176,15 @@ pub fn run_equation_backtest(
         }
 
         if qty == 0.0 && execute && i > 0 {
-            let fill = if is_short { candle.open * (1.0 - slip) } else { candle.open * (1.0 + slip) };
+            let fill = if is_short {
+                candle.open * (1.0 - slip)
+            } else {
+                candle.open * (1.0 + slip)
+            };
             let unit = fill * (1.0 / tr_data::ISOLATED_LEVERAGE as f64 + fee_rate);
             let next_qty = if unit > 0.0 {
-                (cash * allocation / unit / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
+                (cash * allocation / unit / tr_data::EXECUTION_QTY_STEP).floor()
+                    * tr_data::EXECUTION_QTY_STEP
             } else {
                 0.0
             };
@@ -167,8 +197,13 @@ pub fn run_equation_backtest(
                 entry_fee = fee;
                 entry_ts = candle.ts;
                 let risk_params = params.clone();
-                tracker =
-                    Some(RiskTracker::new_signed(params.direction, symbol.to_string(), fill, next_qty, risk_params));
+                tracker = Some(RiskTracker::new_signed(
+                    params.direction,
+                    symbol.to_string(),
+                    fill,
+                    next_qty,
+                    risk_params,
+                ));
                 engine.place_signed(
                     params.direction,
                     symbol,
@@ -186,7 +221,11 @@ pub fn run_equation_backtest(
             } else {
                 &rewrite.entry_long
             };
-            if i + 1 >= equation_warmup && context.evaluate_at_completed(entry_expr, i)?.is_sign_positive() {
+            if i + 1 >= equation_warmup
+                && context
+                    .evaluate_at_completed(entry_expr, i)?
+                    .is_sign_positive()
+            {
                 pending = true;
                 pending_ts = Some(candle.ts);
             }
@@ -204,9 +243,17 @@ pub fn run_equation_backtest(
     if qty > 0.0 {
         let last = candles.last().expect("non-empty candles");
         engine.end_of_data(qty, last.close, last.ts);
-        let exit_price = if is_short { last.close * (1.0 + slip) } else { last.close * (1.0 - slip) };
+        let exit_price = if is_short {
+            last.close * (1.0 + slip)
+        } else {
+            last.close * (1.0 - slip)
+        };
         let exit_fee = exit_price * qty * fee_rate;
-        let gross = if is_short { (entry - exit_price) * qty } else { (exit_price - entry) * qty };
+        let gross = if is_short {
+            (entry - exit_price) * qty
+        } else {
+            (exit_price - entry) * qty
+        };
         let (_, costs, net, released, _) = exit_fill_accounting(
             entry,
             exit_price,
@@ -226,7 +273,11 @@ pub fn run_equation_backtest(
             gross_pnl: gross,
             costs,
             net_pnl: net,
-            return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+            return_pct: if released > 0.0 {
+                net / released * 100.0
+            } else {
+                0.0
+            },
             reason: "END_OF_DATA".into(),
             strategy_snapshot: None,
         });
@@ -238,15 +289,31 @@ pub fn run_equation_backtest(
     }
     let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();
     let result_return = (cash / capital - 1.0) * 100.0;
-    let gross_profit: f64 = trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| -t.net_pnl).sum();
+    let gross_profit: f64 = trades
+        .iter()
+        .filter(|t| t.net_pnl > 0.0)
+        .map(|t| t.net_pnl)
+        .sum();
+    let gross_loss: f64 = trades
+        .iter()
+        .filter(|t| t.net_pnl < 0.0)
+        .map(|t| -t.net_pnl)
+        .sum();
     Ok(BacktestResult {
         symbol: symbol.into(),
         interval,
         params: params.clone(),
         total_return_pct: result_return,
-        win_rate: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
-        profit_factor: if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 },
+        win_rate: if trades.is_empty() {
+            0.0
+        } else {
+            wins as f64 / trades.len() as f64 * 100.0
+        },
+        profit_factor: if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else {
+            0.0
+        },
         max_drawdown,
         total_trades: trades.len(),
         sharpe: 0.0,
@@ -261,7 +328,11 @@ fn marked_equity(cash: f64, qty: f64, entry: f64, mark: f64, is_short: bool) -> 
         return cash;
     }
     let margin = entry * qty / tr_data::ISOLATED_LEVERAGE as f64;
-    let unrealised = if is_short { (entry - mark) * qty } else { (mark - entry) * qty };
+    let unrealised = if is_short {
+        (entry - mark) * qty
+    } else {
+        (mark - entry) * qty
+    };
     cash + margin + unrealised
 }
 
@@ -450,20 +521,35 @@ mod tests {
             parent_commit: "t".into(),
             data_manifest: "t".into(),
         };
-        let out =
-            run_equation_backtest(&r, "TEST", 35, &bars, &StrategyParams::default(), 1000.0, 0.5, 0.0, 0.0).unwrap();
+        let out = run_equation_backtest(
+            &r,
+            "TEST",
+            35,
+            &bars,
+            &StrategyParams::default(),
+            1000.0,
+            0.5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
         assert_eq!(out.total_trades, 1);
         assert_eq!(out.trades[0].entry_time, "2");
     }
     #[test]
     fn rolling_and_division_are_safe() {
-        let bars = vec![Bar::new(1, 1.0, 2.0, 0.5, 1.0, 1.0), Bar::new(2, 1.0, 2.0, 0.5, 1.0, 1.0)];
+        let bars = vec![
+            Bar::new(1, 1.0, 2.0, 0.5, 1.0, 1.0),
+            Bar::new(2, 1.0, 2.0, 0.5, 1.0, 1.0),
+        ];
         let features = bars
             .iter()
             .enumerate()
             .map(|(index, _)| {
-                features_at(&bars, index)
-                    .unwrap_or(JepaFeatures { values: [0.0; FEATURE_COUNT], regime: JepaRegime::Unknown })
+                features_at(&bars, index).unwrap_or(JepaFeatures {
+                    values: [0.0; FEATURE_COUNT],
+                    regime: JepaRegime::Unknown,
+                })
             })
             .collect::<Vec<_>>();
         let context = EquationContext::new(&features, &bars).unwrap();
@@ -472,7 +558,10 @@ mod tests {
         assert!(
             context
                 .evaluate_at_completed(
-                    &EquationExpr::Div(Box::new(EquationExpr::Constant(1.0)), Box::new(EquationExpr::Constant(0.0))),
+                    &EquationExpr::Div(
+                        Box::new(EquationExpr::Constant(1.0)),
+                        Box::new(EquationExpr::Constant(0.0))
+                    ),
                     1,
                 )
                 .is_err()
@@ -481,8 +570,13 @@ mod tests {
 
     #[test]
     fn nested_rolling_expression_requires_nested_history() {
-        let expression =
-            EquationExpr::Sma(Box::new(EquationExpr::Lag(Box::new(EquationExpr::Feature("close".into())), 2)), 2);
+        let expression = EquationExpr::Sma(
+            Box::new(EquationExpr::Lag(
+                Box::new(EquationExpr::Feature("close".into())),
+                2,
+            )),
+            2,
+        );
         assert_eq!(expression_history(&expression), 4);
     }
 
@@ -502,9 +596,21 @@ mod tests {
             parent_commit: "test".into(),
             data_manifest: "test".into(),
         };
-        let out =
-            run_equation_backtest(&rewrite, "TEST", 35, &bars, &StrategyParams::default(), 1_000.0, 0.5, 0.0, 0.0)
-                .unwrap();
-        assert!(out.max_drawdown > 0.0, "equation replay must expose open-position drawdown");
+        let out = run_equation_backtest(
+            &rewrite,
+            "TEST",
+            35,
+            &bars,
+            &StrategyParams::default(),
+            1_000.0,
+            0.5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert!(
+            out.max_drawdown > 0.0,
+            "equation replay must expose open-position drawdown"
+        );
     }
 }

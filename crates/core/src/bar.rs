@@ -13,16 +13,27 @@ pub fn utc_to_sydney_time(ts: i64) -> Option<DateTime<FixedOffset>> {
     // April first Sunday: DST ends (AEDT UTC+11 -> AEST UTC+10) at 03:00 AEDT (16:00 UTC Saturday)
     let april_first = NaiveDate::from_ymd_opt(year, 4, 1)?.and_hms_opt(0, 0, 0)?;
     let apr_weekday = april_first.weekday().num_days_from_sunday();
-    let first_sunday_apr = if apr_weekday == 0 { 1 } else { 1 + (7 - apr_weekday) };
+    let first_sunday_apr = if apr_weekday == 0 {
+        1
+    } else {
+        1 + (7 - apr_weekday)
+    };
     let dst_end_naive = NaiveDate::from_ymd_opt(year, 4, first_sunday_apr)?.and_hms_opt(3, 0, 0)?;
-    let dst_end = DateTime::<Utc>::from_naive_utc_and_offset(dst_end_naive, Utc).timestamp() - 11 * 3600;
+    let dst_end =
+        DateTime::<Utc>::from_naive_utc_and_offset(dst_end_naive, Utc).timestamp() - 11 * 3600;
 
     // October first Sunday: DST begins (AEST UTC+10 -> AEDT UTC+11) at 02:00 AEST (16:00 UTC Saturday)
     let oct_first = NaiveDate::from_ymd_opt(year, 10, 1)?.and_hms_opt(0, 0, 0)?;
     let oct_weekday = oct_first.weekday().num_days_from_sunday();
-    let first_sunday_oct = if oct_weekday == 0 { 1 } else { 1 + (7 - oct_weekday) };
-    let dst_start_naive = NaiveDate::from_ymd_opt(year, 10, first_sunday_oct)?.and_hms_opt(2, 0, 0)?;
-    let dst_start = DateTime::<Utc>::from_naive_utc_and_offset(dst_start_naive, Utc).timestamp() - 10 * 3600;
+    let first_sunday_oct = if oct_weekday == 0 {
+        1
+    } else {
+        1 + (7 - oct_weekday)
+    };
+    let dst_start_naive =
+        NaiveDate::from_ymd_opt(year, 10, first_sunday_oct)?.and_hms_opt(2, 0, 0)?;
+    let dst_start =
+        DateTime::<Utc>::from_naive_utc_and_offset(dst_start_naive, Utc).timestamp() - 10 * 3600;
 
     let offset_seconds = if ts < dst_end || ts >= dst_start {
         11 * 3600 // AEDT (UTC+11)
@@ -128,7 +139,8 @@ pub fn session_holiday_name(date: NaiveDate) -> Option<&'static str> {
     if month == 12
         && (day == 26
             || ((day == 27 || day == 28)
-                && (date.weekday() == chrono::Weekday::Mon || date.weekday() == chrono::Weekday::Tue)))
+                && (date.weekday() == chrono::Weekday::Mon
+                    || date.weekday() == chrono::Weekday::Tue)))
     {
         return Some("Boxing Day");
     }
@@ -176,19 +188,25 @@ pub fn group_sessions_by_week(bars: &[Bar]) -> Vec<WeeklySessionBlock> {
         bars.to_vec()
     };
 
-    let mut by_week: std::collections::BTreeMap<(i32, u32), Vec<Bar>> = std::collections::BTreeMap::new();
+    let mut by_week: std::collections::BTreeMap<(i32, u32), Vec<Bar>> =
+        std::collections::BTreeMap::new();
     for b in daily_bars {
         if let Some(syd) = utc_to_sydney_time(b.ts) {
             let iso_week = syd.iso_week();
-            by_week.entry((iso_week.year(), iso_week.week())).or_default().push(b);
+            by_week
+                .entry((iso_week.year(), iso_week.week()))
+                .or_default()
+                .push(b);
         }
     }
 
     let mut blocks = Vec::with_capacity(by_week.len());
     for ((iso_year, iso_week), mut week_bars) in by_week {
         week_bars.sort_by_key(|b| b.ts);
-        let mon = NaiveDate::from_isoywd_opt(iso_year, iso_week, chrono::Weekday::Mon).unwrap_or_default();
-        let fri = NaiveDate::from_isoywd_opt(iso_year, iso_week, chrono::Weekday::Fri).unwrap_or_default();
+        let mon = NaiveDate::from_isoywd_opt(iso_year, iso_week, chrono::Weekday::Mon)
+            .unwrap_or_default();
+        let fri = NaiveDate::from_isoywd_opt(iso_year, iso_week, chrono::Weekday::Fri)
+            .unwrap_or_default();
 
         let mut holidays = Vec::new();
         let mut cur = mon;
@@ -281,7 +299,14 @@ pub fn group_candles_by_date(bars: &[Bar]) -> Vec<Bar> {
             continue;
         }
 
-        out.push(Bar { ts: bucket_utc, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume });
+        out.push(Bar {
+            ts: bucket_utc,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+        });
     }
 
     out
@@ -308,7 +333,8 @@ pub fn aggregate_custom_daily(bars: &[Bar]) -> Vec<Bar> {
 
     let clean_bars = group_candles_by_date(bars);
 
-    let mut by_date: std::collections::BTreeMap<NaiveDate, Vec<Bar>> = std::collections::BTreeMap::new();
+    let mut by_date: std::collections::BTreeMap<NaiveDate, Vec<Bar>> =
+        std::collections::BTreeMap::new();
     for b in clean_bars {
         if let Some(syd) = utc_to_sydney_time(b.ts) {
             let date = syd.date_naive();
@@ -357,13 +383,22 @@ pub fn aggregate_custom_daily(bars: &[Bar]) -> Vec<Bar> {
 
         // Canonical 10:00 AM Sydney session open timestamp for this trading date
         let session_open_ts = if let Some(syd_10am) = _date.and_hms_opt(10, 0, 0) {
-            let offset_sec = utc_to_sydney_time(first.ts).map(|s| s.offset().local_minus_utc()).unwrap_or(11 * 3600);
+            let offset_sec = utc_to_sydney_time(first.ts)
+                .map(|s| s.offset().local_minus_utc())
+                .unwrap_or(11 * 3600);
             syd_10am.and_utc().timestamp() - offset_sec as i64
         } else {
             first.ts
         };
 
-        custom_daily.push(Bar { ts: session_open_ts, open, high, low, close, volume });
+        custom_daily.push(Bar {
+            ts: session_open_ts,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
     }
 
     custom_daily
@@ -382,7 +417,14 @@ pub struct Bar {
 
 impl Bar {
     pub fn new(ts: i64, open: f64, high: f64, low: f64, close: f64, volume: f64) -> Self {
-        Self { ts, open, high, low, close, volume }
+        Self {
+            ts,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        }
     }
 
     /// Typical price (high + low + close) / 3, used by VWAP.
@@ -415,7 +457,11 @@ pub struct Series {
 
 impl Series {
     pub fn new(symbol: impl Into<String>, timeframe: Timeframe, bars: Vec<Bar>) -> Self {
-        let mut s = Self { symbol: symbol.into(), timeframe, bars };
+        let mut s = Self {
+            symbol: symbol.into(),
+            timeframe,
+            bars,
+        };
         s.normalize();
         s
     }
@@ -549,7 +595,11 @@ mod tests {
 
     #[test]
     fn normalize_sorts_and_dedups() {
-        let s = Series::new("X", Timeframe::M1, vec![b(3, 3.0), b(1, 1.0), b(3, 30.0), b(2, 2.0)]);
+        let s = Series::new(
+            "X",
+            Timeframe::M1,
+            vec![b(3, 3.0), b(1, 1.0), b(3, 30.0), b(2, 2.0)],
+        );
         let ts: Vec<_> = s.bars.iter().map(|b| (b.ts, b.close)).collect();
         assert_eq!(ts, vec![(1, 1.0), (2, 2.0), (3, 30.0)]);
     }
@@ -557,19 +607,43 @@ mod tests {
     #[test]
     fn live_updates() {
         let mut v = vec![Bar::new(60, 10.0, 11.0, 9.0, 10.5, 100.0)];
-        assert!(Series::apply_live(&mut v, Bar::new(60, 10.4, 12.0, 10.0, 11.5, 40.0)));
+        assert!(Series::apply_live(
+            &mut v,
+            Bar::new(60, 10.4, 12.0, 10.0, 11.5, 40.0)
+        ));
         assert_eq!(v[0], Bar::new(60, 10.0, 12.0, 9.0, 11.5, 100.0));
-        assert!(!Series::apply_live(&mut v, Bar::new(0, 1.0, 1.0, 1.0, 1.0, 1.0)));
-        assert!(Series::apply_live(&mut v, Bar::new(120, 11.5, 11.6, 11.4, 11.6, 5.0)));
+        assert!(!Series::apply_live(
+            &mut v,
+            Bar::new(0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        ));
+        assert!(Series::apply_live(
+            &mut v,
+            Bar::new(120, 11.5, 11.6, 11.4, 11.6, 5.0)
+        ));
         assert_eq!(v.len(), 2);
         // A feed backfilling after an outage: a missing period is inserted, an older bar it
         // still holds is completed, and nothing older than the series is added.
-        assert!(Series::apply_live(&mut v, Bar::new(240, 12.0, 12.0, 12.0, 12.0, 1.0)));
-        assert!(Series::apply_live(&mut v, Bar::new(180, 11.6, 11.9, 11.5, 11.8, 7.0)));
-        assert!(Series::apply_live(&mut v, Bar::new(120, 11.5, 11.7, 11.4, 11.65, 6.0)));
-        assert_eq!(v.iter().map(|b| b.ts).collect::<Vec<_>>(), [60, 120, 180, 240]);
+        assert!(Series::apply_live(
+            &mut v,
+            Bar::new(240, 12.0, 12.0, 12.0, 12.0, 1.0)
+        ));
+        assert!(Series::apply_live(
+            &mut v,
+            Bar::new(180, 11.6, 11.9, 11.5, 11.8, 7.0)
+        ));
+        assert!(Series::apply_live(
+            &mut v,
+            Bar::new(120, 11.5, 11.7, 11.4, 11.65, 6.0)
+        ));
+        assert_eq!(
+            v.iter().map(|b| b.ts).collect::<Vec<_>>(),
+            [60, 120, 180, 240]
+        );
         assert_eq!((v[1].high, v[1].close, v[1].volume), (11.7, 11.65, 6.0));
-        assert!(!Series::apply_live(&mut v, Bar::new(180, 11.6, 11.9, 11.5, 11.8, 7.0)), "no change");
+        assert!(
+            !Series::apply_live(&mut v, Bar::new(180, 11.6, 11.9, 11.5, 11.8, 7.0)),
+            "no change"
+        );
     }
 
     #[test]
@@ -596,10 +670,17 @@ mod tests {
         ];
 
         let grouped = group_candles_by_date(&raw);
-        assert_eq!(grouped.len(), 7, "Delayed 16:12 print must be deliberately excluded");
+        assert_eq!(
+            grouped.len(),
+            7,
+            "Delayed 16:12 print must be deliberately excluded"
+        );
         let last_bar = grouped.last().unwrap();
         assert_eq!(last_bar.ts, ts_1600);
-        assert_eq!(last_bar.close, 53.60, "Close must remain at 16:00 close without absorbing delayed auction print");
+        assert_eq!(
+            last_bar.close, 53.60,
+            "Close must remain at 16:00 close without absorbing delayed auction print"
+        );
         assert_eq!(last_bar.high, 53.75);
         assert_eq!(last_bar.volume, 1000.0);
     }
@@ -632,9 +713,16 @@ mod tests {
             Bar::new(sat_ts, 53.60, 53.85, 53.55, 53.80, 200.0),
         ];
         let grouped = group_candles_by_date(&raw);
-        assert_eq!(grouped.len(), 1, "Weekend delayed tick must be deliberately excluded and never absorbed");
+        assert_eq!(
+            grouped.len(),
+            1,
+            "Weekend delayed tick must be deliberately excluded and never absorbed"
+        );
         assert_eq!(grouped[0].ts, fri_ts);
-        assert_eq!(grouped[0].close, 53.60, "Friday close must remain unpolluted");
+        assert_eq!(
+            grouped[0].close, 53.60,
+            "Friday close must remain unpolluted"
+        );
     }
 
     #[test]
@@ -648,7 +736,11 @@ mod tests {
         let live_1400 = Bar::new(ts_1400, 54.00, 55.20, 53.40, 55.10, 8000.0);
         let changed = Series::apply_live_for(Timeframe::CustomDaily, &mut bars, live_1400);
         assert!(changed);
-        assert_eq!(bars.len(), 1, "Custom daily must absorb intraday update without adding extra bar");
+        assert_eq!(
+            bars.len(),
+            1,
+            "Custom daily must absorb intraday update without adding extra bar"
+        );
         assert_eq!(bars[0].ts, ts_1000);
         assert_eq!(bars[0].open, 53.67);
         assert_eq!(bars[0].high, 55.20);
@@ -659,9 +751,16 @@ mod tests {
         // Live quote at 16:15 Sydney closing auction print (1795756500)
         let ts_1615 = 1795756500;
         let auction_live = Bar::new(ts_1615, 55.10, 55.90, 54.90, 55.80, 12000.0);
-        let changed_auction = Series::apply_live_for(Timeframe::CustomDaily, &mut bars, auction_live);
-        assert!(!changed_auction, "Custom Daily must strictly ignore 16:00 closing auction prints");
-        assert_eq!(bars[0].close, 55.10, "Close must remain at 15:00 second-last candle");
+        let changed_auction =
+            Series::apply_live_for(Timeframe::CustomDaily, &mut bars, auction_live);
+        assert!(
+            !changed_auction,
+            "Custom Daily must strictly ignore 16:00 closing auction prints"
+        );
+        assert_eq!(
+            bars[0].close, 55.10,
+            "Close must remain at 15:00 second-last candle"
+        );
         assert_eq!(bars[0].high, 55.20);
     }
 
@@ -684,7 +783,10 @@ mod tests {
             "Monday pre-market delay must be deliberately excluded (never absorbed into Friday nor Monday)"
         );
         assert_eq!(grouped[0].ts, fri_1600);
-        assert_eq!(grouped[0].close, 53.60, "Friday close must remain unpolluted");
+        assert_eq!(
+            grouped[0].close, 53.60,
+            "Friday close must remain unpolluted"
+        );
     }
 
     #[test]
@@ -722,15 +824,31 @@ mod tests {
         ];
 
         let daily_bars = aggregate_custom_daily(&hourly_bars);
-        assert_eq!(daily_bars.len(), 1, "Exactly 1 custom daily candle generated for the date");
+        assert_eq!(
+            daily_bars.len(),
+            1,
+            "Exactly 1 custom daily candle generated for the date"
+        );
 
         let cd = &daily_bars[0];
         assert_eq!(cd.ts, ts_1000, "Timestamp must be session open (10:00 AM)");
         assert_eq!(cd.open, 53.67, "Open must be 10:00 AM candle open");
-        assert_eq!(cd.high, 54.80, "High must be max of 10:00-15:00 (ignoring 16:00 high 56.30)");
-        assert_eq!(cd.low, 52.82, "Low must be min of 10:00-15:00 (ignoring 16:00 low 52.00)");
-        assert_eq!(cd.close, 53.61, "Close must be 15:00 PM candle close (ignoring 16:00 close 53.87)");
-        assert_eq!(cd.volume, 6000.0, "Volume must be sum of 10:00-15:00 (ignoring 16:00 volume 5000.0)");
+        assert_eq!(
+            cd.high, 54.80,
+            "High must be max of 10:00-15:00 (ignoring 16:00 high 56.30)"
+        );
+        assert_eq!(
+            cd.low, 52.82,
+            "Low must be min of 10:00-15:00 (ignoring 16:00 low 52.00)"
+        );
+        assert_eq!(
+            cd.close, 53.61,
+            "Close must be 15:00 PM candle close (ignoring 16:00 close 53.87)"
+        );
+        assert_eq!(
+            cd.volume, 6000.0,
+            "Volume must be sum of 10:00-15:00 (ignoring 16:00 volume 5000.0)"
+        );
     }
 
     #[test]

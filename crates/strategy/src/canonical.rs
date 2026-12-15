@@ -1,14 +1,16 @@
 //! Single deterministic replay contract for JEPA, staged backtests and paper.
 
 use crate::alternative_grid::{
-    AlternativeGridEvent, AlternativeGridOpenPosition, AlternativeGridParams, run_alternative_grid_event_stream_range,
+    AlternativeGridEvent, AlternativeGridOpenPosition, AlternativeGridParams,
+    run_alternative_grid_event_stream_range,
 };
 use crate::model::BacktestResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tr_core::Bar;
 
-pub const SOURCE_ONE_MINUTE_BARS: usize = (WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY_FIVE_MINUTE_BARS) * 35;
+pub const SOURCE_ONE_MINUTE_BARS: usize =
+    (WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY_FIVE_MINUTE_BARS) * 35;
 /// Extra source bars retained by live ingestion so the newest source bucket
 /// may still be forming while the replay window contains 2,056 completed 35m
 /// candles. Without this margin, an exact-length cache produces only 2,055
@@ -133,17 +135,26 @@ pub fn replay(
             || bar.low > bar.open.min(bar.close).min(bar.high)
             || bar.volume < 0.0
     }) {
-        return Err("canonical replay requires valid chronological completed 35-minute candles".into());
+        return Err(
+            "canonical replay requires valid chronological completed 35-minute candles".into(),
+        );
     }
-    if range.score_start < 1 || range.score_start >= range.score_end || range.score_end > candles.len() {
+    if range.score_start < 1
+        || range.score_start >= range.score_end
+        || range.score_end > candles.len()
+    {
         return Err("canonical replay received an invalid score range".into());
     }
     if candles.len() > SOURCE_ONE_MINUTE_BARS * 2 {
         return Err("canonical replay received unbounded history".into());
     }
-    let score_start = range.activation_ts.map_or(range.score_start, |activation_ts| {
-        range.score_start.max(candles.partition_point(|bar| bar.ts < activation_ts))
-    });
+    let score_start = range
+        .activation_ts
+        .map_or(range.score_start, |activation_ts| {
+            range
+                .score_start
+                .max(candles.partition_point(|bar| bar.ts < activation_ts))
+        });
     if score_start >= range.score_end {
         return Err("canonical replay activation is outside the scored range".into());
     }
@@ -176,7 +187,10 @@ pub fn replay(
         spec,
         // Persist the effective activation-adjusted range so provenance and
         // downstream parity consumers describe the candles actually replayed.
-        range: ReplayRange { score_start, ..range },
+        range: ReplayRange {
+            score_start,
+            ..range
+        },
         result: raw.result,
         event_hash: hash(&events),
         final_state_hash: hash(&final_state),
@@ -199,14 +213,25 @@ mod tests {
         (0..80)
             .map(|i| {
                 let c = 100.0 + (i as f64 * 0.07).sin() * 2.0 + i as f64 * 0.03;
-                Bar { ts: i * 2100, open: c, high: c + 0.4, low: c - 0.4, close: c, volume: 10.0 }
+                Bar {
+                    ts: i * 2100,
+                    open: c,
+                    high: c + 0.4,
+                    low: c - 0.4,
+                    close: c,
+                    volume: 10.0,
+                }
             })
             .collect()
     }
     #[test]
     fn hashes_are_deterministic_and_self_consistent() {
         let b = bars();
-        let r = ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None };
+        let r = ReplayRange {
+            score_start: 1,
+            score_end: b.len(),
+            activation_ts: None,
+        };
         let a = replay(
             "BTCUSDT",
             &b,
@@ -235,7 +260,11 @@ mod tests {
             0.95,
             2.0,
             0.0006,
-            ReplayRange { score_start: 1, score_end: b.len(), activation_ts: Some(b[40].ts) },
+            ReplayRange {
+                score_start: 1,
+                score_end: b.len(),
+                activation_ts: Some(b[40].ts),
+            },
         )
         .unwrap();
         assert!(r.events.iter().all(|e| e.timestamp >= b[40].ts));
@@ -247,7 +276,11 @@ mod tests {
             0.95,
             2.0,
             0.0006,
-            ReplayRange { score_start: 40, score_end: b.len(), activation_ts: None },
+            ReplayRange {
+                score_start: 40,
+                score_end: b.len(),
+                activation_ts: None,
+            },
         )
         .unwrap();
         assert_eq!(r.event_hash, baseline.event_hash);
@@ -266,7 +299,11 @@ mod tests {
                 0.95,
                 2.0,
                 0.0006,
-                ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None }
+                ReplayRange {
+                    score_start: 1,
+                    score_end: b.len(),
+                    activation_ts: None
+                }
             )
             .is_err()
         );
@@ -279,7 +316,11 @@ mod tests {
                 0.95,
                 f64::NAN,
                 0.0006,
-                ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None }
+                ReplayRange {
+                    score_start: 1,
+                    score_end: b.len(),
+                    activation_ts: None
+                }
             )
             .is_err()
         );
@@ -293,7 +334,11 @@ mod tests {
                 0.95,
                 2.0,
                 0.0006,
-                ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None }
+                ReplayRange {
+                    score_start: 1,
+                    score_end: b.len(),
+                    activation_ts: None
+                }
             )
             .is_err()
         );
@@ -303,23 +348,31 @@ mod tests {
     fn paper_adapter_matches_canonical_event_and_final_state_hashes() {
         let b = bars();
         let params = AlternativeGridParams::default();
-        let range = ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None };
-        let research = crate::alternative_grid::run_alternative_grid_event_stream_range_incremental(
-            "BTCUSDT",
-            35,
-            &b,
-            params.clone(),
-            1_000.0,
-            0.95,
-            2.0,
-            0.0006,
-            range.score_start,
-            range.score_end,
+        let range = ReplayRange {
+            score_start: 1,
+            score_end: b.len(),
+            activation_ts: None,
+        };
+        let research =
+            crate::alternative_grid::run_alternative_grid_event_stream_range_incremental(
+                "BTCUSDT",
+                35,
+                &b,
+                params.clone(),
+                1_000.0,
+                0.95,
+                2.0,
+                0.0006,
+                range.score_start,
+                range.score_end,
+            )
+            .unwrap();
+        let mut paper = crate::alternative_paper::AlternativePaperAdapter::new(
+            params, 1_000.0, 0.95, 2.0, 0.0006,
         )
         .unwrap();
-        let mut paper =
-            crate::alternative_paper::AlternativePaperAdapter::new(params, 1_000.0, 0.95, 2.0, 0.0006).unwrap();
-        let (paper_events, paper_position) = paper.on_completed_event_stream("BTCUSDT", &b).unwrap();
+        let (paper_events, paper_position) =
+            paper.on_completed_event_stream("BTCUSDT", &b).unwrap();
         assert_eq!(event_hash(&research.events), event_hash(&paper_events));
         let paper_state = FinalState {
             open_position: paper_position.as_ref().map(Into::into),
@@ -335,6 +388,9 @@ mod tests {
             total_fees: research.events.iter().map(|event| event.fee).sum(),
             event_count: research.events.len(),
         };
-        assert_eq!(final_state_hash(&research_state), final_state_hash(&paper_state));
+        assert_eq!(
+            final_state_hash(&research_state),
+            final_state_hash(&paper_state)
+        );
     }
 }

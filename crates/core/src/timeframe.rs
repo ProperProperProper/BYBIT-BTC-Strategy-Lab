@@ -7,7 +7,9 @@ use crate::Bar;
 
 /// Chart intervals supported by the terminal.
 /// Note: `M1..=M9` MUST remain variants 0..=8 to keep wire serialization tags stable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
 pub enum Timeframe {
     #[default]
     M1,
@@ -289,7 +291,8 @@ impl Timeframe {
                 if let Some(syd) = crate::bar::utc_to_sydney_time(ts) {
                     let date = syd.date_naive();
                     if let Some(syd_10am) = date.and_hms_opt(10, 0, 0) {
-                        return syd_10am.and_utc().timestamp() - syd.offset().local_minus_utc() as i64;
+                        return syd_10am.and_utc().timestamp()
+                            - syd.offset().local_minus_utc() as i64;
                     }
                 }
                 ts.div_euclid(self.seconds()) * self.seconds()
@@ -336,14 +339,22 @@ impl FromStr for Timeframe {
     /// Accepts interval spellings: `1h`, `60m`, `1m`..`9m`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let t = s.trim().to_ascii_lowercase();
-        let numeric = t.strip_suffix("min").or_else(|| t.strip_suffix('m')).and_then(|v| v.parse::<usize>().ok());
-        if let Some(minutes) =
-            numeric.and_then(|m| Timeframe::ALL.iter().copied().find(|tf| tf.minutes() as usize == m))
-        {
+        let numeric = t
+            .strip_suffix("min")
+            .or_else(|| t.strip_suffix('m'))
+            .and_then(|v| v.parse::<usize>().ok());
+        if let Some(minutes) = numeric.and_then(|m| {
+            Timeframe::ALL
+                .iter()
+                .copied()
+                .find(|tf| tf.minutes() as usize == m)
+        }) {
             return Ok(minutes);
         }
         match t.as_str() {
-            "custom daily" | "customdaily" | "cdaily" | "cd" | "1d" | "d" | "daily" => Ok(Timeframe::CustomDaily),
+            "custom daily" | "customdaily" | "cdaily" | "cd" | "1d" | "d" | "daily" => {
+                Ok(Timeframe::CustomDaily)
+            }
             "1h" | "60m" | "60" | "h" | "1hour" | "1hr" | "h1" => Ok(Timeframe::H1),
             "6h" | "360m" | "360" | "6hour" | "6hr" | "h6" => Ok(Timeframe::H6),
             "1" | "1m" | "1min" => Ok(Timeframe::M1),
@@ -409,8 +420,18 @@ mod tests {
 
     #[test]
     fn resample_1min_to_3min() {
-        let bars: Vec<Bar> =
-            (0..9).map(|i| Bar::new(i * 60, i as f64, i as f64 + 1.0, i as f64 - 1.0, i as f64 + 0.5, 10.0)).collect();
+        let bars: Vec<Bar> = (0..9)
+            .map(|i| {
+                Bar::new(
+                    i * 60,
+                    i as f64,
+                    i as f64 + 1.0,
+                    i as f64 - 1.0,
+                    i as f64 + 0.5,
+                    10.0,
+                )
+            })
+            .collect();
         let resampled = Timeframe::M3.resample(&bars);
         assert_eq!(resampled.len(), 3);
         assert_eq!(resampled[0].ts, 0);

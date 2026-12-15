@@ -23,8 +23,8 @@ pub const FIVE_DAY_35M_CANDLE_COUNT: usize = 5 * 24 * 15;
 /// The canonical research input: indicator warm-up followed by five full
 /// scored days.  Keeping this distinct from the scored-day count prevents a
 /// caller from silently scoring only 1,544 candles after consuming warm-up.
-pub const RESEARCH_WINDOW_35M_CANDLE_COUNT: usize =
-    crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
+pub const RESEARCH_WINDOW_35M_CANDLE_COUNT: usize = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS
+    + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
 pub const THIRTY_FIVE_MINUTES_SECONDS: i64 = 35 * 60;
 pub const DEFAULT_RESEARCH_CAPITAL: f64 = 1_000.0;
 
@@ -56,7 +56,10 @@ impl EmaGridParams {
         if !self.cross_down_take_profit_pct.is_finite() || self.cross_down_take_profit_pct < 0.0 {
             return Err("cross-down take-profit threshold must be finite and non-negative".into());
         }
-        if !self.allocation.is_finite() || !(0.0..=1.0).contains(&self.allocation) || self.allocation == 0.0 {
+        if !self.allocation.is_finite()
+            || !(0.0..=1.0).contains(&self.allocation)
+            || self.allocation == 0.0
+        {
             return Err("allocation must be in the open interval (0, 1]".into());
         }
         Ok(())
@@ -111,7 +114,8 @@ impl EmaGridParameterGrid {
                     for &grid_spacing_pct in &self.grid_spacing_pct {
                         for &allocation in &self.allocation {
                             for &stop_loss_pct in &self.stop_loss_pct {
-                                for &cross_down_take_profit_pct in &self.cross_down_take_profit_pct {
+                                for &cross_down_take_profit_pct in &self.cross_down_take_profit_pct
+                                {
                                     let candidate = EmaGridParams {
                                         ema_fast,
                                         ema_slow,
@@ -164,7 +168,10 @@ impl FullWindowPlan {
                 "EMA/grid research requires exactly {RESEARCH_WINDOW_35M_CANDLE_COUNT} candles (256 warm-up + 1,800 scored), got {candle_count}"
             ));
         }
-        if self.score_start < 1 || self.score_start >= self.score_end || self.score_end != candle_count {
+        if self.score_start < 1
+            || self.score_start >= self.score_end
+            || self.score_end != candle_count
+        {
             return Err("full-window plan must score the complete five-day window".into());
         }
         Ok(())
@@ -194,10 +201,9 @@ pub fn exact_trailing_five_day_35m(candles: &[Bar]) -> Result<Vec<Bar>, String> 
             candles.len()
         ));
     }
-    if candles
-        .windows(2)
-        .any(|pair| pair[1].ts - pair[0].ts != THIRTY_FIVE_MINUTES_SECONDS || !valid_completed_bar(&pair[0]))
-        || candles.last().is_some_and(|bar| !valid_completed_bar(bar))
+    if candles.windows(2).any(|pair| {
+        pair[1].ts - pair[0].ts != THIRTY_FIVE_MINUTES_SECONDS || !valid_completed_bar(&pair[0])
+    }) || candles.last().is_some_and(|bar| !valid_completed_bar(bar))
     {
         return Err("completed 35m candles must be finite, sorted, and gap-free".into());
     }
@@ -237,8 +243,8 @@ pub fn exact_trailing_five_day_35m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, 
     // let a larger cache silently change the campaign origin.
     let canonical_1m = &bars_1m[bars_1m.len() - crate::canonical::SOURCE_ONE_MINUTE_BARS..];
     let completed_35m = crate::optimizer::resolve_interval_bars(canonical_1m, None, 35);
-    let required =
-        crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
+    let required = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS
+        + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
     if completed_35m.len() < required {
         return Err(format!(
             "staged research requires {required} completed 35m candles (256 warm-up + 1,800 scored), got {}",
@@ -257,7 +263,12 @@ pub fn optimize_ema_grid(
     capital: f64,
 ) -> Result<EmaGridOptimizationResult, String> {
     let five_days = exact_trailing_five_day_35m(candles)?;
-    optimize_ema_grid_on_exact_window(&five_days, grid, capital, &FullWindowPlan::exact_five_days())
+    optimize_ema_grid_on_exact_window(
+        &five_days,
+        grid,
+        capital,
+        &FullWindowPlan::exact_five_days(),
+    )
 }
 
 pub fn optimize_ema_grid_on_exact_window(
@@ -273,8 +284,17 @@ pub fn optimize_ema_grid_on_exact_window(
     let candidates = grid.candidates()?;
     let mut evaluations = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        let full_window = run_ema_grid_backtest(candles, &candidate, capital, plan.score_start, plan.score_end)?;
-        evaluations.push(EmaGridCandidateEvaluation { candidate, full_window });
+        let full_window = run_ema_grid_backtest(
+            candles,
+            &candidate,
+            capital,
+            plan.score_start,
+            plan.score_end,
+        )?;
+        evaluations.push(EmaGridCandidateEvaluation {
+            candidate,
+            full_window,
+        });
     }
     let selected_index = evaluations
         .iter()
@@ -283,8 +303,16 @@ pub fn optimize_ema_grid_on_exact_window(
             a.full_window
                 .total_return_pct
                 .total_cmp(&b.full_window.total_return_pct)
-                .then_with(|| a.full_window.profit_factor.total_cmp(&b.full_window.profit_factor))
-                .then_with(|| b.full_window.max_drawdown.total_cmp(&a.full_window.max_drawdown))
+                .then_with(|| {
+                    a.full_window
+                        .profit_factor
+                        .total_cmp(&b.full_window.profit_factor)
+                })
+                .then_with(|| {
+                    b.full_window
+                        .max_drawdown
+                        .total_cmp(&a.full_window.max_drawdown)
+                })
         })
         .map(|(index, _)| index)
         .ok_or_else(|| "no EMA/grid candidates were evaluated".to_string())?;
@@ -330,8 +358,9 @@ pub fn run_ema_grid_backtest(
         if execute_pending && i >= score_start && qty == 0.0 {
             let fill = candle.open * (1.0 + slip);
             let unit_margin = fill * (1.0 / tr_data::ISOLATED_LEVERAGE as f64 + fee_rate);
-            let candidate_qty = (cash * params.allocation / unit_margin / tr_data::EXECUTION_QTY_STEP).floor()
-                * tr_data::EXECUTION_QTY_STEP;
+            let candidate_qty =
+                (cash * params.allocation / unit_margin / tr_data::EXECUTION_QTY_STEP).floor()
+                    * tr_data::EXECUTION_QTY_STEP;
             if candidate_qty > 0.0 {
                 let entry_fee = fill * candidate_qty * fee_rate;
                 cash -= fill * candidate_qty / tr_data::ISOLATED_LEVERAGE as f64 + entry_fee;
@@ -342,7 +371,13 @@ pub fn run_ema_grid_backtest(
                 entry_ts = candle.ts;
                 next_grid = 1;
                 cross_down_handled = false;
-                paper_orders.place_long("BTCUSDT", fill, candidate_qty, fill * params.stop_loss_pct / 1.5, candle.ts);
+                paper_orders.place_long(
+                    "BTCUSDT",
+                    fill,
+                    candidate_qty,
+                    fill * params.stop_loss_pct / 1.5,
+                    candle.ts,
+                );
             }
         }
 
@@ -371,9 +406,15 @@ pub fn run_ema_grid_backtest(
                     if candle.high < target {
                         break;
                     }
-                    let tranche = (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP).floor()
-                        * tr_data::EXECUTION_QTY_STEP;
-                    let tranche = tranche.min(qty).max(if qty < tr_data::EXECUTION_QTY_STEP { qty } else { 0.0 });
+                    let tranche =
+                        (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP)
+                            .floor()
+                            * tr_data::EXECUTION_QTY_STEP;
+                    let tranche = tranche.min(qty).max(if qty < tr_data::EXECUTION_QTY_STEP {
+                        qty
+                    } else {
+                        0.0
+                    });
                     if tranche <= 0.0 {
                         break;
                     }
@@ -415,8 +456,10 @@ pub fn run_ema_grid_backtest(
                             fee_rate,
                         );
                     } else {
-                        let tranche = (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP).floor()
-                            * tr_data::EXECUTION_QTY_STEP;
+                        let tranche =
+                            (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP)
+                                .floor()
+                                * tr_data::EXECUTION_QTY_STEP;
                         let tranche = tranche.min(qty);
                         if tranche > 0.0 {
                             close_tranche(
@@ -439,7 +482,11 @@ pub fn run_ema_grid_backtest(
             }
         }
 
-        if qty == 0.0 && i + 1 < score_end && i >= score_start && ema_cross_up(&fast_ema, &slow_ema, i) {
+        if qty == 0.0
+            && i + 1 < score_end
+            && i >= score_start
+            && ema_cross_up(&fast_ema, &slow_ema, i)
+        {
             // This signal is observable only after candle i closes. It can fill
             // on i+1, and never on the signal candle itself.
             pending_entry = true;
@@ -466,17 +513,36 @@ pub fn run_ema_grid_backtest(
         paper_orders.end_of_data(initial_qty, candle.close, candle.ts);
     }
 
-    let wins = trades.iter().filter(|trade: &&Trade| trade.net_pnl > 0.0).count();
-    let gross_profit: f64 = trades.iter().filter(|trade| trade.net_pnl > 0.0).map(|trade| trade.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|trade| trade.net_pnl < 0.0).map(|trade| -trade.net_pnl).sum();
+    let wins = trades
+        .iter()
+        .filter(|trade: &&Trade| trade.net_pnl > 0.0)
+        .count();
+    let gross_profit: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl > 0.0)
+        .map(|trade| trade.net_pnl)
+        .sum();
+    let gross_loss: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl < 0.0)
+        .map(|trade| -trade.net_pnl)
+        .sum();
     let ending_equity = cash;
     Ok(BacktestResult {
         symbol: "BTCUSDT".into(),
         interval: 35,
         params: StrategyParams::default(),
         total_return_pct: (ending_equity / capital - 1.0) * 100.0,
-        win_rate: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
-        profit_factor: if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 },
+        win_rate: if trades.is_empty() {
+            0.0
+        } else {
+            wins as f64 / trades.len() as f64 * 100.0
+        },
+        profit_factor: if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else {
+            0.0
+        },
         max_drawdown: 0.0,
         total_trades: trades.len(),
         sharpe: 0.0,
@@ -524,7 +590,11 @@ fn close_tranche(
     if actual_qty <= 0.0 {
         return;
     }
-    let entry_fee = if initial_qty > 0.0 { entry_fee_total * actual_qty / initial_qty } else { 0.0 };
+    let entry_fee = if initial_qty > 0.0 {
+        entry_fee_total * actual_qty / initial_qty
+    } else {
+        0.0
+    };
     let exit_fee = exit_price * actual_qty * fee_rate;
     let gross = (exit_price - entry_price) * actual_qty;
     let costs = entry_fee + exit_fee;
@@ -541,7 +611,11 @@ fn close_tranche(
         gross_pnl: gross,
         costs,
         net_pnl: net,
-        return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+        return_pct: if released > 0.0 {
+            net / released * 100.0
+        } else {
+            0.0
+        },
         reason: reason.into(),
         strategy_snapshot: None,
     });
@@ -590,10 +664,19 @@ mod tests {
             stop_loss_pct: vec![0.01],
             cross_down_take_profit_pct: vec![0.0, 0.002],
         };
-        let result = optimize_ema_grid(&bars(RESEARCH_WINDOW_35M_CANDLE_COUNT), &grid, 1_000.0).unwrap();
-        assert_eq!(result.candidates_evaluated, grid.candidates().unwrap().len());
+        let result =
+            optimize_ema_grid(&bars(RESEARCH_WINDOW_35M_CANDLE_COUNT), &grid, 1_000.0).unwrap();
+        assert_eq!(
+            result.candidates_evaluated,
+            grid.candidates().unwrap().len()
+        );
         assert_eq!(result.evaluations.len(), result.candidates_evaluated);
-        assert!(result.evaluations.iter().any(|e| e.candidate == result.selected.candidate));
+        assert!(
+            result
+                .evaluations
+                .iter()
+                .any(|e| e.candidate == result.selected.candidate)
+        );
     }
 
     #[test]
@@ -642,7 +725,10 @@ mod tests {
         let fast = ema_series(&closes, params.ema_fast);
         let slow = ema_series(&closes, params.ema_slow);
         for trade in result.trades {
-            let entry = source.iter().position(|bar| bar.ts == trade.entry_time.parse::<i64>().unwrap()).unwrap();
+            let entry = source
+                .iter()
+                .position(|bar| bar.ts == trade.entry_time.parse::<i64>().unwrap())
+                .unwrap();
             assert!(entry > 0);
             assert!(!ema_cross_up(&fast, &slow, entry));
         }

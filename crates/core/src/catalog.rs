@@ -96,11 +96,15 @@ pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
 /// Find the canonical BTCUSDT listing.
 pub fn lookup(ticker: &str, key: Option<YellowKey>) -> Option<&'static Listing> {
     let t = ticker.trim().to_ascii_uppercase();
-    CATALOG.iter().find(|l| l.ticker == t && key.is_none_or(|k| l.class.yellow_key() == k))
+    CATALOG
+        .iter()
+        .find(|l| l.ticker == t && key.is_none_or(|k| l.class.yellow_key() == k))
 }
 
 pub fn by_security(s: &Security) -> Option<&'static Listing> {
-    CATALOG.iter().find(|l| l.ticker == s.ticker && l.class == s.class)
+    CATALOG
+        .iter()
+        .find(|l| l.ticker == s.ticker && l.class == s.class)
 }
 
 pub fn group(g: Group) -> impl Iterator<Item = &'static Listing> {

@@ -37,113 +37,128 @@ pub use agents::{
 };
 pub use alternative_grid::{
     ALT_GRID_ATR_MULTIPLIER_BOUNDS, ALT_GRID_ATR_PERIOD_BOUNDS, ALT_GRID_CONFIRMATION_BOUNDS,
-    ALT_GRID_ENTRY_LOOKBACK_BOUNDS, ALT_GRID_HOLD_BARS_BOUNDS, ALT_GRID_LEVEL_BOUNDS, ALT_GRID_PERCENT_SPACING_BOUNDS,
-    ALT_GRID_VOL_FACTOR_BOUNDS, ALT_GRID_VOL_LOOKBACK_BOUNDS, AlternativeEntry, AlternativeGridCandidateEvaluation,
-    AlternativeGridEvent, AlternativeGridEventKind, AlternativeGridOpenPosition, AlternativeGridParams,
-    AlternativeGridReplay, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode,
-    TrancheSizing, bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
-    run_alternative_grid_backtest, run_alternative_grid_backtest_range,
-    run_alternative_grid_backtest_range_with_funding, run_alternative_grid_event_stream_range,
+    ALT_GRID_ENTRY_LOOKBACK_BOUNDS, ALT_GRID_HOLD_BARS_BOUNDS, ALT_GRID_LEVEL_BOUNDS,
+    ALT_GRID_PERCENT_SPACING_BOUNDS, ALT_GRID_VOL_FACTOR_BOUNDS, ALT_GRID_VOL_LOOKBACK_BOUNDS,
+    AlternativeEntry, AlternativeGridCandidateEvaluation, AlternativeGridEvent,
+    AlternativeGridEventKind, AlternativeGridOpenPosition, AlternativeGridParams,
+    AlternativeGridReplay, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily,
+    RatchetMode, TrancheSizing, bounded_alternative_grid_candidates,
+    evaluate_alternative_grid_candidates, run_alternative_grid_backtest,
+    run_alternative_grid_backtest_range, run_alternative_grid_backtest_range_with_funding,
+    run_alternative_grid_event_stream_range,
 };
 pub use backtest::{
-    parse_causal_bbo_snapshots, run_backtest, run_backtest_range, run_backtest_range_with_entry_families,
-    stitch_walk_forward_results, trades_to_markers,
+    parse_causal_bbo_snapshots, run_backtest, run_backtest_range,
+    run_backtest_range_with_entry_families, stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
-    PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
-    load_paper_chart_state, publish_remote_alert,
+    PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport,
+    load_paper_account_snapshot, load_paper_chart_state, publish_remote_alert,
 };
 pub use canonical::{
-    CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, FinalState, ReplayRange, ReplayResult, SOURCE_ONE_MINUTE_BARS,
-    SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN, StrategySpec, WARMUP_THIRTY_FIVE_MINUTE_BARS, event_hash,
-    final_state_hash, replay as canonical_replay,
+    CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, FinalState, ReplayRange, ReplayResult,
+    SOURCE_ONE_MINUTE_BARS, SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN, StrategySpec,
+    WARMUP_THIRTY_FIVE_MINUTE_BARS, event_hash, final_state_hash, replay as canonical_replay,
 };
 pub use ema_grid_entries::{
-    AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind, AlternativeEntrySearchSpace,
-    run_alternative_ema_grid_backtest,
+    AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind,
+    AlternativeEntrySearchSpace, run_alternative_ema_grid_backtest,
 };
 pub use ema_grid_optimizer::{
-    DEFAULT_RESEARCH_CAPITAL, EmaGridCandidateEvaluation, EmaGridOptimizationResult, EmaGridParameterGrid,
-    EmaGridParams, FIVE_DAY_35M_CANDLE_COUNT, FullWindowPlan, RESEARCH_WINDOW_35M_CANDLE_COUNT,
-    THIRTY_FIVE_MINUTES_SECONDS, exact_trailing_five_day_35m, exact_trailing_five_day_35m_from_1m, optimize_ema_grid,
-    optimize_ema_grid_on_exact_window, run_ema_grid_backtest,
+    DEFAULT_RESEARCH_CAPITAL, EmaGridCandidateEvaluation, EmaGridOptimizationResult,
+    EmaGridParameterGrid, EmaGridParams, FIVE_DAY_35M_CANDLE_COUNT, FullWindowPlan,
+    RESEARCH_WINDOW_35M_CANDLE_COUNT, THIRTY_FIVE_MINUTES_SECONDS, exact_trailing_five_day_35m,
+    exact_trailing_five_day_35m_from_1m, optimize_ema_grid, optimize_ema_grid_on_exact_window,
+    run_ema_grid_backtest,
 };
 pub use equation::{EquationContext, EquationParameterBounds, EquationRewriteSpec};
 pub use equation_backtest::{
-    EquationParameterBound, EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites,
-    run_equation_backtest,
+    EquationParameterBound, EquationSearchSpace, equation_parameter_paths,
+    evaluate_equation_rewrites, run_equation_backtest,
 };
 pub use equation_optimizer::{
-    EquationCandidateEvaluation, EquationOptimizationResult, EquationSearchEvidence, MAX_FULL_WINDOW_DRAWDOWN_PCT,
-    MIN_FULL_WINDOW_CAMPAIGNS, evaluate_equation_promotion_gate, optimize_select_equation_rewrite,
-    promote_equation_rewrite, rank_equation_rewrites, select_equation_rewrite,
+    EquationCandidateEvaluation, EquationOptimizationResult, EquationSearchEvidence,
+    MAX_FULL_WINDOW_DRAWDOWN_PCT, MIN_FULL_WINDOW_CAMPAIGNS, evaluate_equation_promotion_gate,
+    optimize_select_equation_rewrite, promote_equation_rewrite, rank_equation_rewrites,
+    select_equation_rewrite,
 };
 pub use exits::{
-    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
+    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
+    exit_fill_accounting,
 };
 pub use governor::{
-    CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
-    get_governor_state, pace_for_cooling, preferred_research_workers,
+    CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status,
+    detect_cpu_topology, get_governor_state, pace_for_cooling, preferred_research_workers,
 };
 pub use hypotheses::{
-    EntryFamily, ExitModel, FIVE_ENTRY_ROUTER_FAMILIES, RegisteredHypothesis, registered_hypotheses,
-    select_validated_hypothesis,
+    EntryFamily, ExitModel, FIVE_ENTRY_ROUTER_FAMILIES, RegisteredHypothesis,
+    registered_hypotheses, select_validated_hypothesis,
 };
 pub use jepa::{
-    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features, forecast,
-    observe as jepa_observe, observe_completed, propose as jepa_propose,
+    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features,
+    forecast, observe as jepa_observe, observe_completed, propose as jepa_propose,
     refine_from_backtest as jepa_refine_from_backtest,
 };
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition, PromotionGate,
-    SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig, Trade,
-    TradeDirection, TradingSystemConfig, symbol_promoted_stats,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase,
+    PaperPosition, PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams,
+    StrategySignal, SymbolPaperConfig, Trade, TradeDirection, TradingSystemConfig,
+    symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{
     QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
-    evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label, generate_candidates,
-    generate_ranked_proposals, generate_ranked_proposals_with_dir, generate_ranked_proposals_with_history,
-    generate_technical_informed_candidates, is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
-    normalize_strategy_interval, resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly,
-    strategy_timeframe,
+    evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label,
+    generate_candidates, generate_ranked_proposals, generate_ranked_proposals_with_dir,
+    generate_ranked_proposals_with_history, generate_technical_informed_candidates,
+    is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
+    normalize_strategy_interval, resolve_interval_bars, run_interval_sweep,
+    run_interval_sweep_with_hourly, strategy_timeframe,
 };
 pub use parity::{
-    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest, build_replay_manifest,
-    compare_backtest_paper_results, compare_execution_ledgers, execution_ledger, inspect_one_minute_bars,
-    inspect_one_minute_source,
+    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest,
+    build_replay_manifest, compare_backtest_paper_results, compare_execution_ledgers,
+    execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
 };
 pub use randomized_research::{
-    ExitFamilyRanking, RANDOMIZED_RESEARCH_CANDLES, RandomizedCandidateEvaluation, RandomizedResearchBounds,
-    RandomizedResearchConfig, RandomizedResearchReport, RandomizedResearchWindow, persist_randomized_research_report,
-    rank_exit_families, run_randomized_exit_research, run_randomized_research, sample_randomized_candidates,
+    ExitFamilyRanking, RANDOMIZED_RESEARCH_CANDLES, RandomizedCandidateEvaluation,
+    RandomizedResearchBounds, RandomizedResearchConfig, RandomizedResearchReport,
+    RandomizedResearchWindow, persist_randomized_research_report, rank_exit_families,
+    run_randomized_exit_research, run_randomized_research, sample_randomized_candidates,
     sample_randomized_exit_candidates,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
-pub use signals::{evaluate_router_signals, hypothesis_entry_router_direction, hypothesis_router_entry_direction};
-pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
+pub use signals::{
+    evaluate_router_signals, hypothesis_entry_router_direction, hypothesis_router_entry_direction,
+};
+pub use signals::{
+    evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern,
+};
 pub use staged_backtester::{
     FullWindowResult, STAGED_INTERVAL_MINUTES, STAGED_SELECTION_CANDLE_COUNT, StagedBacktestConfig,
-    StagedBacktestReport, StagedCandidateResult, StagedMetrics, StagedSearchStage, evaluate_staged_promotion_gate,
-    run_staged_backtest, run_staged_backtest_for_research_leader,
+    StagedBacktestReport, StagedCandidateResult, StagedMetrics, StagedSearchStage,
+    evaluate_staged_promotion_gate, run_staged_backtest, run_staged_backtest_for_research_leader,
 };
 pub use staged_research::{
-    ResearchStageKind, ResearchStageReport, StagedCandidateReport, StagedResearchConfig, StagedResearchReport,
-    StagedResearchWindow, persist_staged_research_report, run_staged_research,
+    ResearchStageKind, ResearchStageReport, StagedCandidateReport, StagedResearchConfig,
+    StagedResearchReport, StagedResearchWindow, persist_staged_research_report,
+    run_staged_research,
 };
 pub use staged_telemetry::{
     StagedFullWindowTelemetry, StagedPromotionStatus, StagedResearchOutcome, StagedResearchPhase,
     StagedResearchTelemetry, StagedStageTelemetry,
 };
 pub use storage::{
-    LiveExecutionFill, LivePositionRisk, LiveRecoverySnapshot, NewResearchTask, ResearchTask, ResearchTaskStatus,
-    claim_research_task, enqueue_research_task, finish_research_task, latest_live_execution_fill_ts,
-    load_latest_unified_directional_results, load_latest_unified_promoted,
-    load_latest_unified_promoted_with_created_at, load_live_execution_fills, load_live_position_risk,
-    load_live_recovery_snapshot, load_profitable_params, load_promoted_params, load_promoted_params_for_direction,
-    load_symbol_strategy, load_trading_system, load_unified_promoted_params, save_equation_winning_strategy,
-    save_live_execution_fills, save_live_position_risk, save_live_recovery_snapshot, save_replay_manifest,
-    save_symbol_strategy, save_trading_system, symbol_slug,
+    LiveExecutionFill, LivePositionRisk, LiveRecoverySnapshot, NewResearchTask, ResearchTask,
+    ResearchTaskStatus, claim_research_task, enqueue_research_task, finish_research_task,
+    latest_live_execution_fill_ts, load_latest_unified_directional_results,
+    load_latest_unified_promoted, load_latest_unified_promoted_with_created_at,
+    load_live_execution_fills, load_live_position_risk, load_live_recovery_snapshot,
+    load_profitable_params, load_promoted_params, load_promoted_params_for_direction,
+    load_symbol_strategy, load_trading_system, load_unified_promoted_params,
+    save_equation_winning_strategy, save_live_execution_fills, save_live_position_risk,
+    save_live_recovery_snapshot, save_replay_manifest, save_symbol_strategy, save_trading_system,
+    symbol_slug,
 };
 
 #[cfg(test)]
@@ -211,8 +226,21 @@ mod tests {
     #[test]
     fn test_backtest_runner() {
         let bars = make_test_bars(120);
-        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
-        let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
+        let params = StrategyParams {
+            take_profit_pct: 0.03,
+            stop_loss_pct: 0.05,
+            ..Default::default()
+        };
+        let res = run_backtest(
+            "US.ANT",
+            1,
+            &bars,
+            &params,
+            100_000.0,
+            0.95,
+            tr_data::BACKTEST_SLIPPAGE_BPS,
+            0.0,
+        );
         assert_eq!(res.symbol, "US.ANT");
         assert!(res.ending_equity > 0.0);
     }
@@ -220,7 +248,11 @@ mod tests {
     #[test]
     fn test_backtest_entry_waits_for_next_candle_open() {
         let bars = make_test_bars(120);
-        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
+        let params = StrategyParams {
+            take_profit_pct: 0.03,
+            stop_loss_pct: 0.05,
+            ..Default::default()
+        };
         let signals = evaluate_signals(&bars, &params);
         let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, 0.0, 0.0);
         if let Some(first_trade) = res.trades.first() {
@@ -228,7 +260,11 @@ mod tests {
             let entry_idx = bars.iter().position(|b| b.ts == entry_ts).unwrap();
             assert!(entry_idx > 0, "Entry must occur after the signal candle");
             let signal_idx = entry_idx - 1;
-            assert!(signals.iter().any(|s| s.bar_time == bars[signal_idx].ts && s.long_signal));
+            assert!(
+                signals
+                    .iter()
+                    .any(|s| s.bar_time == bars[signal_idx].ts && s.long_signal)
+            );
             assert!((first_trade.entry_price - bars[entry_idx].open).abs() < 1e-6);
         }
     }
@@ -288,9 +324,17 @@ mod tests {
         let win_rate = (wins as f64 / total_trades as f64) * 100.0;
         assert_eq!(win_rate, 70.0);
 
-        let gross_profit: f64 = trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
+        let gross_profit: f64 = trades
+            .iter()
+            .filter(|t| t.net_pnl > 0.0)
+            .map(|t| t.net_pnl)
+            .sum();
         assert_eq!(gross_profit, 280.0);
-        let gross_loss: f64 = trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
+        let gross_loss: f64 = trades
+            .iter()
+            .filter(|t| t.net_pnl < 0.0)
+            .map(|t| t.net_pnl.abs())
+            .sum();
         assert_eq!(gross_loss, 120.0);
         let profit_factor = gross_profit / gross_loss;
         assert!((profit_factor - 280.0 / 120.0).abs() < 1e-6);
@@ -356,7 +400,10 @@ mod tests {
         let ts_mid_day = 1791936900;
         let ts_weekend = 1792198800;
         for ts in [ts_off_session, ts_mid_day, ts_weekend] {
-            assert_eq!(get_market_session_phase(ts), MarketSessionPhase::OpenSessionActive);
+            assert_eq!(
+                get_market_session_phase(ts),
+                MarketSessionPhase::OpenSessionActive
+            );
         }
     }
 }

@@ -1,6 +1,7 @@
 use crate::exits::{
-    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_stop_fill_price, long_trigger_fill_price, short_stop_fill_price, short_trigger_fill_price,
+    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
+    exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price, short_stop_fill_price,
+    short_trigger_fill_price,
 };
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
 use crate::signals::{evaluate_signals, hypothesis_router_entry_direction};
@@ -48,8 +49,16 @@ pub fn parse_causal_bbo_snapshots(events: &[(i64, String)]) -> Vec<HistoricalBbo
             // causal lookup.
             let ts = raw.ts.unwrap_or(*event_ts);
             let ts = if ts > 100_000_000_000 { ts / 1_000 } else { ts };
-            (ts > 0 && raw.bid.is_finite() && raw.ask.is_finite() && raw.bid > 0.0 && raw.ask >= raw.bid)
-                .then_some(HistoricalBboSnapshot { ts, bid: raw.bid, ask: raw.ask })
+            (ts > 0
+                && raw.bid.is_finite()
+                && raw.ask.is_finite()
+                && raw.bid > 0.0
+                && raw.ask >= raw.bid)
+                .then_some(HistoricalBboSnapshot {
+                    ts,
+                    bid: raw.bid,
+                    ask: raw.ask,
+                })
         })
         .collect();
     parsed.sort_by_key(|snapshot| snapshot.ts);
@@ -64,8 +73,10 @@ fn causal_bbo_fill(
     fallback: f64,
     fallback_slip: f64,
 ) -> f64 {
-    let bbo =
-        snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
+    let bbo = snapshots
+        .partition_point(|snapshot| snapshot.ts <= ts)
+        .checked_sub(1)
+        .and_then(|index| snapshots.get(index));
     match bbo.filter(|snapshot| ts.saturating_sub(snapshot.ts) <= MAX_HISTORICAL_BBO_AGE_SECONDS) {
         // Historical BBOs are the reference quote, not a free fill. Apply the
         // same adverse impact used by the paper executor so replay and paper
@@ -77,8 +88,17 @@ fn causal_bbo_fill(
     }
 }
 
-fn signed_gross_pnl(direction: crate::model::TradeDirection, entry: f64, exit: f64, qty: f64) -> f64 {
-    if matches!(direction, crate::model::TradeDirection::Short) { (entry - exit) * qty } else { (exit - entry) * qty }
+fn signed_gross_pnl(
+    direction: crate::model::TradeDirection,
+    entry: f64,
+    exit: f64,
+    qty: f64,
+) -> f64 {
+    if matches!(direction, crate::model::TradeDirection::Short) {
+        (entry - exit) * qty
+    } else {
+        (exit - entry) * qty
+    }
 }
 
 fn execution_fee(notional: f64, commission_rate: f64) -> f64 {
@@ -97,14 +117,17 @@ fn entry_risk_params(
     stop_cap_pct: Option<f64>,
 ) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    if let Some((stop, target)) = crate::signals::hypothesis_exit_distances(entry_price, completed, params) {
+    if let Some((stop, target)) =
+        crate::signals::hypothesis_exit_distances(entry_price, completed, params)
+    {
         adjusted.stop_loss_pct = stop;
         adjusted.take_profit_pct = target.max(crate::signals::minimum_profitable_tp_pct());
         adjusted.trailing_activation_pct = 0.0;
         adjusted.trailing_stop_pct = stop;
     } else {
-        adjusted.take_profit_pct =
-            target_cap_pct.unwrap_or(adjusted.take_profit_pct).max(crate::signals::minimum_profitable_tp_pct());
+        adjusted.take_profit_pct = target_cap_pct
+            .unwrap_or(adjusted.take_profit_pct)
+            .max(crate::signals::minimum_profitable_tp_pct());
         adjusted.stop_loss_pct = stop_cap_pct.unwrap_or(adjusted.stop_loss_pct);
     }
     adjusted
@@ -114,7 +137,11 @@ fn parse_trade_timestamp(value: &str) -> i64 {
     value
         .parse::<i64>()
         .ok()
-        .or_else(|| DateTime::parse_from_rfc3339(value).ok().map(|timestamp| timestamp.timestamp()))
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(value)
+                .ok()
+                .map(|timestamp| timestamp.timestamp())
+        })
         .unwrap_or(0)
 }
 
@@ -128,8 +155,10 @@ fn mask_allows(mask: &[bool], candle_index: usize) -> bool {
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
     for t in trades {
-        let is_short =
-            t.strategy_snapshot.as_ref().is_some_and(|snapshot| snapshot.params.direction == TradeDirection::Short);
+        let is_short = t
+            .strategy_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.params.direction == TradeDirection::Short);
         let entry_ts = parse_trade_timestamp(&t.entry_time);
         let exit_ts = parse_trade_timestamp(&t.exit_time);
         if entry_ts > 0 {
@@ -137,7 +166,11 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
                 ts: entry_ts,
                 price: t.entry_price,
                 is_buy: !is_short,
-                label: format!("{} ENTRY @ ${:.2}", if is_short { "SHORT" } else { "LONG" }, t.entry_price),
+                label: format!(
+                    "{} ENTRY @ ${:.2}",
+                    if is_short { "SHORT" } else { "LONG" },
+                    t.entry_price
+                ),
                 pnl_pct: None,
             });
         }
@@ -246,7 +279,10 @@ pub fn run_backtest_range_with_entry_families(
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
-    assert!(!families.is_empty(), "entry router requires at least one family");
+    assert!(
+        !families.is_empty(),
+        "entry router requires at least one family"
+    );
     run_backtest_range_internal(
         symbol,
         interval,
@@ -319,7 +355,8 @@ fn run_backtest_range_internal(
     let mut peak_equity = capital;
     let mut max_drawdown: f64 = 0.0;
     let first_ts = oos_start_ts.unwrap_or_else(|| candles.first().map(|bar| bar.ts).unwrap_or(0));
-    let last_ts = oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts).unwrap_or(first_ts));
+    let last_ts =
+        oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts).unwrap_or(first_ts));
     let funding_events = persisted_funding_events(first_ts, last_ts);
     let bbo_events = tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
         .ok()
@@ -351,7 +388,8 @@ fn run_backtest_range_internal(
         // Bybit funding is settled at the persisted event timestamp. Apply it
         // once, before this candle's execution, using the same mark proxy and
         // sign convention as paper: positive funding is paid by longs.
-        while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts {
+        while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts
+        {
             if position_qty > 0.0 {
                 let event = funding_events[funding_index];
                 let signed = if is_short {
@@ -371,8 +409,11 @@ fn run_backtest_range_internal(
                 tracker.exit_stage = exit_stage;
             }
             if is_short {
-                favorable_extreme =
-                    if favorable_extreme == 0.0 { candle.close } else { favorable_extreme.min(candle.close) };
+                favorable_extreme = if favorable_extreme == 0.0 {
+                    candle.close
+                } else {
+                    favorable_extreme.min(candle.close)
+                };
             } else if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.peak_price = tracker.peak_price.max(candle.close);
             }
@@ -421,7 +462,11 @@ fn run_backtest_range_internal(
                         candle.ts,
                     );
                 } else if full_exit {
-                    paper_orders.fill_stop(exit_qty, hard_exit_price.unwrap_or(candle.close), candle.ts);
+                    paper_orders.fill_stop(
+                        exit_qty,
+                        hard_exit_price.unwrap_or(candle.close),
+                        candle.ts,
+                    );
                 }
                 // Replay uses the same marketable execution model as paper for
                 // every trigger exit. In particular, TP1 must not be treated
@@ -438,7 +483,11 @@ fn run_backtest_range_internal(
                 } else {
                     base_exit * (1.0 - slip)
                 };
-                let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+                let fee_rate = if commission > 0.0 {
+                    commission
+                } else {
+                    tr_data::TAKER_FEE_RATE
+                };
                 let exit_comm = execution_fee(exit_p * exit_qty, fee_rate);
                 let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
                     entry_price,
@@ -452,7 +501,11 @@ fn run_backtest_range_internal(
                 let gross = signed_gross_pnl(params.direction, entry_price, exit_p, exit_qty);
                 let net = gross - costs;
                 cash += released_margin + gross - exit_comm;
-                let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
+                let ret_pct = if released_margin > 0.0 {
+                    (net / released_margin) * 100.0
+                } else {
+                    0.0
+                };
 
                 trades.push(Trade {
                     entry_time: entry_time.clone(),
@@ -498,8 +551,13 @@ fn run_backtest_range_internal(
             // Match paper's marketable execution side: long buys pay the ask
             // and short sells hit the bid. The fixed impact is the fallback
             // when historical BBO snapshots are unavailable.
-            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
-            let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+            let fill_p =
+                causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
+            let fee_rate = if commission > 0.0 {
+                commission
+            } else {
+                tr_data::TAKER_FEE_RATE
+            };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             // `commission` is a fee rate per fill. The default zero selects
             // the configured Bybit taker rate; custom values are rates too,
@@ -508,7 +566,8 @@ fn run_backtest_range_internal(
             let spend = cash * allocation;
             // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
             let qty = if unit_cost > 0.0 {
-                (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
+                (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor()
+                    * tr_data::EXECUTION_QTY_STEP
             } else {
                 0.0
             };
@@ -520,7 +579,8 @@ fn run_backtest_range_internal(
                 // candle_index therefore includes the completed signal candle
                 // t while excluding the execution candle, matching paper's
                 // completed-candle snapshot without look-ahead.
-                let effective_params = entry_risk_params(params, &candles[..candle_index], fill_p, None, None);
+                let effective_params =
+                    entry_risk_params(params, &candles[..candle_index], fill_p, None, None);
                 position_params = effective_params.clone();
                 let notional = qty * fill_p;
                 let entry_comm = execution_fee(notional, fee_rate);
@@ -534,8 +594,13 @@ fn run_backtest_range_internal(
                 entry_time = candle.ts.to_string();
                 entry_signal_time = execute_signal_time;
                 favorable_extreme = fill_p;
-                risk_tracker =
-                    Some(RiskTracker::new_signed(params.direction, symbol.to_string(), fill_p, qty, effective_params));
+                risk_tracker = Some(RiskTracker::new_signed(
+                    params.direction,
+                    symbol.to_string(),
+                    fill_p,
+                    qty,
+                    effective_params,
+                ));
                 paper_orders.place_signed(
                     params.direction,
                     symbol,
@@ -554,25 +619,43 @@ fn run_backtest_range_internal(
         // same core-signal entry contract.
         let technical_vetting = mask_allows(entry_mask, candle_index);
         let routed_signal = router_families.is_some_and(|families| {
-            hypothesis_router_entry_direction(candles, candle_index, params, families, params.direction)
+            hypothesis_router_entry_direction(
+                candles,
+                candle_index,
+                params,
+                families,
+                params.direction,
+            )
         });
         if position_qty == 0.0
             && !exit_occurred
             && technical_vetting
             && (router_families.is_some_and(|_| routed_signal)
-                || sig.is_some_and(|signal| if is_short { signal.short_signal } else { signal.long_signal }))
+                || sig.is_some_and(|signal| {
+                    if is_short {
+                        signal.short_signal
+                    } else {
+                        signal.long_signal
+                    }
+                }))
         {
             pending_entry = true;
             pending_signal_time = sig.map(|signal| signal.bar_time);
         }
 
         // Track running equity and drawdown
-        let unrealized = signed_gross_pnl(params.direction, entry_price, candle.close, position_qty);
-        let current_equity = cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
+        let unrealized =
+            signed_gross_pnl(params.direction, entry_price, candle.close, position_qty);
+        let current_equity =
+            cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
         if current_equity > peak_equity {
             peak_equity = current_equity;
         }
-        let dd = if peak_equity > 0.0 { (peak_equity - current_equity) / peak_equity } else { 0.0 };
+        let dd = if peak_equity > 0.0 {
+            (peak_equity - current_equity) / peak_equity
+        } else {
+            0.0
+        };
         if dd > max_drawdown {
             max_drawdown = dd;
         }
@@ -582,13 +665,24 @@ fn run_backtest_range_internal(
     // oos_end_ts), not at the last candle that happened to emit a signal.
     // Otherwise a quiet tail after the last signal is silently omitted from
     // the reported P&L and diverges from the paper account's mark-to-market.
-    let final_candle = candles.iter().rev().find(|candle| oos_end_ts.is_none_or(|end| candle.ts < end));
+    let final_candle = candles
+        .iter()
+        .rev()
+        .find(|candle| oos_end_ts.is_none_or(|end| candle.ts < end));
     if position_qty > 0.0
         && let Some(last_candle) = final_candle
     {
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
-        let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
-        let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+        let exit_p = if is_short {
+            last_candle.close * (1.0 + slip)
+        } else {
+            last_candle.close * (1.0 - slip)
+        };
+        let fee_rate = if commission > 0.0 {
+            commission
+        } else {
+            tr_data::TAKER_FEE_RATE
+        };
         let exit_comm = execution_fee(exit_p * position_qty, fee_rate);
         let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
             entry_price,
@@ -601,7 +695,11 @@ fn run_backtest_range_internal(
         );
         let gross = signed_gross_pnl(params.direction, entry_price, exit_p, position_qty);
         let net = gross - costs;
-        let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
+        let ret_pct = if released_margin > 0.0 {
+            (net / released_margin) * 100.0
+        } else {
+            0.0
+        };
 
         trades.push(Trade {
             entry_time,
@@ -628,8 +726,13 @@ fn run_backtest_range_internal(
     // Do not de-duplicate by entry timestamp: a grid/ladder may legitimately
     // emit several exit fills for one campaign. Exact fill identity is the
     // responsibility of the order/event cursor, not a lossy trade projection.
-    let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
-    let total_return_pct = if capital > 0.0 { ((ending_equity - capital) / capital) * 100.0 } else { 0.0 };
+    let ending_equity =
+        capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
+    let total_return_pct = if capital > 0.0 {
+        ((ending_equity - capital) / capital) * 100.0
+    } else {
+        0.0
+    };
     let summary = BacktestResult {
         symbol: symbol.to_string(),
         interval,
@@ -648,25 +751,42 @@ fn run_backtest_range_internal(
 
     // Sharpe approximation
     let mut returns = Vec::new();
-    for entry in trades.iter().map(|t| (&t.entry_time, t.entry_price)).collect::<Vec<_>>() {
-        if !returns.iter().any(|(key, _): &(String, f64)| key == entry.0) {
+    for entry in trades
+        .iter()
+        .map(|t| (&t.entry_time, t.entry_price))
+        .collect::<Vec<_>>()
+    {
+        if !returns
+            .iter()
+            .any(|(key, _): &(String, f64)| key == entry.0)
+        {
             let pnl: f64 = trades
                 .iter()
-                .filter(|t| &t.entry_time == entry.0 && t.entry_price.to_bits() == entry.1.to_bits())
+                .filter(|t| {
+                    &t.entry_time == entry.0 && t.entry_price.to_bits() == entry.1.to_bits()
+                })
                 .map(|t| t.return_pct)
                 .sum();
             returns.push((entry.0.clone(), pnl));
         }
     }
     let returns: Vec<f64> = returns.into_iter().map(|(_, value)| value).collect();
-    let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
+    let mean_ret = if !returns.is_empty() {
+        returns.iter().sum::<f64>() / returns.len() as f64
+    } else {
+        0.0
+    };
     let var = if returns.len() > 1 {
         returns.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
     } else {
         0.0
     };
     let std_dev = var.sqrt();
-    let sharpe = if std_dev > 0.0 { (mean_ret / std_dev) * (252.0_f64).sqrt() } else { 0.0 };
+    let sharpe = if std_dev > 0.0 {
+        (mean_ret / std_dev) * (252.0_f64).sqrt()
+    } else {
+        0.0
+    };
 
     BacktestResult {
         symbol: symbol.to_string(),
@@ -813,9 +933,13 @@ pub fn stitch_walk_forward_results(
     // Reconcile stitched equity from the stitched execution ledger rather than
     // copying a fold's independently seeded ending balance.
     let funding_pnl = folds.iter().map(|fold| fold.funding_pnl).sum::<f64>();
-    let ending_equity = initial_capital + all_trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
-    let total_return_pct =
-        if initial_capital > 0.0 { ((ending_equity - initial_capital) / initial_capital) * 100.0 } else { 0.0 };
+    let ending_equity =
+        initial_capital + all_trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
+    let total_return_pct = if initial_capital > 0.0 {
+        ((ending_equity - initial_capital) / initial_capital) * 100.0
+    } else {
+        0.0
+    };
     let summary = BacktestResult {
         symbol: symbol.to_string(),
         interval,
@@ -832,13 +956,21 @@ pub fn stitch_walk_forward_results(
     };
     let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
     let returns: Vec<f64> = all_trades.iter().map(|t| t.return_pct).collect();
-    let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
+    let mean_ret = if !returns.is_empty() {
+        returns.iter().sum::<f64>() / returns.len() as f64
+    } else {
+        0.0
+    };
     let var = if returns.len() > 1 {
         returns.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
     } else {
         0.0
     };
-    let sharpe = if var.sqrt() > 0.0 { (mean_ret / var.sqrt()) * (252.0_f64).sqrt() } else { 0.0 };
+    let sharpe = if var.sqrt() > 0.0 {
+        (mean_ret / var.sqrt()) * (252.0_f64).sqrt()
+    } else {
+        0.0
+    };
 
     BacktestResult {
         symbol: symbol.to_string(),
@@ -865,7 +997,14 @@ mod tests {
         let base_ts = 1_796_000_000_i64;
         for i in 0..n {
             let px = 100.0 + (i as f64) * 0.25 + ((i % 7) as f64) * 0.6;
-            bars.push(Bar::new(base_ts + (i as i64) * 60, px, px + 0.9, px - 0.5, px + 0.4, 1_000.0));
+            bars.push(Bar::new(
+                base_ts + (i as i64) * 60,
+                px,
+                px + 0.9,
+                px - 0.5,
+                px + 0.4,
+                1_000.0,
+            ));
         }
         bars
     }
@@ -873,7 +1012,9 @@ mod tests {
     #[test]
     fn trade_marker_timestamps_accept_numeric_and_rfc3339_values() {
         assert_eq!(parse_trade_timestamp("1796000000"), 1_796_000_000);
-        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-05T03:00:00Z").unwrap().timestamp();
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-05T03:00:00Z")
+            .unwrap()
+            .timestamp();
         assert_eq!(parse_trade_timestamp("2026-12-05T03:00:00Z"), expected);
     }
 
@@ -887,7 +1028,14 @@ mod tests {
         ];
         let parsed = parse_causal_bbo_snapshots(&events);
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0], HistoricalBboSnapshot { ts: 120, bid: 99.0, ask: 100.0 });
+        assert_eq!(
+            parsed[0],
+            HistoricalBboSnapshot {
+                ts: 120,
+                bid: 99.0,
+                ask: 100.0
+            }
+        );
     }
 
     #[test]
@@ -898,8 +1046,14 @@ mod tests {
         let second = run_backtest("BTCUSDT", 35, &bars, &params, 1000.0, 0.95, 0.0, 0.0);
         assert_eq!(first.trades.len(), second.trades.len());
         assert_eq!(first.total_trades, second.total_trades);
-        assert_eq!(first.ending_equity.to_bits(), second.ending_equity.to_bits());
-        assert_eq!(first.total_return_pct.to_bits(), second.total_return_pct.to_bits());
+        assert_eq!(
+            first.ending_equity.to_bits(),
+            second.ending_equity.to_bits()
+        );
+        assert_eq!(
+            first.total_return_pct.to_bits(),
+            second.total_return_pct.to_bits()
+        );
         for (a, b) in first.trades.iter().zip(second.trades.iter()) {
             assert_eq!(a.entry_time, b.entry_time);
             assert_eq!(a.exit_time, b.exit_time);
@@ -911,24 +1065,49 @@ mod tests {
     #[test]
     fn signed_direction_pnl_is_symmetric() {
         use crate::model::TradeDirection;
-        assert_eq!(signed_gross_pnl(TradeDirection::Long, 100.0, 101.0, 2.0), 2.0);
-        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 99.0, 2.0), 2.0);
-        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 101.0, 2.0), -2.0);
+        assert_eq!(
+            signed_gross_pnl(TradeDirection::Long, 100.0, 101.0, 2.0),
+            2.0
+        );
+        assert_eq!(
+            signed_gross_pnl(TradeDirection::Short, 100.0, 99.0, 2.0),
+            2.0
+        );
+        assert_eq!(
+            signed_gross_pnl(TradeDirection::Short, 100.0, 101.0, 2.0),
+            -2.0
+        );
     }
 
     #[test]
     fn custom_commission_is_a_rate_on_each_fill() {
         assert_eq!(execution_fee(10_000.0, 0.00055), 5.5);
-        assert_eq!(execution_fee(10_000.0, 0.0), tr_data::calculate_bybit_execution_fee(10_000.0, false));
+        assert_eq!(
+            execution_fee(10_000.0, 0.0),
+            tr_data::calculate_bybit_execution_fee(10_000.0, false)
+        );
     }
 
     #[test]
     fn bbo_fill_uses_last_snapshot_at_or_before_execution_time() {
-        let snapshots = vec![HistoricalBboSnapshot { ts: 100, bid: 99.0, ask: 101.0 }];
+        let snapshots = vec![HistoricalBboSnapshot {
+            ts: 100,
+            bid: 99.0,
+            ask: 101.0,
+        }];
         assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 102.01);
         assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 98.01);
         assert_eq!(causal_bbo_fill(&snapshots, 99, true, 110.0, 0.01), 111.1);
-        assert_eq!(causal_bbo_fill(&snapshots, 100 + MAX_HISTORICAL_BBO_AGE_SECONDS + 1, true, 110.0, 0.01), 111.1);
+        assert_eq!(
+            causal_bbo_fill(
+                &snapshots,
+                100 + MAX_HISTORICAL_BBO_AGE_SECONDS + 1,
+                true,
+                110.0,
+                0.01
+            ),
+            111.1
+        );
     }
 
     #[test]
@@ -936,15 +1115,32 @@ mod tests {
         let bars = mk_bars(80);
         let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
-        let Some(first_buy) = signals.iter().find(|s| s.long_signal) else { return };
-        let first_buy_candle_idx = bars.iter().position(|b| b.ts == first_buy.bar_time).unwrap();
-        assert!(first_buy_candle_idx >= 11, "Signal must occur after lookback + 1");
+        let Some(first_buy) = signals.iter().find(|s| s.long_signal) else {
+            return;
+        };
+        let first_buy_candle_idx = bars
+            .iter()
+            .position(|b| b.ts == first_buy.bar_time)
+            .unwrap();
+        assert!(
+            first_buy_candle_idx >= 11,
+            "Signal must occur after lookback + 1"
+        );
 
         // Blocking index 0 (prior to warmup) must NOT block later aligned buys
         let mut unrelated_mask = vec![true; bars.len()];
         unrelated_mask[0] = false;
-        let res_unrelated =
-            run_backtest_with_technical_mask("MRNA-USD", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0, &unrelated_mask);
+        let res_unrelated = run_backtest_with_technical_mask(
+            "MRNA-USD",
+            1,
+            &bars,
+            &params,
+            100.0,
+            0.95,
+            0.0,
+            0.0,
+            &unrelated_mask,
+        );
         let res_open = run_backtest_with_technical_mask(
             "MRNA-USD",
             1,
@@ -956,13 +1152,25 @@ mod tests {
             0.0,
             &vec![true; bars.len()],
         );
-        assert_eq!(res_unrelated.trades.first().map(|t| &t.entry_time), res_open.trades.first().map(|t| &t.entry_time));
+        assert_eq!(
+            res_unrelated.trades.first().map(|t| &t.entry_time),
+            res_open.trades.first().map(|t| &t.entry_time)
+        );
 
         // Blocking exact candle index of first_buy must skip that entry
         let mut exact_mask = vec![true; bars.len()];
         exact_mask[first_buy_candle_idx] = false;
-        let res_blocked =
-            run_backtest_with_technical_mask("MRNA-USD", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0, &exact_mask);
+        let res_blocked = run_backtest_with_technical_mask(
+            "MRNA-USD",
+            1,
+            &bars,
+            &params,
+            100.0,
+            0.95,
+            0.0,
+            0.0,
+            &exact_mask,
+        );
         if let Some(first_trade) = res_blocked.trades.first() {
             assert_ne!(first_trade.entry_time, first_buy.bar_time.to_string());
         }
@@ -973,7 +1181,9 @@ mod tests {
         let bars = mk_bars(120);
         let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
-        let Some(first_signal) = signals.iter().find(|signal| signal.long_signal) else { return };
+        let Some(first_signal) = signals.iter().find(|signal| signal.long_signal) else {
+            return;
+        };
         let result = run_backtest_with_technical_mask(
             "BTCUSDT",
             4,
@@ -985,9 +1195,14 @@ mod tests {
             0.0,
             &vec![true; bars.len()],
         );
-        let Some(first_trade) = result.trades.first() else { return };
+        let Some(first_trade) = result.trades.first() else {
+            return;
+        };
         let first_entry: i64 = first_trade.entry_time.parse().unwrap();
-        assert!(first_entry > first_signal.bar_time, "entry must occur after the signal candle closes");
+        assert!(
+            first_entry > first_signal.bar_time,
+            "entry must occur after the signal candle closes"
+        );
     }
 
     #[test]
@@ -1016,10 +1231,14 @@ mod tests {
         let entry_bar = Bar::new(bars[signal_bar].ts + 60, 100.0, 140.0, 60.0, 100.0, 1_000.0);
         bars.push(entry_bar);
         let params = StrategyParams::default();
-        let signal_snapshot = entry_risk_params(&params, &bars[..signal_bar + 1], 100.0, None, None);
+        let signal_snapshot =
+            entry_risk_params(&params, &bars[..signal_bar + 1], 100.0, None, None);
         let leaked_snapshot = entry_risk_params(&params, &bars[..], 100.0, None, None);
         assert_ne!(signal_snapshot.stop_loss_pct, leaked_snapshot.stop_loss_pct);
-        assert_ne!(signal_snapshot.take_profit_pct, leaked_snapshot.take_profit_pct);
+        assert_ne!(
+            signal_snapshot.take_profit_pct,
+            leaked_snapshot.take_profit_pct
+        );
     }
 
     #[test]
@@ -1042,7 +1261,10 @@ mod tests {
         );
         for tr in &oos_res.trades {
             let entry_ts: i64 = tr.entry_time.parse().unwrap();
-            assert!(entry_ts >= cutoff, "OOS trade entered before blind cutoff: {entry_ts} < {cutoff}");
+            assert!(
+                entry_ts >= cutoff,
+                "OOS trade entered before blind cutoff: {entry_ts} < {cutoff}"
+            );
         }
     }
 
@@ -1073,7 +1295,10 @@ mod tests {
             for tr in &res.trades {
                 let entry_ts: i64 = tr.entry_time.parse().unwrap();
                 let exit_ts: i64 = tr.exit_time.parse().unwrap();
-                assert!(entry_ts >= start_ts, "Entry before fold start: {entry_ts} < {start_ts}");
+                assert!(
+                    entry_ts >= start_ts,
+                    "Entry before fold start: {entry_ts} < {start_ts}"
+                );
                 if let Some(et) = end_ts {
                     assert!(exit_ts < et, "Exit leaked past fold end: {exit_ts} >= {et}");
                 }
@@ -1082,7 +1307,12 @@ mod tests {
             folds.push(res);
         }
         let stitched = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &folds);
-        let ledger_equity = 100.0 + stitched.trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
+        let ledger_equity = 100.0
+            + stitched
+                .trades
+                .iter()
+                .map(|trade| trade.net_pnl)
+                .sum::<f64>();
         assert!((stitched.ending_equity - ledger_equity).abs() < 1e-9);
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
@@ -1095,8 +1325,13 @@ mod tests {
         assert_eq!(stitched.win_rate.to_bits(), win_rate.to_bits());
         assert_eq!(stitched.profit_factor.to_bits(), profit_factor.to_bits());
 
-        let duplicated =
-            stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
+        let duplicated = stitch_walk_forward_results(
+            "ANT-USD",
+            1,
+            &params,
+            100.0,
+            &[folds[0].clone(), folds[0].clone()],
+        );
         assert_eq!(duplicated.trades.len(), folds[0].trades.len());
         assert_eq!(duplicated.total_trades, folds[0].total_trades);
     }

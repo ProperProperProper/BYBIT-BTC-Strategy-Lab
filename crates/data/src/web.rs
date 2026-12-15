@@ -19,7 +19,9 @@ use tr_core::{AssetClass, Bar, Timeframe};
 
 use crate::crypto::CryptoProvider;
 use crate::sample::SampleProvider;
-use crate::{LiveFeed, MarketData, OrderBook, Quote, YieldCurves, is_perp, perp_needs_server, security};
+use crate::{
+    LiveFeed, MarketData, OrderBook, Quote, YieldCurves, is_perp, perp_needs_server, security,
+};
 
 pub struct WebMarkets {
     crypto: CryptoProvider,
@@ -28,7 +30,10 @@ pub struct WebMarkets {
 
 impl WebMarkets {
     pub fn new() -> Result<Self> {
-        Ok(Self { crypto: CryptoProvider::new()?, sample: SampleProvider::default() })
+        Ok(Self {
+            crypto: CryptoProvider::new()?,
+            sample: SampleProvider::default(),
+        })
     }
 }
 
@@ -37,22 +42,34 @@ impl WebMarkets {
 /// server on the same machine, such as `ws://localhost:8787/ws`. Other servers are refused, so a
 /// link can't point someone's page at a server that isn't ours.
 pub fn server_url(built: Option<&str>, requested: Option<&str>) -> Option<String> {
-    let built = built.map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
-    let Some(requested) = requested.map(str::trim) else { return built };
+    let built = built
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let Some(requested) = requested.map(str::trim) else {
+        return built;
+    };
     if requested.eq_ignore_ascii_case("off") {
         return None;
     }
     if is_local(requested) {
         return Some(requested.to_string());
     }
-    tracing::warn!("?server= takes a server on this machine (ws://localhost:8787/ws) or off; ignoring it");
+    tracing::warn!(
+        "?server= takes a server on this machine (ws://localhost:8787/ws) or off; ignoring it"
+    );
     built
 }
 
 /// A `ws://` or `wss://` URL whose host is this machine. Anything unusual (user info, other
 /// spellings of the address) counts as not local.
 fn is_local(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("ws://").or_else(|| url.strip_prefix("wss://")) else { return false };
+    let Some(rest) = url
+        .strip_prefix("ws://")
+        .or_else(|| url.strip_prefix("wss://"))
+    else {
+        return false;
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.contains('@') {
         return false;
@@ -74,7 +91,13 @@ impl MarketData for WebMarkets {
         "binance+sample"
     }
 
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
@@ -125,9 +148,15 @@ mod tests {
     #[tokio::test]
     async fn non_crypto_comes_from_sample_data() {
         let m = WebMarkets::new().unwrap();
-        let bars = m.history("AAPL US Equity", Timeframe::M1, None, 50).await.unwrap();
+        let bars = m
+            .history("AAPL US Equity", Timeframe::M1, None, 50)
+            .await
+            .unwrap();
         assert_eq!(bars.len(), 50);
-        let q = m.quotes(&["AAPL US Equity".into(), "EURUSD Curncy".into()]).await.unwrap();
+        let q = m
+            .quotes(&["AAPL US Equity".into(), "EURUSD Curncy".into()])
+            .await
+            .unwrap();
         assert_eq!(q.len(), 2);
         assert!(m.live("AAPL US Equity", Timeframe::M1).is_none());
         assert!(m.order_book("AAPL US Equity", 10).await.is_err());
@@ -138,20 +167,39 @@ mod tests {
     #[tokio::test]
     async fn perps_need_the_server() {
         let m = WebMarkets::new().unwrap();
-        assert!(m.history("xyz:AAPL", Timeframe::M1, None, 50).await.is_err());
+        assert!(
+            m.history("xyz:AAPL", Timeframe::M1, None, 50)
+                .await
+                .is_err()
+        );
         assert!(m.order_book("xyz:AAPL", 10).await.is_err());
-        let q = m.quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()]).await.unwrap();
-        assert_eq!(q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["AAPL US Equity"]);
+        let q = m
+            .quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(),
+            ["AAPL US Equity"]
+        );
     }
 
     #[test]
     fn server_url_from_the_build_or_a_local_override() {
         let prod = Some("wss://terminal-gateway.style.dev/ws");
         assert_eq!(server_url(prod, None).as_deref(), prod);
-        assert_eq!(server_url(Some(" "), None), None, "an empty build setting means no server");
+        assert_eq!(
+            server_url(Some(" "), None),
+            None,
+            "an empty build setting means no server"
+        );
         assert_eq!(server_url(None, None), None);
         assert_eq!(server_url(prod, Some("off")), None);
-        for local in ["ws://localhost:8787/ws", "ws://127.0.0.1:9", "wss://[::1]:8787/ws", "ws://LOCALHOST/ws"] {
+        for local in [
+            "ws://localhost:8787/ws",
+            "ws://127.0.0.1:9",
+            "wss://[::1]:8787/ws",
+            "ws://LOCALHOST/ws",
+        ] {
             assert_eq!(server_url(prod, Some(local)).as_deref(), Some(local));
             assert_eq!(server_url(None, Some(local)).as_deref(), Some(local));
         }
@@ -163,7 +211,11 @@ mod tests {
             "http://localhost:8787/ws",
             "",
         ] {
-            assert_eq!(server_url(prod, Some(refused)).as_deref(), prod, "{refused}");
+            assert_eq!(
+                server_url(prod, Some(refused)).as_deref(),
+                prod,
+                "{refused}"
+            );
             assert_eq!(server_url(None, Some(refused)), None, "{refused}");
         }
     }
@@ -171,7 +223,13 @@ mod tests {
     #[tokio::test]
     async fn the_server_goes_in_front_of_the_browser_sources() {
         assert_eq!(crate::for_browser(false, None).name(), "binance+sample");
-        assert_eq!(crate::for_browser(false, Some("ws://127.0.0.1:9/ws")).name(), "server+binance+sample");
-        assert_eq!(crate::for_browser(true, Some("ws://127.0.0.1:9/ws")).name(), "sample");
+        assert_eq!(
+            crate::for_browser(false, Some("ws://127.0.0.1:9/ws")).name(),
+            "server+binance+sample"
+        );
+        assert_eq!(
+            crate::for_browser(true, Some("ws://127.0.0.1:9/ws")).name(),
+            "sample"
+        );
     }
 }

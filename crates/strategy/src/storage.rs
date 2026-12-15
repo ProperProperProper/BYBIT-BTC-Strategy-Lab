@@ -1,5 +1,7 @@
 use crate::agents::EquationRewrite;
-use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
+use crate::model::{
+    BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig,
+};
 use crate::optimizer::{STRATEGY_INTERVALS, is_promotion_eligible};
 use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
@@ -82,9 +84,13 @@ pub struct BacktestStatsRecord {
 fn result_metadata(res: &BacktestResult) -> (String, String) {
     // Package versions are not source provenance; unknown builds must remain
     // visibly unproven rather than masquerading as a current deployment.
-    let build_hash = option_env!("GIT_COMMIT_HASH").unwrap_or("unknown").to_string();
+    let build_hash = option_env!("GIT_COMMIT_HASH")
+        .unwrap_or("unknown")
+        .to_string();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&res.params).unwrap_or_default().hash(&mut hasher);
+    serde_json::to_string(&res.params)
+        .unwrap_or_default()
+        .hash(&mut hasher);
     res.interval.hash(&mut hasher);
     let config_hash = format!("{:016x}", hasher.finish());
     (build_hash, config_hash)
@@ -133,7 +139,10 @@ pub fn save_live_position_risk(root: &Path, risk: Option<&LivePositionRisk>) -> 
     std::fs::create_dir_all(root)?;
     let path = root.join("live_position_risk.json");
     if let Some(risk) = risk {
-        let tmp = root.join(format!(".live_position_risk.json.{}.tmp", std::process::id()));
+        let tmp = root.join(format!(
+            ".live_position_risk.json.{}.tmp",
+            std::process::id()
+        ));
         let bytes = serde_json::to_vec_pretty(risk)?;
         {
             use std::io::Write;
@@ -155,7 +164,10 @@ pub fn load_live_position_risk(root: &Path) -> Option<LivePositionRisk> {
 }
 
 fn validate_live_fill(fill: &LiveExecutionFill) -> Result<()> {
-    anyhow::ensure!(!fill.exec_id.trim().is_empty() && !fill.order_id.trim().is_empty(), "fill IDs must not be empty");
+    anyhow::ensure!(
+        !fill.exec_id.trim().is_empty() && !fill.order_id.trim().is_empty(),
+        "fill IDs must not be empty"
+    );
     anyhow::ensure!(
         fill.ts_ms >= 0
             && fill.price.is_finite()
@@ -168,7 +180,10 @@ fn validate_live_fill(fill: &LiveExecutionFill) -> Result<()> {
         fill.exec_id
     );
     anyhow::ensure!(
-        matches!(fill.side.trim().to_ascii_uppercase().as_str(), "BUY" | "SELL"),
+        matches!(
+            fill.side.trim().to_ascii_uppercase().as_str(),
+            "BUY" | "SELL"
+        ),
         "invalid fill side for {}",
         fill.exec_id
     );
@@ -205,15 +220,21 @@ pub fn save_live_recovery_snapshot(
             )
             .optional()?;
         if let Some(previous) = existing {
-            anyhow::ensure!(previous == *fill, "execution {} changed after persistence", fill.exec_id);
+            anyhow::ensure!(
+                previous == *fill,
+                "execution {} changed after persistence",
+                fill.exec_id
+            );
         } else {
             tx.execute("INSERT INTO live_execution_fills(exec_id,order_id,ts_ms,side,price,qty,fee,is_maker,stored_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,unixepoch())", params![fill.exec_id, fill.order_id, fill.ts_ms, fill.side, fill.price, fill.qty, fill.fee, fill.is_maker as i64])?;
         }
     }
     let previous: Option<(i64, i64)> = tx
-        .query_row("SELECT generation,cursor_ms FROM live_recovery_snapshot WHERE id=1", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT generation,cursor_ms FROM live_recovery_snapshot WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()?;
     if let Some((_, previous_cursor)) = previous {
         anyhow::ensure!(
@@ -229,14 +250,21 @@ pub fn save_live_recovery_snapshot(
         .ok_or_else(|| anyhow::anyhow!("published recovery generation disappeared"))
 }
 
-pub fn load_live_recovery_snapshot(root: &Path, anchor_ms: i64) -> Result<Option<LiveRecoverySnapshot>> {
+pub fn load_live_recovery_snapshot(
+    root: &Path,
+    anchor_ms: i64,
+) -> Result<Option<LiveRecoverySnapshot>> {
     let conn = open_param_db(root)?;
     let row: Option<(i64, i64, Option<String>)> = conn
-        .query_row("SELECT generation,cursor_ms,risk_json FROM live_recovery_snapshot WHERE id=1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT generation,cursor_ms,risk_json FROM live_recovery_snapshot WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?;
-    let Some((generation, cursor_ms, risk_json)) = row else { return Ok(None) };
+    let Some((generation, cursor_ms, risk_json)) = row else {
+        return Ok(None);
+    };
     anyhow::ensure!(
         generation > 0 && cursor_ms >= 0 && cursor_ms <= anchor_ms,
         "invalid or mismatched recovery snapshot"
@@ -326,11 +354,23 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     // the database is opened so stale evidence cannot influence selection or
     // dashboard reads.
     conn.execute("DELETE FROM interval_evidence WHERE interval != 35", [])?;
-    conn.execute("DELETE FROM best_interval_evidence WHERE interval != 35", [])?;
-    conn.execute("DELETE FROM profitable_strategy_params WHERE interval != 35", [])?;
+    conn.execute(
+        "DELETE FROM best_interval_evidence WHERE interval != 35",
+        [],
+    )?;
+    conn.execute(
+        "DELETE FROM profitable_strategy_params WHERE interval != 35",
+        [],
+    )?;
     conn.execute("DELETE FROM winning_strategies WHERE interval != 35", [])?;
-    conn.execute("DELETE FROM equation_winning_strategies WHERE interval != 35", [])?;
-    conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 35", [])?;
+    conn.execute(
+        "DELETE FROM equation_winning_strategies WHERE interval != 35",
+        [],
+    )?;
+    conn.execute(
+        "DELETE FROM optimizer_direction_runs WHERE interval != 35",
+        [],
+    )?;
     migrate_strategy_catalogue(&mut conn)?;
     Ok(conn)
 }
@@ -358,16 +398,30 @@ pub struct CatalogueRecord {
 const STRATEGY_KB: &str = include_str!("../../../TRADING_STRATEGY_KB.md");
 
 fn catalogue_number(id: &str, prefix: char, width: usize) -> Result<i64> {
-    let number: i64 = id.strip_prefix(prefix).context("invalid catalogue ID prefix")?.parse()?;
-    anyhow::ensure!(number > 0 && id == format!("{prefix}{number:0width$}"), "invalid catalogue ID {id}");
+    let number: i64 = id
+        .strip_prefix(prefix)
+        .context("invalid catalogue ID prefix")?
+        .parse()?;
+    anyhow::ensure!(
+        number > 0 && id == format!("{prefix}{number:0width$}"),
+        "invalid catalogue ID {id}"
+    );
     Ok(number)
 }
 
 fn catalogue_fingerprint(strategy: &CatalogueStrategy) -> Result<String> {
     let mut namespaces = serde_json::json!([strategy.entry_id, strategy.exit_id]);
     let fields = namespaces.as_array_mut().unwrap();
-    for value in [&strategy.entry_params, &strategy.exit_params, &strategy.filter_params, &strategy.risk_params] {
-        anyhow::ensure!(value.is_object(), "catalogue parameters must be JSON objects");
+    for value in [
+        &strategy.entry_params,
+        &strategy.exit_params,
+        &strategy.filter_params,
+        &strategy.risk_params,
+    ] {
+        anyhow::ensure!(
+            value.is_object(),
+            "catalogue parameters must be JSON objects"
+        );
         let mut canonical = value.clone();
         canonical.sort_all_objects();
         fields.push(canonical);
@@ -381,9 +435,10 @@ fn insert_catalogue_strategy(
     imported_id: Option<i64>,
 ) -> Result<i64> {
     let fingerprint = catalogue_fingerprint(strategy)?;
-    for (prefix, id, definition) in
-        [('E', &strategy.entry_id, &strategy.entry_definition), ('X', &strategy.exit_id, &strategy.exit_definition)]
-    {
+    for (prefix, id, definition) in [
+        ('E', &strategy.entry_id, &strategy.entry_definition),
+        ('X', &strategy.exit_id, &strategy.exit_definition),
+    ] {
         catalogue_number(id, prefix, 2)?;
         let definition = definition.trim();
         anyhow::ensure!(!definition.is_empty(), "empty definition for {id}");
@@ -391,19 +446,28 @@ fn insert_catalogue_strategy(
             "INSERT INTO catalogue_modules(id,definition) VALUES (?1,?2) ON CONFLICT(id) DO NOTHING",
             params![id, definition],
         )?;
-        let identical: bool =
-            conn.query_row("SELECT definition=?2 FROM catalogue_modules WHERE id=?1", params![id, definition], |r| {
-                r.get(0)
-            })?;
+        let identical: bool = conn.query_row(
+            "SELECT definition=?2 FROM catalogue_modules WHERE id=?1",
+            params![id, definition],
+            |r| r.get(0),
+        )?;
         anyhow::ensure!(identical, "conflicting catalogue definition for {id}");
     }
     let existing: Option<i64> = conn
-        .query_row("SELECT id FROM strategy_catalogue WHERE fingerprint=?1", [&fingerprint], |r| r.get(0))
+        .query_row(
+            "SELECT id FROM strategy_catalogue WHERE fingerprint=?1",
+            [&fingerprint],
+            |r| r.get(0),
+        )
         .optional()?;
     let id = match (existing, imported_id) {
         (Some(id), None) => return Ok(id),
         (_, Some(id)) => id,
-        (None, None) => conn.query_row("SELECT COALESCE(MAX(id),0)+1 FROM catalogue_ids", [], |r| r.get(0))?,
+        (None, None) => {
+            conn.query_row("SELECT COALESCE(MAX(id),0)+1 FROM catalogue_ids", [], |r| {
+                r.get(0)
+            })?
+        }
     };
     let canonical = existing.unwrap_or(id);
     if existing.is_none() {
@@ -412,7 +476,10 @@ fn insert_catalogue_strategy(
             strategy.entry_params.to_string(),strategy.exit_params.to_string(),strategy.filter_params.to_string(),
             strategy.risk_params.to_string(),fingerprint])?;
     }
-    conn.execute("INSERT INTO catalogue_ids(id,canonical_id) VALUES (?1,?2)", params![id, canonical])?;
+    conn.execute(
+        "INSERT INTO catalogue_ids(id,canonical_id) VALUES (?1,?2)",
+        params![id, canonical],
+    )?;
     Ok(canonical)
 }
 
@@ -473,14 +540,23 @@ fn migrate_strategy_catalogue(conn: &mut rusqlite::Connection) -> Result<()> {
             );
         }
     }
-    anyhow::ensure!(pairs.keys().copied().eq(1..=200), "expected KB strategy IDs S001 through S200");
+    anyhow::ensure!(
+        pairs.keys().copied().eq(1..=200),
+        "expected KB strategy IDs S001 through S200"
+    );
     for (id, (entry, exit)) in pairs {
         let empty = || serde_json::json!({});
         let strategy = CatalogueStrategy {
             entry_id: entry.into(),
             exit_id: exit.into(),
-            entry_definition: definitions.get(entry).with_context(|| format!("missing {entry}"))?.clone(),
-            exit_definition: definitions.get(exit).with_context(|| format!("missing {exit}"))?.clone(),
+            entry_definition: definitions
+                .get(entry)
+                .with_context(|| format!("missing {entry}"))?
+                .clone(),
+            exit_definition: definitions
+                .get(exit)
+                .with_context(|| format!("missing {exit}"))?
+                .clone(),
             entry_params: empty(),
             exit_params: empty(),
             filter_params: empty(),
@@ -513,7 +589,9 @@ pub fn load_strategy_catalogue(root: &Path) -> Result<Vec<CatalogueRecord>> {
     let mut rows = stmt.query([])?;
     let mut records = Vec::new();
     while let Some(row) = rows.next()? {
-        let json = |index| -> Result<serde_json::Value> { Ok(serde_json::from_str(row.get_ref(index)?.as_str()?)?) };
+        let json = |index| -> Result<serde_json::Value> {
+            Ok(serde_json::from_str(row.get_ref(index)?.as_str()?)?)
+        };
         records.push(CatalogueRecord {
             strategy_id: format!("S{:03}", row.get::<_, i64>(0)?),
             canonical_id: format!("S{:03}", row.get::<_, i64>(1)?),
@@ -536,7 +614,11 @@ pub fn enqueue_research_task(root: &Path, t: &NewResearchTask, now: i64) -> Resu
     let c = open_param_db(root)?;
     Ok(c.execute("INSERT OR IGNORE INTO research_tasks(id,hypothesis_type,params_json,config_json,source_start_ts,source_end_ts,source_candle_hash,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,?7,'queued',?8,?8)",params![t.id,t.hypothesis_type,t.params_json,t.config_json,t.source_start_ts,t.source_end_ts,t.source_candle_hash,now])?==1)
 }
-pub fn claim_research_task(root: &Path, _worker: &str, lease: Duration) -> Result<Option<ResearchTask>> {
+pub fn claim_research_task(
+    root: &Path,
+    _worker: &str,
+    lease: Duration,
+) -> Result<Option<ResearchTask>> {
     let now = chrono::Utc::now().timestamp();
     let mut c = open_param_db(root)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -545,9 +627,11 @@ pub fn claim_research_task(root: &Path, _worker: &str, lease: Duration) -> Resul
         params![now - lease.as_secs() as i64],
     )?;
     let id: Option<String> = tx
-        .query_row("SELECT id FROM research_tasks WHERE status='queued' ORDER BY created_at,id LIMIT 1", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT id FROM research_tasks WHERE status='queued' ORDER BY created_at,id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     let Some(id) = id else {
         tx.commit()?;
@@ -575,7 +659,10 @@ pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()
     let dir = root.join("strategies").join(symbol_slug(&manifest.symbol));
     std::fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(manifest)?;
-    std::fs::write(dir.join(format!("replay_manifest_{}.json", manifest.run_id)), &json)?;
+    std::fs::write(
+        dir.join(format!("replay_manifest_{}.json", manifest.run_id)),
+        &json,
+    )?;
     let conn = open_param_db(root)?;
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO research_runs(run_id,symbol,interval,scored_start_ts,scored_end_ts,input_rows,scored_rows,expected_scored_rows,data_hash,manifest_json,created_at)
@@ -612,7 +699,10 @@ pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Re
             fill.exec_id
         );
         anyhow::ensure!(
-            matches!(fill.side.trim().to_ascii_uppercase().as_str(), "BUY" | "SELL"),
+            matches!(
+                fill.side.trim().to_ascii_uppercase().as_str(),
+                "BUY" | "SELL"
+            ),
             "invalid fill side for {}",
             fill.exec_id
         );
@@ -635,7 +725,11 @@ pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Re
             )
             .optional()?;
         if let Some(previous) = existing {
-            anyhow::ensure!(previous == *fill, "execution {} changed after persistence", fill.exec_id);
+            anyhow::ensure!(
+                previous == *fill,
+                "execution {} changed after persistence",
+                fill.exec_id
+            );
             continue;
         }
         tx.execute(
@@ -685,7 +779,11 @@ pub fn load_live_execution_fills(root: &Path, anchor_ms: i64) -> Result<Vec<Live
 /// Returns the newest persisted execution timestamp, if the ledger is non-empty.
 pub fn latest_live_execution_fill_ts(root: &Path) -> Result<Option<i64>> {
     let conn = open_param_db(root)?;
-    Ok(conn.query_row("SELECT MAX(ts_ms) FROM live_execution_fills", [], |row| row.get(0))?)
+    Ok(
+        conn.query_row("SELECT MAX(ts_ms) FROM live_execution_fills", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 /// Durable audit marker proving that both directional candidate pools were evaluated.
@@ -706,7 +804,13 @@ pub fn record_optimizer_direction_run(
 
 /// Durable audit record for every qualified interval winner and ranked candidate
 /// supplied by an optimization cycle. Results are append-only for later analysis.
-pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, rank: usize, source: &str) -> Result<()> {
+pub fn save_winning_strategy(
+    root: &Path,
+    symbol: &str,
+    res: &BacktestResult,
+    rank: usize,
+    source: &str,
+) -> Result<()> {
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
@@ -871,7 +975,10 @@ impl StagedPromotionEvidence {
         Ok(evidence_digest(&Self::encode(report, baseline)?))
     }
 
-    fn encode(report: &crate::staged_backtester::StagedBacktestReport, baseline: &BacktestResult) -> Result<Vec<u8>> {
+    fn encode(
+        report: &crate::staged_backtester::StagedBacktestReport,
+        baseline: &BacktestResult,
+    ) -> Result<Vec<u8>> {
         #[derive(serde::Serialize)]
         struct Record<'a> {
             report: &'a crate::staged_backtester::StagedBacktestReport,
@@ -886,7 +993,11 @@ impl StagedPromotionEvidence {
         baseline: &BacktestResult,
     ) -> Result<()> {
         let gate = crate::staged_backtester::evaluate_staged_promotion_gate(report, baseline);
-        anyhow::ensure!(gate.allowed, "staged promotion evidence rejected: {}", gate.reason);
+        anyhow::ensure!(
+            gate.allowed,
+            "staged promotion evidence rejected: {}",
+            gate.reason
+        );
         let bytes = Self::encode(report, baseline)?;
         open_param_db(root)?.execute(
             "INSERT INTO staged_promotion_evidence(digest,evidence) VALUES (?1,?2) ON CONFLICT(digest) DO NOTHING",
@@ -901,7 +1012,10 @@ impl StagedPromotionEvidence {
             [digest],
             |row| row.get(0),
         )?;
-        anyhow::ensure!(evidence_digest(&bytes) == digest, "staged promotion evidence digest mismatch");
+        anyhow::ensure!(
+            evidence_digest(&bytes) == digest,
+            "staged promotion evidence digest mismatch"
+        );
         Ok(serde_json::from_slice(&bytes)?)
     }
 }
@@ -914,7 +1028,8 @@ pub fn load_unified_promoted_params(
     interval: usize,
 ) -> Option<(StrategyParams, StrategyParams)> {
     let (stored_interval, long, short, _) = load_latest_unified_promoted(root, symbol)?;
-    (stored_interval == crate::optimizer::normalize_strategy_interval(interval)).then_some((long, short))
+    (stored_interval == crate::optimizer::normalize_strategy_interval(interval))
+        .then_some((long, short))
 }
 
 /// Loads the newest long-only winner for the symbol. The compatibility tuple
@@ -948,15 +1063,25 @@ pub fn load_latest_unified_promoted_with_created_at(
     let mut rows = stmt.query(params![symbol, cutoff]).ok()?;
     while let Some(row) = rows.next().ok()? {
         let interval = usize::try_from(row.get::<_, i64>(1).ok()?).ok()?;
-        let parse_result = |index| serde_json::from_str::<BacktestResult>(row.get_ref(index).ok()?.as_str().ok()?).ok();
-        let (Some(long), Some(combined)) = (parse_result(3), parse_result(4)) else { continue };
-        let Ok(params) = serde_json::from_str::<StrategyParams>(row.get_ref(2).ok()?.as_str().ok()?) else { continue };
+        let parse_result = |index| {
+            serde_json::from_str::<BacktestResult>(row.get_ref(index).ok()?.as_str().ok()?).ok()
+        };
+        let (Some(long), Some(combined)) = (parse_result(3), parse_result(4)) else {
+            continue;
+        };
+        let Ok(params) =
+            serde_json::from_str::<StrategyParams>(row.get_ref(2).ok()?.as_str().ok()?)
+        else {
+            continue;
+        };
         if interval == 35
             && params.direction == crate::model::TradeDirection::Long
             && long.params == params
-            && [&long, &combined]
-                .iter()
-                .all(|r| r.symbol == symbol && r.interval == interval && crate::optimizer::is_promotion_eligible(r))
+            && [&long, &combined].iter().all(|r| {
+                r.symbol == symbol
+                    && r.interval == interval
+                    && crate::optimizer::is_promotion_eligible(r)
+            })
         {
             return Some((interval, params.clone(), params, combined, row.get(0).ok()?));
         }
@@ -975,7 +1100,10 @@ pub fn load_latest_unified_promoted(
 }
 
 /// Loads the newest long-only result. The compatibility tuple repeats it.
-pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Option<(BacktestResult, BacktestResult)> {
+pub fn load_latest_unified_directional_results(
+    root: &Path,
+    symbol: &str,
+) -> Option<(BacktestResult, BacktestResult)> {
     let conn = open_param_db(root).ok()?;
     let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
     let mut stmt = conn
@@ -985,7 +1113,9 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
              ORDER BY created_at DESC,id DESC",
         )
         .ok()?;
-    let raw: String = stmt.query_row(params![symbol, cutoff], |row| row.get(2)).ok()?;
+    let raw: String = stmt
+        .query_row(params![symbol, cutoff], |row| row.get(2))
+        .ok()?;
     let long: BacktestResult = serde_json::from_str(&raw).ok()?;
     Some((long.clone(), long))
 }
@@ -1003,12 +1133,16 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
         )
         .ok()?;
     let rows = stmt
-        .query_map(params![tr_data::BYBIT_SYMBOL], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+        .query_map(params![tr_data::BYBIT_SYMBOL], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
         .ok()?;
     let mut best: Option<BacktestStatsRecord> = None;
     let mut latest_batch: Option<i64> = None;
     for (created_at, raw) in rows.flatten() {
-        let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
+        let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else {
+            continue;
+        };
         if !is_promotion_eligible(&result) {
             continue;
         }
@@ -1032,13 +1166,16 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
             cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
             campaign_count: result.entry_campaign_count(),
             fill_count: result.exit_fill_count(),
-            build_hash: option_env!("GIT_COMMIT_HASH").unwrap_or("unknown").to_string(),
+            build_hash: option_env!("GIT_COMMIT_HASH")
+                .unwrap_or("unknown")
+                .to_string(),
             config_hash: String::new(),
             recorded_at: created_at,
         };
         let replace = best.as_ref().is_none_or(|current| {
             record.return_pct > current.return_pct
-                || (record.return_pct == current.return_pct && record.total_trades > current.total_trades)
+                || (record.return_pct == current.return_pct
+                    && record.total_trades > current.total_trades)
         });
         if replace {
             best = Some(record);
@@ -1051,7 +1188,10 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
 /// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
 pub fn save_interval_evidence(root: &Path, symbol: &str, res: &BacktestResult) -> Result<()> {
     if res.interval != 35 {
-        anyhow::bail!("refusing non-production interval evidence: {} minutes", res.interval);
+        anyhow::bail!(
+            "refusing non-production interval evidence: {} minutes",
+            res.interval
+        );
     }
     let conn = open_param_db(root)?;
     conn.execute(
@@ -1096,8 +1236,14 @@ pub fn save_profitable_params(
     Ok(())
 }
 
-pub fn load_profitable_params(root: &Path, _symbol: &str, limit: usize) -> Vec<ProfitableParamSeed> {
-    let Ok(conn) = open_param_db(root) else { return Vec::new() };
+pub fn load_profitable_params(
+    root: &Path,
+    _symbol: &str,
+    limit: usize,
+) -> Vec<ProfitableParamSeed> {
+    let Ok(conn) = open_param_db(root) else {
+        return Vec::new();
+    };
     let Ok(mut stmt) = conn.prepare(
         "SELECT interval, params_json, return_pct, total_trades FROM profitable_strategy_params
          WHERE symbol = ?1 AND return_pct > 0 ORDER BY return_pct DESC, total_trades DESC LIMIT ?2",
@@ -1106,8 +1252,9 @@ pub fn load_profitable_params(root: &Path, _symbol: &str, limit: usize) -> Vec<P
     };
     let Ok(rows) = stmt.query_map(params![tr_data::BYBIT_SYMBOL, limit as i64], |row| {
         let raw: String = row.get(1)?;
-        let parsed = serde_json::from_str::<StrategyParams>(&raw)
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?;
+        let parsed = serde_json::from_str::<StrategyParams>(&raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+        })?;
         Ok(ProfitableParamSeed {
             interval: row.get::<_, i64>(0)? as usize,
             params: parsed,
@@ -1146,7 +1293,10 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
         config_hash: result_metadata(res).1,
         recorded_at: chrono::Utc::now().timestamp(),
     };
-    std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
+    std::fs::write(
+        dir.join("backtest_stats.json"),
+        serde_json::to_string_pretty(&rec)?,
+    )?;
     std::fs::write(
         dir.join("backtest_result_metadata.json"),
         serde_json::json!({
@@ -1180,7 +1330,10 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
             res.total_trades as i64
         ],
     )?;
-    if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+    if let Ok(mut guard) = STATS_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
         guard.insert((root.to_path_buf(), slug), (Instant::now(), Some(rec)));
     }
     Ok(())
@@ -1190,21 +1343,33 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
 /// Detailed interval/candidate evidence remains in SQLite for auditability.
 pub fn clear_backtest_stats(root: &Path, symbol: &str) -> Result<()> {
     let slug = symbol_slug(symbol);
-    let path = root.join("strategies").join(slug).join("backtest_stats.json");
+    let path = root
+        .join("strategies")
+        .join(slug)
+        .join("backtest_stats.json");
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        guard.insert((root.to_path_buf(), symbol_slug(symbol)), (Instant::now(), None));
+    if let Ok(mut guard) = STATS_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        guard.insert(
+            (root.to_path_buf(), symbol_slug(symbol)),
+            (Instant::now(), None),
+        );
     }
     Ok(())
 }
 
 pub fn load_backtest_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
     let slug = symbol_slug(symbol);
-    let path = root.join("strategies").join(slug).join("backtest_stats.json");
+    let path = root
+        .join("strategies")
+        .join(slug)
+        .join("backtest_stats.json");
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
@@ -1234,15 +1399,20 @@ pub fn symbol_slug(symbol: &str) -> String {
 }
 
 pub fn slug_to_symbol(slug: &str) -> String {
-    if slug == "US-BTCUSDT" { tr_data::BYBIT_SYMBOL.to_string() } else { String::new() }
+    if slug == "US-BTCUSDT" {
+        tr_data::BYBIT_SYMBOL.to_string()
+    } else {
+        String::new()
+    }
 }
 
 pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
     let path = root.join("trading_system.json");
     if path.exists() {
-        let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        let mut config: TradingSystemConfig =
-            serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let mut config: TradingSystemConfig = serde_json::from_str(&content)
+            .with_context(|| format!("failed to parse {}", path.display()))?;
         let original = config.clone();
         config.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
@@ -1278,9 +1448,10 @@ pub fn strategy_path(root: &Path, symbol: &str) -> PathBuf {
 pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConfig> {
     let path = strategy_path(root, symbol);
     if path.exists() {
-        let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        let mut config: SymbolPaperConfig =
-            serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let mut config: SymbolPaperConfig = serde_json::from_str(&content)
+            .with_context(|| format!("failed to parse {}", path.display()))?;
         let original = config.clone();
         config.symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.mode = "PAPER".to_string();
@@ -1297,7 +1468,10 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         }
         Ok(config)
     } else {
-        let long_params = StrategyParams { direction: crate::model::TradeDirection::Long, ..StrategyParams::default() };
+        let long_params = StrategyParams {
+            direction: crate::model::TradeDirection::Long,
+            ..StrategyParams::default()
+        };
         Ok(SymbolPaperConfig {
             symbol: tr_data::BYBIT_SYMBOL.to_string(),
             interval: STRATEGY_INTERVALS[0],
@@ -1440,9 +1614,11 @@ mod profitable_seed_tests {
     fn persisted_staged_evidence_binds_grid_window_baseline_and_replay() {
         use crate::alternative_grid::AlternativeGridParams;
         use crate::staged_backtester::{
-            STAGED_REQUIRED_CANDLE_COUNT, StagedBacktestConfig, StagedMetrics, attach_paper_parity, run_staged_backtest,
+            STAGED_REQUIRED_CANDLE_COUNT, StagedBacktestConfig, StagedMetrics, attach_paper_parity,
+            run_staged_backtest,
         };
-        let root = std::env::temp_dir().join(format!("staged_evidence_digest_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("staged_evidence_digest_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let grid = AlternativeGridParams::default();
         let config = StagedBacktestConfig {
@@ -1457,7 +1633,16 @@ mod profitable_seed_tests {
             slippage_bps: 2.0,
         };
         let bars: Vec<_> = (0..STAGED_REQUIRED_CANDLE_COUNT)
-            .map(|i| Bar::new(1_700_000_080 + i as i64 * 2100, 100.0, 101.0, 99.0, 100.5, 1.0))
+            .map(|i| {
+                Bar::new(
+                    1_700_000_080 + i as i64 * 2100,
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.5,
+                    1.0,
+                )
+            })
             .collect();
         let mut report = run_staged_backtest(tr_data::BYBIT_SYMBOL, &bars, &config).unwrap();
         let mut baseline = report.full_window.result.clone();
@@ -1470,15 +1655,21 @@ mod profitable_seed_tests {
         report.cost_robustness.metrics = StagedMetrics::from(&report.cost_robustness.result);
         let paper_result = report.full_window.result.clone();
         attach_paper_parity(&mut report, &paper_result, 100.0).unwrap();
-        for candidate in
-            report.entry_search.iter_mut().chain(&mut report.exit_search).chain(&mut report.combination_search)
+        for candidate in report
+            .entry_search
+            .iter_mut()
+            .chain(&mut report.exit_search)
+            .chain(&mut report.combination_search)
         {
             candidate.metrics = report.full_window.metrics.clone();
         }
         StagedPromotionEvidence::save(&root, &report, &baseline).unwrap();
         let digest = StagedPromotionEvidence::digest(&report, &baseline).unwrap();
         let stored = StagedPromotionEvidence::load(&root, &digest).unwrap();
-        assert_eq!(StagedPromotionEvidence::digest(&stored.report, &stored.baseline).unwrap(), digest);
+        assert_eq!(
+            StagedPromotionEvidence::digest(&stored.report, &stored.baseline).unwrap(),
+            digest
+        );
         for change in 0..4 {
             let mut other = report.clone();
             let mut other_baseline = baseline.clone();
@@ -1491,14 +1682,18 @@ mod profitable_seed_tests {
             let other_digest = StagedPromotionEvidence::digest(&other, &other_baseline).unwrap();
             assert!(StagedPromotionEvidence::load(&root, &other_digest).is_err());
         }
-        open_param_db(&root).unwrap().execute("UPDATE staged_promotion_evidence SET evidence=x'00'", []).unwrap();
+        open_param_db(&root)
+            .unwrap()
+            .execute("UPDATE staged_promotion_evidence SET evidence=x'00'", [])
+            .unwrap();
         assert!(StagedPromotionEvidence::load(&root, &digest).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn staged_winners_round_trip_with_losing_fills_and_same_second_writes() {
-        let root = std::env::temp_dir().join(format!("staged_winner_roundtrip_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("staged_winner_roundtrip_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let symbol = tr_data::BYBIT_SYMBOL;
         let params = StrategyParams::default();
@@ -1522,19 +1717,29 @@ mod profitable_seed_tests {
         }
         open_param_db(&root)
             .unwrap()
-            .execute("UPDATE winning_strategies SET created_at=?1", [chrono::Utc::now().timestamp()])
+            .execute(
+                "UPDATE winning_strategies SET created_at=?1",
+                [chrono::Utc::now().timestamp()],
+            )
             .unwrap();
         let (_, _, _, replay) = load_latest_unified_promoted(&root, symbol).unwrap();
         result.total_return_pct = 3.0;
-        assert_eq!(serde_json::to_vec(&replay).unwrap(), serde_json::to_vec(&result).unwrap());
-        assert_eq!(load_unified_promoted_params(&root, symbol, 35).unwrap().0, params);
+        assert_eq!(
+            serde_json::to_vec(&replay).unwrap(),
+            serde_json::to_vec(&result).unwrap()
+        );
+        assert_eq!(
+            load_unified_promoted_params(&root, symbol, 35).unwrap().0,
+            params
+        );
         assert_eq!(load_promoted_stats(&root, symbol).unwrap().return_pct, 3.0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_combined_insert_rolls_back_directional_winner() {
-        let root = std::env::temp_dir().join(format!("staged_pair_rollback_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("staged_pair_rollback_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let conn = open_param_db(&root).unwrap();
         conn.execute_batch(
@@ -1559,7 +1764,11 @@ mod profitable_seed_tests {
             )
             .is_err()
         );
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM winning_strategies", [], |row| row.get(0)).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM winning_strategies", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(count, 0);
         drop(conn);
         std::fs::remove_dir_all(root).unwrap();
@@ -1567,7 +1776,8 @@ mod profitable_seed_tests {
 
     #[test]
     fn created_at_is_available_to_prevent_stale_sqlite_shadowing() {
-        let root = std::env::temp_dir().join(format!("paper_promotion_precedence_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("paper_promotion_precedence_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let params = StrategyParams::default();
         let result = qualified_winner(&params);
@@ -1586,7 +1796,9 @@ mod profitable_seed_tests {
         .unwrap();
         let (_, _, _, _, sqlite_created_at) =
             load_latest_unified_promoted_with_created_at(&root, tr_data::BYBIT_SYMBOL).unwrap();
-        let paper_timestamp = chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z").unwrap().timestamp();
+        let paper_timestamp = chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z")
+            .unwrap()
+            .timestamp();
         assert!(paper_timestamp > sqlite_created_at);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1613,7 +1825,10 @@ mod profitable_seed_tests {
 
         let anchor = old_ts + 48 * 60 * 60 * 1_000;
         let fills = load_live_execution_fills(&root, anchor).unwrap();
-        assert_eq!(fills.iter().map(|f| f.exec_id.as_str()).collect::<Vec<_>>(), vec!["exec-old"]);
+        assert_eq!(
+            fills.iter().map(|f| f.exec_id.as_str()).collect::<Vec<_>>(),
+            vec!["exec-old"]
+        );
         assert_eq!(latest_live_execution_fill_ts(&root).unwrap(), Some(old_ts));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1657,7 +1872,8 @@ mod profitable_seed_tests {
 
     #[test]
     fn live_fill_ledger_rejects_invalid_and_mutated_execution() {
-        let root = std::env::temp_dir().join(format!("live_fill_validation_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("live_fill_validation_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let fill = LiveExecutionFill {
             exec_id: "e1".into(),
@@ -1670,14 +1886,33 @@ mod profitable_seed_tests {
             is_maker: false,
         };
         save_live_execution_fills(&root, std::slice::from_ref(&fill)).unwrap();
-        assert!(save_live_execution_fills(&root, &[LiveExecutionFill { price: 101.0, ..fill.clone() }]).is_err());
-        assert!(save_live_execution_fills(&root, &[LiveExecutionFill { qty: f64::NAN, ..fill }]).is_err());
+        assert!(
+            save_live_execution_fills(
+                &root,
+                &[LiveExecutionFill {
+                    price: 101.0,
+                    ..fill.clone()
+                }]
+            )
+            .is_err()
+        );
+        assert!(
+            save_live_execution_fills(
+                &root,
+                &[LiveExecutionFill {
+                    qty: f64::NAN,
+                    ..fill
+                }]
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn recovery_snapshot_publish_is_atomic_and_round_trips_generation() {
-        let root = std::env::temp_dir().join(format!("live_recovery_snapshot_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("live_recovery_snapshot_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let fill = LiveExecutionFill {
             exec_id: "e1".into(),
@@ -1689,15 +1924,32 @@ mod profitable_seed_tests {
             fee: 0.01,
             is_maker: false,
         };
-        let risk =
-            LivePositionRisk { side: "Buy".into(), size: 0.1, entry_price: 100.0, stop_loss: 95.0, take_profit: 110.0 };
-        let published = save_live_recovery_snapshot(&root, std::slice::from_ref(&fill), Some(&risk), 2000).unwrap();
+        let risk = LivePositionRisk {
+            side: "Buy".into(),
+            size: 0.1,
+            entry_price: 100.0,
+            stop_loss: 95.0,
+            take_profit: 110.0,
+        };
+        let published =
+            save_live_recovery_snapshot(&root, std::slice::from_ref(&fill), Some(&risk), 2000)
+                .unwrap();
         assert_eq!(published.generation, 1);
-        assert_eq!(load_live_recovery_snapshot(&root, 2000).unwrap().unwrap().risk, Some(risk));
+        assert_eq!(
+            load_live_recovery_snapshot(&root, 2000)
+                .unwrap()
+                .unwrap()
+                .risk,
+            Some(risk)
+        );
         assert!(
             save_live_recovery_snapshot(
                 &root,
-                &[LiveExecutionFill { exec_id: "bad".into(), qty: f64::NAN, ..fill }],
+                &[LiveExecutionFill {
+                    exec_id: "bad".into(),
+                    qty: f64::NAN,
+                    ..fill
+                }],
                 None,
                 3000
             )
@@ -1711,18 +1963,24 @@ mod profitable_seed_tests {
 
     #[test]
     fn recovery_snapshot_rejects_cursor_generation_mismatch() {
-        let root = std::env::temp_dir().join(format!("live_recovery_mismatch_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("live_recovery_mismatch_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         save_live_recovery_snapshot(&root, &[], None, 2000).unwrap();
         let conn = open_param_db(&root).unwrap();
-        conn.execute("UPDATE live_recovery_snapshot SET cursor_ms=3000 WHERE id=1", []).unwrap();
+        conn.execute(
+            "UPDATE live_recovery_snapshot SET cursor_ms=3000 WHERE id=1",
+            [],
+        )
+        .unwrap();
         assert!(load_live_recovery_snapshot(&root, 2000).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn recovery_snapshot_rejects_cursor_regression_and_bounds_fills_to_generation() {
-        let root = std::env::temp_dir().join(format!("live_recovery_cursor_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("live_recovery_cursor_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let first = LiveExecutionFill {
             exec_id: "first".into(),
@@ -1734,15 +1992,32 @@ mod profitable_seed_tests {
             fee: 0.01,
             is_maker: false,
         };
-        let later = LiveExecutionFill { exec_id: "later".into(), ts_ms: 3000, ..first.clone() };
+        let later = LiveExecutionFill {
+            exec_id: "later".into(),
+            ts_ms: 3000,
+            ..first.clone()
+        };
         save_live_recovery_snapshot(&root, std::slice::from_ref(&first), None, 2000).unwrap();
         save_live_execution_fills(&root, std::slice::from_ref(&later)).unwrap();
 
         let current = load_live_recovery_snapshot(&root, 4000).unwrap().unwrap();
         assert_eq!(current.cursor_ms, 2000);
-        assert_eq!(current.fills.iter().map(|f| f.exec_id.as_str()).collect::<Vec<_>>(), vec!["first"]);
+        assert_eq!(
+            current
+                .fills
+                .iter()
+                .map(|f| f.exec_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first"]
+        );
         assert!(save_live_recovery_snapshot(&root, &[], None, 1500).is_err());
-        assert_eq!(load_live_recovery_snapshot(&root, 4000).unwrap().unwrap().cursor_ms, 2000);
+        assert_eq!(
+            load_live_recovery_snapshot(&root, 4000)
+                .unwrap()
+                .unwrap()
+                .cursor_ms,
+            2000
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

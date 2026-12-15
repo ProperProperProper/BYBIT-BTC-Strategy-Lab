@@ -64,12 +64,22 @@ pub const WARMUP_ONE_MINUTE_BARS: usize = 64_760;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
-    notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
+    notional.max(0.0)
+        * if is_maker {
+            MAKER_FEE_RATE
+        } else {
+            TAKER_FEE_RATE
+        }
 }
 
 fn ensure_contiguous_1m(bars: &[Bar]) -> Result<()> {
     for pair in bars.windows(2) {
-        ensure!(pair[1].ts - pair[0].ts == 60, "Bybit 1m candle gap: {} to {}", pair[0].ts, pair[1].ts);
+        ensure!(
+            pair[1].ts - pair[0].ts == 60,
+            "Bybit 1m candle gap: {} to {}",
+            pair[0].ts,
+            pair[1].ts
+        );
     }
     Ok(())
 }
@@ -89,7 +99,9 @@ pub struct BybitExecutionFill {
 }
 
 fn parse_execution_fill(row: &Value) -> Result<BybitExecutionFill> {
-    let object = row.as_object().ok_or_else(|| anyhow::anyhow!("row is not an object"))?;
+    let object = row
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("row is not an object"))?;
     let text = |name: &str| -> Result<&str> {
         object
             .get(name)
@@ -97,13 +109,25 @@ fn parse_execution_fill(row: &Value) -> Result<BybitExecutionFill> {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow::anyhow!("missing or invalid {name}"))
     };
-    let parse = |name: &str| -> Result<f64> { text(name)?.parse().with_context(|| format!("invalid {name}")) };
-    let ts_ms = text("execTime")?.parse().with_context(|| "invalid execTime")?;
+    let parse = |name: &str| -> Result<f64> {
+        text(name)?
+            .parse()
+            .with_context(|| format!("invalid {name}"))
+    };
+    let ts_ms = text("execTime")?
+        .parse()
+        .with_context(|| "invalid execTime")?;
     let price = parse("execPrice")?;
     let qty = parse("execQty")?;
     let fee = parse("execFee")?;
     anyhow::ensure!(
-        ts_ms >= 0 && price.is_finite() && price > 0.0 && qty.is_finite() && qty > 0.0 && fee.is_finite() && fee >= 0.0,
+        ts_ms >= 0
+            && price.is_finite()
+            && price > 0.0
+            && qty.is_finite()
+            && qty > 0.0
+            && fee.is_finite()
+            && fee >= 0.0,
         "execution values out of range"
     );
     let is_maker = match text("isMaker")? {
@@ -144,7 +168,10 @@ pub struct BybitCredentials {
 
 impl std::fmt::Debug for BybitCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BybitCredentials").field("api_key", &"[REDACTED]").field("api_secret", &"[REDACTED]").finish()
+        f.debug_struct("BybitCredentials")
+            .field("api_key", &"[REDACTED]")
+            .field("api_secret", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -152,18 +179,31 @@ impl BybitCredentials {
     pub fn from_keychain_or_env() -> Option<Self> {
         let key = keychain_value("BYBIT_API_KEY")?;
         let secret = keychain_value("BYBIT_API_SECRET")?;
-        Some(Self { api_key: key.trim().into(), api_secret: secret.trim().into() })
+        Some(Self {
+            api_key: key.trim().into(),
+            api_secret: secret.trim().into(),
+        })
     }
 }
 
 #[cfg(target_os = "macos")]
 fn keychain_value(account: &str) -> Option<String> {
     let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Unified Grid Trader", "-w"])
+        .args([
+            "find-generic-password",
+            "-a",
+            account,
+            "-s",
+            "Bybit BTC Unified Grid Trader",
+            "-w",
+        ])
         .output()
         .ok()
         .filter(|o| o.status.success())?;
-    String::from_utf8(output.stdout).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_value(_account: &str) -> Option<String> {
@@ -171,7 +211,11 @@ fn keychain_value(_account: &str) -> Option<String> {
 }
 
 pub fn validate_symbol(symbol: &str) -> Result<()> {
-    if symbol.eq_ignore_ascii_case(BYBIT_SYMBOL) { Ok(()) } else { bail!("only BTCUSDT linear perpetual is supported") }
+    if symbol.eq_ignore_ascii_case(BYBIT_SYMBOL) {
+        Ok(())
+    } else {
+        bail!("only BTCUSDT linear perpetual is supported")
+    }
 }
 
 /// The final guard for every live order-creation attempt. This deliberately
@@ -189,12 +233,23 @@ fn validate_live_order_policy(paper_only: bool, live_mirror_enabled: bool) -> Re
 
 /// Bybit v5 HMAC authentication, matching the official pybit reference:
 /// `timestamp + api_key + recv_window + query_or_body`, hex encoded.
-pub fn sign_read_request(credentials: &BybitCredentials, timestamp_ms: u64, payload: &str) -> String {
-    let message = format!("{timestamp_ms}{}{RECV_WINDOW_MS}{payload}", credentials.api_key);
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(credentials.api_secret.as_bytes()).expect("HMAC accepts any key length");
+pub fn sign_read_request(
+    credentials: &BybitCredentials,
+    timestamp_ms: u64,
+    payload: &str,
+) -> String {
+    let message = format!(
+        "{timestamp_ms}{}{RECV_WINDOW_MS}{payload}",
+        credentials.api_key
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(credentials.api_secret.as_bytes())
+        .expect("HMAC accepts any key length");
     mac.update(message.as_bytes());
-    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn parse_positive_finite_ticker_number(row: &Value, field: &str) -> Result<f64> {
@@ -241,8 +296,16 @@ pub struct BybitClient {
 #[derive(Debug, Clone)]
 pub enum BybitWsEvent {
     Kline(Bar),
-    Bbo { bid: f64, ask: f64, ts: i64, funding: Option<f64> },
-    Funding { rate: f64, ts: i64 },
+    Bbo {
+        bid: f64,
+        ask: f64,
+        ts: i64,
+        funding: Option<f64>,
+    },
+    Funding {
+        rate: f64,
+        ts: i64,
+    },
 }
 
 impl Default for BybitClient {
@@ -267,7 +330,9 @@ impl BybitClient {
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
-            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+            rest_gate: Arc::new(Mutex::new(
+                tokio::time::Instant::now() - Duration::from_secs(1),
+            )),
         }
     }
 
@@ -304,7 +369,12 @@ impl BybitClient {
         {
             return Ok((bid, ask));
         }
-        if self.last_rest_bbo_attempt.read().await.is_some_and(|ts| now_ms.saturating_sub(ts) < 1_000) {
+        if self
+            .last_rest_bbo_attempt
+            .read()
+            .await
+            .is_some_and(|ts| now_ms.saturating_sub(ts) < 1_000)
+        {
             bail!("Bybit ticker BBO REST cooldown active");
         }
         *self.last_rest_bbo_attempt.write().await = Some(now_ms);
@@ -319,7 +389,10 @@ impl BybitClient {
             .json()
             .await?;
         if response["retCode"].as_i64() != Some(0) {
-            bail!("Bybit ticker rejected request: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit ticker rejected request: {}",
+                response["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
         let row = response["result"]["list"]
             .as_array()
@@ -341,10 +414,9 @@ impl BybitClient {
     /// Authenticated account read. Credentials are also used by the explicit
     /// paper-signal live mirror below; they are never logged.
     pub async fn fetch_readonly_positions(&self) -> Result<Value> {
-        let creds = self
-            .creds
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let creds = self.creds.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
+        })?;
         let query = "category=linear&symbol=BTCUSDT";
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
@@ -363,7 +435,10 @@ impl BybitClient {
             .json::<Value>()
             .await?;
         if response["retCode"].as_i64() != Some(0) {
-            bail!("Bybit position read rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit position read rejected: {}",
+                response["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
         Ok(response)
     }
@@ -380,11 +455,16 @@ impl BybitClient {
             if row["symbol"].as_str() != Some(BYBIT_SYMBOL) {
                 continue;
             }
-            let size = row["size"].as_str().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            let size = row["size"]
+                .as_str()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
             if size > 0.0 {
                 let position_idx = row["positionIdx"].as_i64().unwrap_or(0);
                 if position_idx != 0 {
-                    bail!("Bybit BTCUSDT is not in one-way position mode (positionIdx={position_idx})");
+                    bail!(
+                        "Bybit BTCUSDT is not in one-way position mode (positionIdx={position_idx})"
+                    );
                 }
                 let is_long = match row["side"].as_str() {
                     Some("Buy") => true,
@@ -395,7 +475,10 @@ impl BybitClient {
                 if position.is_some() {
                     bail!("Bybit returned multiple open BTCUSDT positions; refusing to mirror");
                 }
-                let entry_price = row["avgPrice"].as_str().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let entry_price = row["avgPrice"]
+                    .as_str()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 if entry_price <= 0.0 {
                     bail!("Bybit BTCUSDT average entry price is missing or invalid");
                 }
@@ -409,14 +492,16 @@ impl BybitClient {
     /// `(is_long, quantity)`. This remains the lightweight safety check used
     /// before mirrored orders.
     pub async fn live_btc_position(&self) -> Result<Option<(bool, f64)>> {
-        Ok(self.live_btc_position_details().await?.map(|(is_long, qty, _)| (is_long, qty)))
+        Ok(self
+            .live_btc_position_details()
+            .await?
+            .map(|(is_long, qty, _)| (is_long, qty)))
     }
 
     async fn authenticated_post(&self, path: &str, body: Value) -> Result<Value> {
-        let creds = self
-            .creds
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let creds = self.creds.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
+        })?;
         let payload = serde_json::to_string(&body)?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
@@ -447,10 +532,9 @@ impl BybitClient {
     }
 
     async fn fetch_order_status_endpoint(&self, endpoint: &str, query: &str) -> Result<Value> {
-        let creds = self
-            .creds
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let creds = self.creds.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
+        })?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
         let response = self
@@ -473,7 +557,11 @@ impl BybitClient {
     /// Fetch only actual BTCUSDT fills in the requested time range. The caller
     /// anchors `end_ms` to the latest completed strategy candle and supplies a
     /// 24-hour lookback; unfilled orders are never returned.
-    pub async fn fetch_execution_fills(&self, start_ms: i64, end_ms: i64) -> Result<Vec<BybitExecutionFill>> {
+    pub async fn fetch_execution_fills(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<BybitExecutionFill>> {
         let start_ms = start_ms.max(0);
         let end_ms = end_ms.max(start_ms);
         let mut cursor: Option<String> = None;
@@ -486,9 +574,14 @@ impl BybitClient {
                 query.push_str("&cursor=");
                 query.push_str(page_cursor);
             }
-            let response = self.fetch_order_status_endpoint("/v5/execution/list", &query).await?;
+            let response = self
+                .fetch_order_status_endpoint("/v5/execution/list", &query)
+                .await?;
             if response["retCode"].as_i64() != Some(0) {
-                bail!("Bybit execution history rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+                bail!(
+                    "Bybit execution history rejected: {}",
+                    response["retMsg"].as_str().unwrap_or("unknown error")
+                );
             }
             let result = response["result"]
                 .as_object()
@@ -498,18 +591,25 @@ impl BybitClient {
                 .and_then(Value::as_array)
                 .ok_or_else(|| anyhow::anyhow!("Bybit execution history missing result.list"))?;
             for (index, row) in rows.iter().enumerate() {
-                let fill =
-                    parse_execution_fill(row).with_context(|| format!("malformed Bybit execution row {index}"))?;
+                let fill = parse_execution_fill(row)
+                    .with_context(|| format!("malformed Bybit execution row {index}"))?;
                 if fill.ts_ms < start_ms || fill.ts_ms > end_ms {
                     continue;
                 }
                 if let Some(previous) = fills_by_id.get(&fill.exec_id) {
-                    anyhow::ensure!(previous == &fill, "Bybit execution {} changed or was duplicated", fill.exec_id);
+                    anyhow::ensure!(
+                        previous == &fill,
+                        "Bybit execution {} changed or was duplicated",
+                        fill.exec_id
+                    );
                 } else {
                     fills_by_id.insert(fill.exec_id.clone(), fill);
                 }
             }
-            let next = result.get("nextPageCursor").and_then(Value::as_str).unwrap_or("");
+            let next = result
+                .get("nextPageCursor")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if next.is_empty() {
                 break;
             }
@@ -525,44 +625,85 @@ impl BybitClient {
 
     pub async fn fetch_position_risk(&self) -> Result<Option<BybitPositionRisk>> {
         let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}");
-        let response = self.fetch_order_status_endpoint("/v5/position/list", &query).await?;
+        let response = self
+            .fetch_order_status_endpoint("/v5/position/list", &query)
+            .await?;
         if response["retCode"].as_i64() != Some(0) {
-            bail!("Bybit position query rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit position query rejected: {}",
+                response["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
-        let Some(row) = response["result"]["list"].as_array().and_then(|rows| rows.first()) else { return Ok(None) };
-        let size = row["size"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let Some(row) = response["result"]["list"]
+            .as_array()
+            .and_then(|rows| rows.first())
+        else {
+            return Ok(None);
+        };
+        let size = row["size"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
         if size <= 0.0 {
             return Ok(None);
         }
         Ok(Some(BybitPositionRisk {
             side: row["side"].as_str().unwrap_or_default().to_string(),
             size,
-            entry_price: row["avgPrice"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
-            stop_loss: row["stopLoss"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
-            take_profit: row["takeProfit"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            entry_price: row["avgPrice"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+            stop_loss: row["stopLoss"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+            take_profit: row["takeProfit"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
         }))
     }
 
     async fn fetch_live_order_status(&self, order_id: &str) -> Result<Option<(String, f64)>> {
         let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&orderId={order_id}");
-        let response = self.fetch_order_status_endpoint("/v5/order/realtime", &query).await?;
+        let response = self
+            .fetch_order_status_endpoint("/v5/order/realtime", &query)
+            .await?;
         if response["retCode"].as_i64() != Some(0) {
-            bail!("Bybit order status rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit order status rejected: {}",
+                response["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
-        let list = response["result"]["list"].as_array().cloned().unwrap_or_default();
+        let list = response["result"]["list"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let rows = if list.is_empty() {
-            let history = self.fetch_order_status_endpoint("/v5/order/history", &query).await?;
+            let history = self
+                .fetch_order_status_endpoint("/v5/order/history", &query)
+                .await?;
             if history["retCode"].as_i64() != Some(0) {
-                bail!("Bybit order history rejected: {}", history["retMsg"].as_str().unwrap_or("unknown error"));
+                bail!(
+                    "Bybit order history rejected: {}",
+                    history["retMsg"].as_str().unwrap_or("unknown error")
+                );
             }
-            history["result"]["list"].as_array().cloned().unwrap_or_default()
+            history["result"]["list"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
         } else {
             list
         };
         Ok(rows.first().map(|row| {
             (
                 row["orderStatus"].as_str().unwrap_or("Unknown").to_string(),
-                row["cumExecQty"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                row["cumExecQty"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0),
             )
         }))
     }
@@ -576,7 +717,12 @@ impl BybitClient {
         .map(|_| ())
     }
 
-    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64, retry_cancelled: bool) -> Result<bool> {
+    async fn wait_for_live_order_fill(
+        &self,
+        order_id: &str,
+        qty: f64,
+        retry_cancelled: bool,
+    ) -> Result<bool> {
         for _ in 0..10 {
             if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
                 if status == "Filled" && filled_qty + 1e-9 >= qty {
@@ -600,7 +746,9 @@ impl BybitClient {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         self.cancel_live_order(order_id).await.with_context(|| {
-            format!("Bybit mirror order {order_id} could not be cancelled after the bounded fill window")
+            format!(
+                "Bybit mirror order {order_id} could not be cancelled after the bounded fill window"
+            )
         })?;
         if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
             if status == "Filled" && filled_qty + 1e-9 >= qty {
@@ -617,10 +765,9 @@ impl BybitClient {
 
     /// Queries the live Bybit UNIFIED account wallet balance (`totalWalletBalance` in USD).
     pub async fn live_wallet_balance(&self) -> Result<f64> {
-        let creds = self
-            .creds
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let creds = self.creds.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
+        })?;
         let query = "accountType=UNIFIED";
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
@@ -639,14 +786,21 @@ impl BybitClient {
             .json::<Value>()
             .await?;
         if value["retCode"].as_i64() != Some(0) {
-            bail!("Bybit wallet-balance rejected: {}", value["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit wallet-balance rejected: {}",
+                value["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
         let raw = value["result"]["list"]
             .as_array()
             .and_then(|list| list.first())
             .and_then(|acct| acct["totalWalletBalance"].as_str())
-            .ok_or_else(|| anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance"))?;
-        let balance: f64 = raw.parse().context("invalid totalWalletBalance from Bybit")?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance")
+            })?;
+        let balance: f64 = raw
+            .parse()
+            .context("invalid totalWalletBalance from Bybit")?;
         if !balance.is_finite() || balance < 0.0 {
             bail!("invalid Bybit totalWalletBalance: {balance}");
         }
@@ -658,7 +812,10 @@ impl BybitClient {
         let response = self.fetch_readonly_positions().await?;
         let raw = response["result"]["list"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["symbol"].as_str() == Some(BYBIT_SYMBOL)))
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r["symbol"].as_str() == Some(BYBIT_SYMBOL))
+            })
             .and_then(|row| row["leverage"].as_str())
             .ok_or_else(|| anyhow::anyhow!("Bybit position response missing BTCUSDT leverage"))?;
         let lev: f64 = raw.parse().context("invalid BTCUSDT leverage from Bybit")?;
@@ -679,7 +836,9 @@ impl BybitClient {
         });
         // Bybit returns 110026 when the requested margin mode is already set,
         // and 100028 on Unified Trading Accounts where per-symbol switch-isolated is forbidden.
-        if let Err(error) = self.authenticated_post("/v5/position/switch-isolated", margin).await
+        if let Err(error) = self
+            .authenticated_post("/v5/position/switch-isolated", margin)
+            .await
             && !error.to_string().contains("code 110026")
             && !error.to_string().contains("code 100028")
         {
@@ -734,7 +893,15 @@ impl BybitClient {
         // This is intentionally the lowest production boundary before any
         // authenticated POST or exchange-side preparation can occur.
         validate_live_order_policy(PAPER_ONLY, LIVE_MIRROR_ENABLED)?;
-        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+        self.place_live_mirror_order_unchecked(
+            is_buy,
+            qty,
+            price,
+            reduce_only,
+            emergency,
+            order_link_id,
+        )
+        .await
     }
 
     async fn place_live_mirror_order_unchecked(
@@ -768,9 +935,13 @@ impl BybitClient {
             let order_id = response["result"]["orderId"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
-                .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Bybit accepted mirror request without an order ID")
+                })?;
             if !self.wait_for_live_order_fill(order_id, qty, false).await? {
-                bail!("Bybit market mirror order {order_id} did not fill within the bounded wait window");
+                bail!(
+                    "Bybit market mirror order {order_id} did not fill within the bounded wait window"
+                );
             }
             return Ok(response);
         }
@@ -778,10 +949,9 @@ impl BybitClient {
             bail!("invalid BTCUSDT mirror price");
         }
         for attempt in 0..4 {
-            let (bid, ask) = self
-                .best_bid_ask()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("Bybit BBO is stale or unavailable for maker order"))?;
+            let (bid, ask) = self.best_bid_ask().await.ok_or_else(|| {
+                anyhow::anyhow!("Bybit BBO is stale or unavailable for maker order")
+            })?;
             let maker_price = if is_buy { bid } else { ask };
             let body = serde_json::json!({
                 "category": BYBIT_CATEGORY,
@@ -799,7 +969,9 @@ impl BybitClient {
             let order_id = response["result"]["orderId"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
-                .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Bybit accepted mirror request without an order ID")
+                })?;
             if self.wait_for_live_order_fill(order_id, qty, true).await? {
                 return Ok(response);
             }
@@ -827,7 +999,15 @@ impl BybitClient {
         if !is_loopback {
             bail!("test Bybit adapter accepts loopback HTTP endpoints only")
         }
-        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+        self.place_live_mirror_order_unchecked(
+            is_buy,
+            qty,
+            price,
+            reduce_only,
+            emergency,
+            order_link_id,
+        )
+        .await
     }
 
     /// Installs exchange-side full-position protection immediately after a
@@ -850,9 +1030,16 @@ impl BybitClient {
         if !(0.0..1.0).contains(&stop_loss_pct) || !(0.0..1.0).contains(&take_profit_pct) {
             bail!("invalid protective stop percentages");
         }
-        let stop_loss = if is_long { entry_price * (1.0 - stop_loss_pct) } else { entry_price * (1.0 + stop_loss_pct) };
-        let take_profit =
-            if is_long { entry_price * (1.0 + take_profit_pct) } else { entry_price * (1.0 - take_profit_pct) };
+        let stop_loss = if is_long {
+            entry_price * (1.0 - stop_loss_pct)
+        } else {
+            entry_price * (1.0 + stop_loss_pct)
+        };
+        let take_profit = if is_long {
+            entry_price * (1.0 + take_profit_pct)
+        } else {
+            entry_price * (1.0 - take_profit_pct)
+        };
         let body = serde_json::json!({
             "category": BYBIT_CATEGORY,
             "symbol": BYBIT_SYMBOL,
@@ -863,14 +1050,24 @@ impl BybitClient {
             "takeProfit": format!("{take_profit:.1}"),
             "tpTriggerBy": "MarkPrice"
         });
-        self.authenticated_post("/v5/position/trading-stop", body).await
+        self.authenticated_post("/v5/position/trading-stop", body)
+            .await
     }
 
     /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
     /// All other strategy intervals are local resamples of this compliant native feed.
-    pub async fn fetch_1m_candles(&self, symbol: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Vec<Bar>> {
+    pub async fn fetch_1m_candles(
+        &self,
+        symbol: &str,
+        start_ms: i64,
+        end_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         validate_symbol(symbol)?;
-        ensure!(start_ms >= 0 && end_ms >= start_ms, "invalid Bybit kline time range");
+        ensure!(
+            start_ms >= 0 && end_ms >= start_ms,
+            "invalid Bybit kline time range"
+        );
         ensure!(limit > 0, "Bybit kline limit must be positive");
         let limit = limit.min(1000);
         self.rest_slot().await;
@@ -894,7 +1091,10 @@ impl BybitClient {
             .await
             .context("invalid Bybit kline response")?;
         if v["retCode"].as_i64() != Some(0) {
-            bail!("Bybit kline rejected request: {}", v["retMsg"].as_str().unwrap_or("unknown error"));
+            bail!(
+                "Bybit kline rejected request: {}",
+                v["retMsg"].as_str().unwrap_or("unknown error")
+            );
         }
         let rows = v["result"]["list"]
             .as_array()
@@ -903,7 +1103,9 @@ impl BybitClient {
         for (index, r) in rows.iter().enumerate() {
             let values = (0..6)
                 .map(|column| {
-                    r.get(column).and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing field {column}"))
+                    r.get(column)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| anyhow::anyhow!("missing field {column}"))
                 })
                 .collect::<Result<Vec<_>>>()
                 .with_context(|| format!("malformed Bybit kline row {index}"))?;
@@ -916,10 +1118,15 @@ impl BybitClient {
             ensure!(ts_ms > 0, "invalid Bybit kline timestamp");
             ensure!(ts_ms % 60_000 == 0, "unaligned Bybit 1m kline timestamp");
             ensure!(
-                [open, high, low, close, volume].iter().all(|value| value.is_finite()),
+                [open, high, low, close, volume]
+                    .iter()
+                    .all(|value| value.is_finite()),
                 "non-finite Bybit kline value"
             );
-            ensure!(open > 0.0 && high > 0.0 && low > 0.0 && close > 0.0 && volume >= 0.0, "invalid Bybit kline value");
+            ensure!(
+                open > 0.0 && high > 0.0 && low > 0.0 && close > 0.0 && volume >= 0.0,
+                "invalid Bybit kline value"
+            );
             ensure!(
                 high >= low && high >= open && high >= close && low <= open && low <= close,
                 "invalid Bybit OHLC relationship"
@@ -953,7 +1160,9 @@ impl BybitClient {
             let remaining = ((end - cursor) / 60 + 1).max(1) as usize;
             let page_limit = remaining.min(1_000);
             let page_end = (cursor + page_limit as i64 * 60 - 60).min(end);
-            let page = self.fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, page_limit).await?;
+            let page = self
+                .fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, page_limit)
+                .await?;
             if page.is_empty() {
                 break;
             }
@@ -970,7 +1179,11 @@ impl BybitClient {
     /// Fetches Bybit's persisted funding settlements for the requested window.
     /// The caller upserts them into `market_events`, so retries and restarts are
     /// harmless.
-    pub async fn fetch_funding_history(&self, start_ms: i64, end_ms: i64) -> Result<Vec<FundingEvent>> {
+    pub async fn fetch_funding_history(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<FundingEvent>> {
         validate_symbol(BYBIT_SYMBOL)?;
         let start_ms = start_ms.max(0);
         let end_ms = end_ms.max(start_ms);
@@ -979,13 +1192,16 @@ impl BybitClient {
         loop {
             // Every cursor page is a separate REST request and must be paced.
             self.rest_slot().await;
-            let mut request = self.http.get(format!("{}/v5/market/funding/history", self.base)).query(&[
-                ("category", BYBIT_CATEGORY),
-                ("symbol", BYBIT_SYMBOL),
-                ("startTime", &start_ms.to_string()),
-                ("endTime", &end_ms.to_string()),
-                ("limit", "200"),
-            ]);
+            let mut request = self
+                .http
+                .get(format!("{}/v5/market/funding/history", self.base))
+                .query(&[
+                    ("category", BYBIT_CATEGORY),
+                    ("symbol", BYBIT_SYMBOL),
+                    ("startTime", &start_ms.to_string()),
+                    ("endTime", &end_ms.to_string()),
+                    ("limit", "200"),
+                ]);
             if let Some(value) = &cursor {
                 request = request.query(&[("cursor", value)]);
             }
@@ -998,7 +1214,10 @@ impl BybitClient {
                 .await
                 .context("invalid Bybit funding history response")?;
             if response["retCode"].as_i64() != Some(0) {
-                bail!("Bybit funding history rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+                bail!(
+                    "Bybit funding history rejected: {}",
+                    response["retMsg"].as_str().unwrap_or("unknown error")
+                );
             }
             let rows = response["result"]["list"]
                 .as_array()
@@ -1006,7 +1225,10 @@ impl BybitClient {
             for (index, row) in rows.iter().enumerate() {
                 let (ts_ms, rate) = parse_funding_row(row, index)?;
                 let ts = ts_ms / 1000;
-                ensure!(ts > 0, "malformed Bybit funding row {index}: invalid timestamp");
+                ensure!(
+                    ts > 0,
+                    "malformed Bybit funding row {index}: invalid timestamp"
+                );
                 if ts_ms >= start_ms && ts_ms <= end_ms {
                     events.push(FundingEvent { ts, rate });
                 }
@@ -1142,13 +1364,25 @@ impl BybitClient {
                             }
                             Message::Text(text) => {
                                 if text.contains("\"op\":\"ping\"") {
-                                    ws.send(Message::Text(r#"{"op":"pong"}"#.to_string().into())).await?;
+                                    ws.send(Message::Text(r#"{"op":"pong"}"#.to_string().into()))
+                                        .await?;
                                     continue;
                                 }
                                 if let Some(event) = parse_public_event(&text) {
-                                    if let BybitWsEvent::Bbo { bid, ask, ts, funding } = event {
+                                    if let BybitWsEvent::Bbo {
+                                        bid,
+                                        ask,
+                                        ts,
+                                        funding,
+                                    } = event
+                                    {
                                         *self.latest_bbo.write().await = Some((ts, bid, ask));
-                                        let event = BybitWsEvent::Bbo { bid, ask, ts, funding };
+                                        let event = BybitWsEvent::Bbo {
+                                            bid,
+                                            ask,
+                                            ts,
+                                            funding,
+                                        };
                                         if tx.send(event).await.is_err() {
                                             return Ok(());
                                         }
@@ -1199,7 +1433,12 @@ impl BybitClient {
                         .store_bybit_btc_1m(&[*bar])
                         .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
                         .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload)),
-                    BybitWsEvent::Bbo { bid, ask, ts, funding } => {
+                    BybitWsEvent::Bbo {
+                        bid,
+                        ask,
+                        ts,
+                        funding,
+                    } => {
                         let result = cache.store_market_event(
                             "bbo",
                             *ts / 1000,
@@ -1248,11 +1487,31 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
     let data = &v["data"];
     if topic == "kline.1.BTCUSDT" {
         let k = data.as_array()?.first()?;
-        let open = k["open"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
-        let high = k["high"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
-        let low = k["low"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
-        let close = k["close"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
-        let volume = k["volume"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)?;
+        let open = k["open"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let high = k["high"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let low = k["low"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let close = k["close"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let volume = k["volume"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)?;
         if high < low || high < open || high < close || low > open || low > close {
             return None;
         }
@@ -1260,21 +1519,43 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
         if start <= 0 || start % 60_000 != 0 {
             return None;
         }
-        return Some(BybitWsEvent::Kline(Bar::new(start / 1000, open, high, low, close, volume)));
+        return Some(BybitWsEvent::Kline(Bar::new(
+            start / 1000,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        )));
     }
     if topic == "tickers.BTCUSDT" {
-        let bid = data["bid1Price"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
-        let ask = data["ask1Price"].as_str()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
+        let bid = data["bid1Price"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let ask = data["ask1Price"]
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)?;
         if ask < bid {
             return None;
         }
-        let ts =
-            v["ts"].as_i64().or_else(|| v["ts"].as_str().and_then(|s| s.parse().ok())).filter(|value| *value > 0)?;
+        let ts = v["ts"]
+            .as_i64()
+            .or_else(|| v["ts"].as_str().and_then(|s| s.parse().ok()))
+            .filter(|value| *value > 0)?;
         let funding = data["fundingRate"]
             .as_str()
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|value| value.is_finite() && value.abs() < 0.1);
-        return Some(BybitWsEvent::Bbo { bid, ask, ts, funding });
+        return Some(BybitWsEvent::Bbo {
+            bid,
+            ask,
+            ts,
+            funding,
+        });
     }
     None
 }
@@ -1287,13 +1568,18 @@ mod tests {
         BybitClient {
             http: reqwest::Client::new(),
             base: base.into(),
-            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            creds: Some(BybitCredentials {
+                api_key: "test-key".into(),
+                api_secret: "test-secret".into(),
+            }),
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
-            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+            rest_gate: Arc::new(Mutex::new(
+                tokio::time::Instant::now() - Duration::from_secs(1),
+            )),
         }
     }
     #[test]
@@ -1318,15 +1604,17 @@ mod tests {
     #[test]
     fn parses_websocket_kline() {
         let v = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000040000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
-        assert!(matches!(parse_public_event(v), Some(BybitWsEvent::Kline(_))));
+        assert!(matches!(
+            parse_public_event(v),
+            Some(BybitWsEvent::Kline(_))
+        ));
     }
 
     #[test]
     fn rejects_non_finite_or_invalid_websocket_market_data() {
         let nan_kline = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000000000,"open":"NaN","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(nan_kline).is_none());
-        let crossed_bbo =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"101","ask1Price":"100"}}"#;
+        let crossed_bbo = r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"101","ask1Price":"100"}}"#;
         assert!(parse_public_event(crossed_bbo).is_none());
         let malformed_ohlc = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000000000,"open":"2","high":"1","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(malformed_ohlc).is_none());
@@ -1335,23 +1623,40 @@ mod tests {
         let unaligned_kline = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000000001,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(unaligned_kline).is_none());
         let nan_funding = r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"100","ask1Price":"101","fundingRate":"NaN"}}"#;
-        assert!(matches!(parse_public_event(nan_funding), Some(BybitWsEvent::Bbo { funding: None, .. })));
-        let missing_timestamp = r#"{"topic":"tickers.BTCUSDT","data":{"bid1Price":"100","ask1Price":"101"}}"#;
+        assert!(matches!(
+            parse_public_event(nan_funding),
+            Some(BybitWsEvent::Bbo { funding: None, .. })
+        ));
+        let missing_timestamp =
+            r#"{"topic":"tickers.BTCUSDT","data":{"bid1Price":"100","ask1Price":"101"}}"#;
         assert!(parse_public_event(missing_timestamp).is_none());
     }
 
     #[test]
     fn validates_rest_ticker_bbo_fields() {
         let row = serde_json::json!({"bid1Price": "100.0", "ask1Price": "100.5"});
-        assert_eq!(parse_positive_finite_ticker_number(&row, "bid1Price").unwrap(), 100.0);
-        assert!(parse_positive_finite_ticker_number(&serde_json::json!({"bid1Price": "NaN"}), "bid1Price").is_err());
+        assert_eq!(
+            parse_positive_finite_ticker_number(&row, "bid1Price").unwrap(),
+            100.0
+        );
+        assert!(
+            parse_positive_finite_ticker_number(
+                &serde_json::json!({"bid1Price": "NaN"}),
+                "bid1Price"
+            )
+            .is_err()
+        );
         assert!(parse_positive_finite_ticker_number(&serde_json::json!({}), "ask1Price").is_err());
     }
 
     #[test]
     fn rejects_malformed_funding_rows_instead_of_skipping_them() {
-        let valid = serde_json::json!({"fundingRateTimestamp": "1700000000000", "fundingRate": "0.001"});
-        assert_eq!(parse_funding_row(&valid, 0).unwrap(), (1_700_000_000_000, 0.001));
+        let valid =
+            serde_json::json!({"fundingRateTimestamp": "1700000000000", "fundingRate": "0.001"});
+        assert_eq!(
+            parse_funding_row(&valid, 0).unwrap(),
+            (1_700_000_000_000, 0.001)
+        );
         for row in [
             serde_json::json!({"fundingRateTimestamp": "bad", "fundingRate": "0.001"}),
             serde_json::json!({"fundingRateTimestamp": "1700000000000", "fundingRate": "NaN"}),
@@ -1371,20 +1676,30 @@ mod tests {
 
     #[test]
     fn candle_window_rejects_missing_minute() {
-        let bars = [Bar::new(1_700_000_000, 1.0, 1.0, 1.0, 1.0, 1.0), Bar::new(1_700_000_120, 1.0, 1.0, 1.0, 1.0, 1.0)];
+        let bars = [
+            Bar::new(1_700_000_000, 1.0, 1.0, 1.0, 1.0, 1.0),
+            Bar::new(1_700_000_120, 1.0, 1.0, 1.0, 1.0, 1.0),
+        ];
         let error = ensure_contiguous_1m(&bars).expect_err("missing 1m candle must fail closed");
         assert!(error.to_string().contains("candle gap"));
     }
 
     #[test]
     fn signs_using_bybit_v5_payload_order() {
-        let c = BybitCredentials { api_key: "key".into(), api_secret: "secret".into() };
-        assert_eq!(sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(), 64);
+        let c = BybitCredentials {
+            api_key: "key".into(),
+            api_secret: "secret".into(),
+        };
+        assert_eq!(
+            sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(),
+            64
+        );
     }
 
     #[test]
     fn paper_only_wins_even_if_live_mirroring_were_enabled() {
-        let error = validate_live_order_policy(true, true).expect_err("PAPER_ONLY must block live orders");
+        let error =
+            validate_live_order_policy(true, true).expect_err("PAPER_ONLY must block live orders");
         assert!(error.to_string().contains("PAPER_ONLY"));
     }
 
@@ -1401,9 +1716,24 @@ mod tests {
     #[tokio::test]
     async fn kline_arguments_are_rejected_before_network_access() {
         let client = loopback_client("http://127.0.0.1:1");
-        assert!(client.fetch_1m_candles(BYBIT_SYMBOL, -1, 0, 1).await.is_err());
-        assert!(client.fetch_1m_candles(BYBIT_SYMBOL, 60_000, 0, 1).await.is_err());
-        assert!(client.fetch_1m_candles(BYBIT_SYMBOL, 0, 0, 0).await.is_err());
+        assert!(
+            client
+                .fetch_1m_candles(BYBIT_SYMBOL, -1, 0, 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .fetch_1m_candles(BYBIT_SYMBOL, 60_000, 0, 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .fetch_1m_candles(BYBIT_SYMBOL, 0, 0, 0)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1427,13 +1757,22 @@ mod tests {
                 } else {
                     r#"{"retCode":0,"result":{"list":[],"nextPageCursor":""}}"#
                 };
-                let response =
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
                 sock.write_all(response.as_bytes()).await.unwrap();
             }
         });
         let client = loopback_client(format!("http://{addr}"));
-        assert!(client.fetch_funding_history(0, 1_000).await.unwrap().is_empty());
+        assert!(
+            client
+                .fetch_funding_history(0, 1_000)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         server.await.unwrap();
     }
 
@@ -1464,14 +1803,23 @@ mod tests {
                 } else {
                     r#"{"retCode":0,"result":{"list":[{"execId":"b","orderId":"o","execTime":"1000","side":"Sell","execPrice":"11","execQty":"1","execFee":"0","isMaker":"1"}],"nextPageCursor":""}}"#
                 };
-                let response =
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
                 sock.write_all(response.as_bytes()).await.unwrap();
             }
         });
         let client = loopback_client(format!("http://{addr}"));
         let fills = client.fetch_execution_fills(0, 2000).await.unwrap();
-        assert_eq!(fills.iter().map(|fill| fill.exec_id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(
+            fills
+                .iter()
+                .map(|fill| fill.exec_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
         server.await.unwrap();
 
         let malformed = serde_json::json!({"execId":"bad"});
@@ -1522,13 +1870,18 @@ mod tests {
         let client = BybitClient {
             http: reqwest::Client::new(),
             base: format!("http://{addr}"),
-            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            creds: Some(BybitCredentials {
+                api_key: "test-key".into(),
+                api_secret: "test-secret".into(),
+            }),
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
-            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+            rest_gate: Arc::new(Mutex::new(
+                tokio::time::Instant::now() - Duration::from_secs(1),
+            )),
         };
 
         let res = client
@@ -1581,13 +1934,18 @@ mod tests {
         let client = BybitClient {
             http: reqwest::Client::new(),
             base: format!("http://{addr}"),
-            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            creds: Some(BybitCredentials {
+                api_key: "test-key".into(),
+                api_secret: "test-secret".into(),
+            }),
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
-            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+            rest_gate: Arc::new(Mutex::new(
+                tokio::time::Instant::now() - Duration::from_secs(1),
+            )),
         };
 
         let res = client

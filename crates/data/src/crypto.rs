@@ -14,7 +14,10 @@ use crate::ws::Socket;
 use crate::{LiveFeed, Quote, rt};
 
 const BINANCE_REST: [&str; 2] = ["https://data-api.binance.vision", "https://api.binance.com"];
-const BINANCE_WS: [&str; 2] = ["wss://data-stream.binance.vision/ws", "wss://stream.binance.com:9443/ws"];
+const BINANCE_WS: [&str; 2] = [
+    "wss://data-stream.binance.vision/ws",
+    "wss://stream.binance.com:9443/ws",
+];
 const COINBASE_REST: &str = "https://api.exchange.coinbase.com";
 const COINBASE_WS: &str = "wss://ws-feed.exchange.coinbase.com";
 
@@ -81,7 +84,13 @@ pub fn parse_binance_24hr(json: &str) -> Result<Vec<(String, f64, f64)>> {
     let rows: Vec<Value> = serde_json::from_str(json).context("parsing Binance 24hr ticker")?;
     Ok(rows
         .iter()
-        .filter_map(|r| Some((r["symbol"].as_str()?.to_string(), num(&r["lastPrice"])?, num(&r["openPrice"])?)))
+        .filter_map(|r| {
+            Some((
+                r["symbol"].as_str()?.to_string(),
+                num(&r["lastPrice"])?,
+                num(&r["openPrice"])?,
+            ))
+        })
         .collect())
 }
 
@@ -99,15 +108,25 @@ pub fn parse_binance_book_ticker(json: &str) -> Result<(f64, f64)> {
 pub fn parse_binance_ws(text: &str) -> Option<Bar> {
     let v: Value = serde_json::from_str(text).ok()?;
     let k = v.get("k")?;
-    Some(Bar::new(k["t"].as_i64()? / 1000, num(&k["o"])?, num(&k["h"])?, num(&k["l"])?, num(&k["c"])?, num(&k["v"])?))
+    Some(Bar::new(
+        k["t"].as_i64()? / 1000,
+        num(&k["o"])?,
+        num(&k["h"])?,
+        num(&k["l"])?,
+        num(&k["c"])?,
+        num(&k["v"])?,
+    ))
 }
 
 /// Parse Coinbase `/products/{id}/candles`: `[time, low, high, open, close, volume]`,
 /// newest first. Returned ascending.
 pub fn parse_coinbase_candles(json: &str) -> Result<Vec<Bar>> {
     let rows: Vec<Vec<f64>> = serde_json::from_str(json).context("parsing Coinbase candles")?;
-    let mut bars: Vec<Bar> =
-        rows.iter().filter(|r| r.len() >= 6).map(|r| Bar::new(r[0] as i64, r[3], r[2], r[1], r[4], r[5])).collect();
+    let mut bars: Vec<Bar> = rows
+        .iter()
+        .filter(|r| r.len() >= 6)
+        .map(|r| Bar::new(r[0] as i64, r[3], r[2], r[1], r[4], r[5]))
+        .collect();
     bars.sort_by_key(|b| b.ts);
     bars.dedup_by_key(|b| b.ts);
     Ok(bars)
@@ -116,7 +135,10 @@ pub fn parse_coinbase_candles(json: &str) -> Result<Vec<Bar>> {
 /// Parse Coinbase `/products/{id}/stats`: `(last, open_24h)`.
 pub fn parse_coinbase_stats(json: &str) -> Result<(f64, f64)> {
     let v: Value = serde_json::from_str(json).context("parsing Coinbase stats")?;
-    Ok((num(&v["last"]).ok_or_else(|| anyhow!("no last"))?, num(&v["open"]).ok_or_else(|| anyhow!("no open"))?))
+    Ok((
+        num(&v["last"]).ok_or_else(|| anyhow!("no last"))?,
+        num(&v["open"]).ok_or_else(|| anyhow!("no open"))?,
+    ))
 }
 
 /// Parse a Coinbase websocket `ticker` message: `(unix_secs, price, size)`.
@@ -125,7 +147,9 @@ pub fn parse_coinbase_ws(text: &str) -> Option<(i64, f64, f64)> {
     if v["type"] != "ticker" {
         return None;
     }
-    let ts = DateTime::parse_from_rfc3339(v["time"].as_str()?).ok()?.timestamp();
+    let ts = DateTime::parse_from_rfc3339(v["time"].as_str()?)
+        .ok()?
+        .timestamp();
     Some((ts, num(&v["price"])?, num(&v["last_size"]).unwrap_or(0.0)))
 }
 
@@ -195,8 +219,12 @@ impl CryptoProvider {
         let client = reqwest::Client::builder();
         // Browsers set their own User-Agent, and fetch takes its timeout per request.
         #[cfg(not(target_arch = "wasm32"))]
-        let client = client.user_agent(concat!("terminal/", env!("CARGO_PKG_VERSION"))).timeout(TIMEOUT);
-        Ok(Self { client: client.build()? })
+        let client = client
+            .user_agent(concat!("terminal/", env!("CARGO_PKG_VERSION")))
+            .timeout(TIMEOUT);
+        Ok(Self {
+            client: client.build()?,
+        })
     }
 
     async fn get(&self, url: &str, query: &[(&str, String)]) -> Result<String> {
@@ -237,7 +265,8 @@ impl CryptoProvider {
             if let Some(e) = end_ms {
                 q.push(("endTime", e.to_string()));
             }
-            let page = parse_binance_klines(&self.get(&format!("{host}/api/v3/klines"), &q).await?)?;
+            let page =
+                parse_binance_klines(&self.get(&format!("{host}/api/v3/klines"), &q).await?)?;
             let Some(first) = page.first() else { break };
             end_ms = Some(first.ts * 1000 - 1);
             let got = page.len();
@@ -249,7 +278,13 @@ impl CryptoProvider {
         Ok(out)
     }
 
-    async fn coinbase_history(&self, product: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn coinbase_history(
+        &self,
+        product: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         let (gran, resample) = coinbase_granularity(tf);
         let per_bar = (tf.seconds() / gran).max(1) as usize;
         let want = limit * per_bar;
@@ -261,16 +296,30 @@ impl CryptoProvider {
                 break;
             }
             let start_ts = end_ts - 300 * gran;
-            let fmt = |t: i64| DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
-            let q = [("granularity", gran.to_string()), ("start", fmt(start_ts)), ("end", fmt(end_ts))];
-            let page =
-                parse_coinbase_candles(&self.get(&format!("{COINBASE_REST}/products/{product}/candles"), &q).await?)?;
+            let fmt = |t: i64| {
+                DateTime::from_timestamp(t, 0)
+                    .map(|d| d.to_rfc3339())
+                    .unwrap_or_default()
+            };
+            let q = [
+                ("granularity", gran.to_string()),
+                ("start", fmt(start_ts)),
+                ("end", fmt(end_ts)),
+            ];
+            let page = parse_coinbase_candles(
+                &self
+                    .get(&format!("{COINBASE_REST}/products/{product}/candles"), &q)
+                    .await?,
+            )?;
             if page.is_empty() {
                 break;
             }
             end_ts = page[0].ts - 1;
             let first = out.first().map(|f| f.ts);
-            out.splice(0..0, page.into_iter().filter(|b| first.is_none_or(|f| b.ts < f)));
+            out.splice(
+                0..0,
+                page.into_iter().filter(|b| first.is_none_or(|f| b.ts < f)),
+            );
         }
         if let Some(e) = end {
             out.retain(|b| b.ts < e);
@@ -288,12 +337,27 @@ impl CryptoProvider {
     }
 
     /// Order book snapshot: Binance first, Coinbase as fallback.
-    pub async fn order_book(&self, key: &str, sec: &Security, depth: usize) -> Result<crate::OrderBook> {
-        let limit = [5, 10, 20, 50, 100, 500].into_iter().find(|&l| l >= depth).unwrap_or(500);
+    pub async fn order_book(
+        &self,
+        key: &str,
+        sec: &Security,
+        depth: usize,
+    ) -> Result<crate::OrderBook> {
+        let limit = [5, 10, 20, 50, 100, 500]
+            .into_iter()
+            .find(|&l| l >= depth)
+            .unwrap_or(500);
         let mut last_err = None;
         for host in BINANCE_REST {
-            let q = [("symbol", binance_symbol(sec)), ("limit", limit.to_string())];
-            match self.get(&format!("{host}/api/v3/depth"), &q).await.and_then(|j| parse_binance_depth(&j, key)) {
+            let q = [
+                ("symbol", binance_symbol(sec)),
+                ("limit", limit.to_string()),
+            ];
+            match self
+                .get(&format!("{host}/api/v3/depth"), &q)
+                .await
+                .and_then(|j| parse_binance_depth(&j, key))
+            {
                 Ok(mut b) => {
                     b.bids.truncate(depth);
                     b.asks.truncate(depth);
@@ -303,13 +367,25 @@ impl CryptoProvider {
             }
         }
         let product = coinbase_product(sec);
-        match self.get(&format!("{COINBASE_REST}/products/{product}/book"), &[("level", "2".into())]).await {
+        match self
+            .get(
+                &format!("{COINBASE_REST}/products/{product}/book"),
+                &[("level", "2".into())],
+            )
+            .await
+        {
             Ok(j) => parse_coinbase_book(&j, key, depth),
             Err(e) => Err(last_err.unwrap_or(e)),
         }
     }
 
-    pub async fn history(&self, sec: &Security, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    pub async fn history(
+        &self,
+        sec: &Security,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         let symbol = binance_symbol(sec);
         let mut last_err = None;
         for host in BINANCE_REST {
@@ -319,10 +395,16 @@ impl CryptoProvider {
                 Err(e) => last_err = Some(e),
             }
         }
-        match self.coinbase_history(&coinbase_product(sec), tf, end, limit).await {
+        match self
+            .coinbase_history(&coinbase_product(sec), tf, end, limit)
+            .await
+        {
             Ok(b) if !b.is_empty() => Ok(b),
             Ok(_) => Err(last_err.unwrap_or_else(|| anyhow!("no crypto data for {}", sec.ticker))),
-            Err(e) => Err(e.context(format!("binance: {}", last_err.map(|e| e.to_string()).unwrap_or_default()))),
+            Err(e) => Err(e.context(format!(
+                "binance: {}",
+                last_err.map(|e| e.to_string()).unwrap_or_default()
+            ))),
         }
     }
 
@@ -332,7 +414,12 @@ impl CryptoProvider {
         let list = serde_json::to_string(&symbols)?;
         let mut rows = None;
         for host in BINANCE_REST {
-            if let Ok(t) = self.get(&format!("{host}/api/v3/ticker/24hr"), &[("symbols", list.clone())]).await
+            if let Ok(t) = self
+                .get(
+                    &format!("{host}/api/v3/ticker/24hr"),
+                    &[("symbols", list.clone())],
+                )
+                .await
                 && let Ok(r) = parse_binance_24hr(&t)
             {
                 rows = Some(r);
@@ -343,10 +430,19 @@ impl CryptoProvider {
         let mut out = Vec::new();
         for (key, sec) in secs {
             let sym = binance_symbol(sec);
-            let hit = rows.as_ref().and_then(|r| r.iter().find(|(s, _, _)| *s == sym).map(|(_, l, o)| (*l, *o)));
+            let hit = rows.as_ref().and_then(|r| {
+                r.iter()
+                    .find(|(s, _, _)| *s == sym)
+                    .map(|(_, l, o)| (*l, *o))
+            });
             let (last, prev) = match hit {
                 Some(x) => x,
-                None => match self.get(&format!("{COINBASE_REST}/products/{}/stats", coinbase_product(sec)), &[]).await
+                None => match self
+                    .get(
+                        &format!("{COINBASE_REST}/products/{}/stats", coinbase_product(sec)),
+                        &[],
+                    )
+                    .await
                 {
                     Ok(t) => parse_coinbase_stats(&t)?,
                     Err(_) => continue,
@@ -358,7 +454,13 @@ impl CryptoProvider {
                 .await
                 .map(|b| b.iter().map(|x| x.close).collect())
                 .unwrap_or_default();
-            out.push(Quote { symbol: key.clone(), last, prev_close: prev, ts: now, spark });
+            out.push(Quote {
+                symbol: key.clone(),
+                last,
+                prev_close: prev,
+                ts: now,
+                spark,
+            });
         }
         if out.is_empty() && !secs.is_empty() {
             bail!("no crypto quotes available");
@@ -369,7 +471,11 @@ impl CryptoProvider {
     /// Live bars over websocket, reconnecting with backoff and rotating endpoints.
     pub fn live(sec: &Security, tf: Timeframe) -> LiveFeed {
         let (tx, rx) = mpsc::channel(256);
-        let stream = format!("{}@kline_{}", binance_symbol(sec).to_ascii_lowercase(), binance_interval(tf));
+        let stream = format!(
+            "{}@kline_{}",
+            binance_symbol(sec).to_ascii_lowercase(),
+            binance_interval(tf)
+        );
         let product = coinbase_product(sec);
         rt::spawn(async move {
             let mut backoff = 1;
@@ -407,13 +513,18 @@ async fn binance_ws(url: &str, tx: &mpsc::Sender<Bar>) -> Result<()> {
 }
 
 async fn coinbase_ws(product: &str, tf: Timeframe, tx: &mpsc::Sender<Bar>) -> Result<()> {
-    let mut ws = Socket::connect(COINBASE_WS).await.context("coinbase websocket")?;
-    let sub = serde_json::json!({"type": "subscribe", "product_ids": [product], "channels": ["ticker"]});
+    let mut ws = Socket::connect(COINBASE_WS)
+        .await
+        .context("coinbase websocket")?;
+    let sub =
+        serde_json::json!({"type": "subscribe", "product_ids": [product], "channels": ["ticker"]});
     ws.send(sub.to_string()).await?;
     // Aggregate ticks into the current bar; the chart merges partial bars into history.
     let mut bar: Option<Bar> = None;
     while let Some(text) = ws.next().await {
-        let Some((ts, px, size)) = parse_coinbase_ws(&text?) else { continue };
+        let Some((ts, px, size)) = parse_coinbase_ws(&text?) else {
+            continue;
+        };
         let bucket = tf.bucket_start(ts);
         let b = match bar.as_mut() {
             Some(b) if b.ts == bucket => {
@@ -438,12 +549,21 @@ mod tests {
 
     #[test]
     fn order_book_fixtures() {
-        let b = parse_binance_depth(include_str!("../tests/fixtures/binance_depth.json"), "BTCUSD Curncy").unwrap();
+        let b = parse_binance_depth(
+            include_str!("../tests/fixtures/binance_depth.json"),
+            "BTCUSD Curncy",
+        )
+        .unwrap();
         assert_eq!((b.bids.len(), b.asks.len()), (5, 5));
         assert!(b.bids.windows(2).all(|w| w[0].0 > w[1].0));
         assert!(b.asks.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(b.spread().unwrap() > 0.0 && !b.simulated);
-        let c = parse_coinbase_book(include_str!("../tests/fixtures/coinbase_book.json"), "BTCUSD Curncy", 3).unwrap();
+        let c = parse_coinbase_book(
+            include_str!("../tests/fixtures/coinbase_book.json"),
+            "BTCUSD Curncy",
+            3,
+        )
+        .unwrap();
         assert_eq!((c.bids.len(), c.asks.len()), (3, 3));
         assert!(c.bids[0].0 < c.asks[0].0);
         assert_eq!(c.source, "Coinbase");
@@ -472,7 +592,10 @@ mod tests {
         let bars = parse_binance_klines(&fix("binance_klines.json")).unwrap();
         assert_eq!(bars.len(), 5);
         assert!(bars.windows(2).all(|w| w[1].ts - w[0].ts == 3600));
-        assert!(bars.iter().all(|b| b.low <= b.close && b.high >= b.close && b.close > 1000.0));
+        assert!(
+            bars.iter()
+                .all(|b| b.low <= b.close && b.high >= b.close && b.close > 1000.0)
+        );
         let t = parse_binance_24hr(&fix("binance_24hr.json")).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].0, "BTCUSDT");

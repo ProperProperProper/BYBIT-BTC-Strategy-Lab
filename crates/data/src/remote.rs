@@ -17,16 +17,16 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot, watch};
 use tr_core::{AssetClass, Bar, Timeframe};
 use tr_proto::{
-    ApiError, BarDelta, ClientInfo, ClientMsg, Encoding, ErrorCode, Frame, InstrumentKind, MarketKey, PROTOCOL_VERSION,
-    ReqId, ResyncReason, Rpc, RpcResult, ServerMsg, SubId, TopicData, TopicDelta, TopicReq, TopicStatus,
-    UnavailableReason,
+    ApiError, BarDelta, ClientInfo, ClientMsg, Encoding, ErrorCode, Frame, InstrumentKind,
+    MarketKey, PROTOCOL_VERSION, ReqId, ResyncReason, Rpc, RpcResult, ServerMsg, SubId, TopicData,
+    TopicDelta, TopicReq, TopicStatus, UnavailableReason,
 };
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ws::{Message, Socket};
 use crate::{
-    LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, TradePrint, YieldCurves, is_perp, rt,
-    security,
+    LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, TradePrint,
+    YieldCurves, is_perp, rt, security,
 };
 
 /// What a subscription receives.
@@ -64,9 +64,17 @@ pub enum ConnState {
 }
 
 enum Cmd {
-    Subscribe { id: SubId, topic: TopicReq, tx: mpsc::Sender<Update> },
+    Subscribe {
+        id: SubId,
+        topic: TopicReq,
+        tx: mpsc::Sender<Update>,
+    },
     Unsubscribe(SubId),
-    Request { id: ReqId, req: Rpc, reply: oneshot::Sender<Result<RpcResult, ApiError>> },
+    Request {
+        id: ReqId,
+        req: Rpc,
+        reply: oneshot::Sender<Result<RpcResult, ApiError>>,
+    },
 }
 
 /// A shared connection to one server. Cheap to clone. On the desktop, create it inside a tokio
@@ -107,7 +115,9 @@ pub fn normalize_url(url: &str) -> String {
     let url = url.trim();
     match url.split_once("://") {
         Some((_, rest)) if !rest.contains('/') => format!("{url}/ws"),
-        Some((_, rest)) if rest.ends_with('/') && rest.matches('/').count() == 1 => format!("{url}ws"),
+        Some((_, rest)) if rest.ends_with('/') && rest.matches('/').count() == 1 => {
+            format!("{url}ws")
+        }
         _ => url.to_string(),
     }
 }
@@ -120,7 +130,10 @@ fn to_message(f: Frame) -> Message {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl Client {
@@ -128,9 +141,16 @@ impl Client {
     pub fn connect(url: &str, encoding: Encoding, name: &str) -> Client {
         let (cmd, rx) = mpsc::unbounded_channel();
         let (state_tx, state) = watch::channel(ConnState::Connecting);
-        let info = ClientInfo { name: name.into(), version: env!("CARGO_PKG_VERSION").into() };
+        let info = ClientInfo {
+            name: name.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
         rt::spawn(run(normalize_url(url), encoding, info, rx, state_tx));
-        Client { cmd, next_id: Arc::new(AtomicU32::new(1)), state }
+        Client {
+            cmd,
+            next_id: Arc::new(AtomicU32::new(1)),
+            state,
+        }
     }
 
     pub fn state(&self) -> ConnState {
@@ -157,18 +177,27 @@ impl Client {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(1024);
         let _ = self.cmd.send(Cmd::Subscribe { id, topic, tx });
-        Subscription { id, rx, cmd: self.cmd.clone() }
+        Subscription {
+            id,
+            rx,
+            cmd: self.cmd.clone(),
+        }
     }
 
     /// A one-shot request. Fails fast if the server isn't reachable.
     pub async fn request(&self, req: Rpc) -> Result<RpcResult, ApiError> {
-        let err = |m: &str| ApiError { code: ErrorCode::Upstream, message: m.into() };
+        let err = |m: &str| ApiError {
+            code: ErrorCode::Upstream,
+            message: m.into(),
+        };
         if !self.wait_up(Duration::from_secs(3)).await {
             return Err(err("the Terminal server is not reachable"));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, rx) = oneshot::channel();
-        self.cmd.send(Cmd::Request { id, req, reply }).map_err(|_| err("client stopped"))?;
+        self.cmd
+            .send(Cmd::Request { id, req, reply })
+            .map_err(|_| err("client stopped"))?;
         match rt::timeout(Duration::from_secs(30), rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(err("connection lost")),
@@ -196,7 +225,14 @@ struct SubState {
 
 impl SubState {
     fn new(topic: TopicReq, tx: mpsc::Sender<Update>) -> Self {
-        Self { topic, tx, seq: None, asked: None, retry_at: None, backoff: RETRY_FIRST }
+        Self {
+            topic,
+            tx,
+            seq: None,
+            asked: None,
+            retry_at: None,
+            backoff: RETRY_FIRST,
+        }
     }
 }
 
@@ -205,9 +241,15 @@ async fn hello(url: &str, enc: Encoding, info: &ClientInfo) -> Result<(Socket, u
         .await
         .context("connect timed out")?
         .context("connect")?;
-    let hello =
-        ClientMsg::Hello { version: PROTOCOL_VERSION, encoding: enc, client: info.clone(), token: None, resume: None };
-    ws.send_message(to_message(tr_proto::encode(&hello, enc)?)).await?;
+    let hello = ClientMsg::Hello {
+        version: PROTOCOL_VERSION,
+        encoding: enc,
+        client: info.clone(),
+        token: None,
+        resume: None,
+    };
+    ws.send_message(to_message(tr_proto::encode(&hello, enc)?))
+        .await?;
     let welcome = rt::timeout(Duration::from_secs(10), async {
         while let Some(m) = ws.next_message().await {
             match decode(&m?) {
@@ -245,7 +287,10 @@ async fn run(
         match hello(&url, enc, &info).await {
             Ok((ws, session)) => {
                 connection += 1;
-                state.send_replace(ConnState::Up { session, connection });
+                state.send_replace(ConnState::Up {
+                    session,
+                    connection,
+                });
                 backoff = Duration::from_millis(500);
                 if !connected(ws, enc, &mut subs, &mut cmds).await {
                     return;
@@ -255,7 +300,10 @@ async fn run(
                     s.seq = None;
                     // Reconnecting subscribes everything again anyway.
                     s.retry_at = None;
-                    let _ = s.tx.try_send(Update { received: SystemTime::now(), event: Event::Reconnecting });
+                    let _ = s.tx.try_send(Update {
+                        received: SystemTime::now(),
+                        event: Event::Reconnecting,
+                    });
                 }
             }
             Err(e) => {
@@ -296,12 +344,19 @@ async fn connected(
     cmds: &mut mpsc::UnboundedReceiver<Cmd>,
 ) -> bool {
     let mut pending: HashMap<ReqId, oneshot::Sender<Result<RpcResult, ApiError>>> = HashMap::new();
-    let mut queue: Vec<ClientMsg> =
-        subs.iter().map(|(id, s)| ClientMsg::Subscribe { id: *id, topic: s.topic.clone() }).collect();
+    let mut queue: Vec<ClientMsg> = subs
+        .iter()
+        .map(|(id, s)| ClientMsg::Subscribe {
+            id: *id,
+            topic: s.topic.clone(),
+        })
+        .collect();
     let mut ping = rt::interval(Duration::from_secs(15));
     loop {
         for m in queue.drain(..) {
-            let Ok(f) = tr_proto::encode(&m, enc) else { continue };
+            let Ok(f) = tr_proto::encode(&m, enc) else {
+                continue;
+            };
             if ws.send_message(to_message(f)).await.is_err() {
                 return true;
             }
@@ -347,12 +402,21 @@ async fn connected(
 /// that still holds it.
 fn resubscribe_due(subs: &mut HashMap<SubId, SubState>, queue: &mut Vec<ClientMsg>) {
     let now = Instant::now();
-    for (id, s) in subs.iter_mut().filter(|(_, s)| s.retry_at.is_some_and(|t| t <= now)) {
+    for (id, s) in subs
+        .iter_mut()
+        .filter(|(_, s)| s.retry_at.is_some_and(|t| t <= now))
+    {
         s.retry_at = None;
         s.seq = None;
         queue.push(ClientMsg::Unsubscribe { id: *id });
-        queue.push(ClientMsg::Subscribe { id: *id, topic: s.topic.clone() });
-        let _ = s.tx.try_send(Update { received: SystemTime::now(), event: Event::Resubscribing });
+        queue.push(ClientMsg::Subscribe {
+            id: *id,
+            topic: s.topic.clone(),
+        });
+        let _ = s.tx.try_send(Update {
+            received: SystemTime::now(),
+            event: Event::Resubscribing,
+        });
     }
 }
 
@@ -371,10 +435,14 @@ fn route(
                 s.retry_at = None;
                 s.backoff = RETRY_FIRST;
             }
-            (Event::Delta(_), Some(n)) if s.seq.is_some_and(|last| last + 1 == n) => s.seq = Some(n),
+            (Event::Delta(_), Some(n)) if s.seq.is_some_and(|last| last + 1 == n) => {
+                s.seq = Some(n)
+            }
             (Event::Delta(_), Some(_)) => {
                 // A gap, or a delta before any snapshot: drop it and ask for a fresh snapshot.
-                if s.seq.take().is_some() || s.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                if s.seq.take().is_some()
+                    || s.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1))
+                {
                     s.asked = Some(Instant::now());
                     queue.push(ClientMsg::Resync { id });
                 }
@@ -383,7 +451,13 @@ fn route(
             (Event::Resync(_), _) => s.seq = None,
             // An older server sends this when its upstream isn't ready yet, and then nothing
             // more, so ask again later. Newer ones mark the subscription stale and keep it.
-            (Event::Status(TopicStatus::Unavailable { reason: UnavailableReason::Upstream, .. }), _) => {
+            (
+                Event::Status(TopicStatus::Unavailable {
+                    reason: UnavailableReason::Upstream,
+                    ..
+                }),
+                _,
+            ) => {
                 if s.retry_at.is_none() {
                     s.retry_at = Some(Instant::now() + s.backoff);
                     s.backoff = (s.backoff * 2).min(RETRY_MAX);
@@ -409,7 +483,9 @@ fn route(
                 let _ = r.send(result);
             }
         }
-        ServerMsg::Error { code, message } => tracing::warn!("terminal server: {code:?}: {message}"),
+        ServerMsg::Error { code, message } => {
+            tracing::warn!("terminal server: {code:?}: {message}")
+        }
         ServerMsg::Welcome { .. } | ServerMsg::Pong { .. } => {}
     }
 }
@@ -425,7 +501,11 @@ fn server_error(e: &ApiError) -> anyhow::Error {
 }
 
 fn from_server(message: &str) -> anyhow::Error {
-    if message.contains("Terminal server") { anyhow!("{message}") } else { anyhow!("Terminal server: {message}") }
+    if message.contains("Terminal server") {
+        anyhow!("{message}")
+    } else {
+        anyhow!("Terminal server: {message}")
+    }
 }
 
 /// The source line for a book from the server: HIP-3 books name their dex.
@@ -493,8 +573,13 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
     }
 
     fn client(&self) -> &Client {
-        let name = if cfg!(target_arch = "wasm32") { "terminal-web" } else { "terminal-desktop" };
-        self.client.get_or_init(|| Client::connect(&self.url, Encoding::Postcard, name))
+        let name = if cfg!(target_arch = "wasm32") {
+            "terminal-web"
+        } else {
+            "terminal-desktop"
+        };
+        self.client
+            .get_or_init(|| Client::connect(&self.url, Encoding::Postcard, name))
     }
 
     fn routed(&self, symbol: &str) -> bool {
@@ -509,7 +594,10 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
 
     fn note(&self, symbol: &str, e: &ApiError) {
         if e.code == ErrorCode::UnknownMarket {
-            self.unknown.lock().expect("unknown lock").insert(symbol.to_string());
+            self.unknown
+                .lock()
+                .expect("unknown lock")
+                .insert(symbol.to_string());
         }
         tracing::debug!("terminal server, {symbol}: {e}");
     }
@@ -521,10 +609,18 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
         end: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Bar>, ApiError> {
-        let req = Rpc::History { key: MarketKey::new(symbol), tf, end, limit: limit.min(5000) as u32 };
+        let req = Rpc::History {
+            key: MarketKey::new(symbol),
+            tf,
+            end,
+            limit: limit.min(5000) as u32,
+        };
         match self.client().request(req).await? {
             RpcResult::History(bars) => Ok(bars),
-            _ => Err(ApiError { code: ErrorCode::Internal, message: "unexpected reply".into() }),
+            _ => Err(ApiError {
+                code: ErrorCode::Internal,
+                message: "unexpected reply".into(),
+            }),
         }
     }
 
@@ -539,7 +635,10 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
             Ok(b) => b.iter().map(|b| b.close).collect(),
             Err(_) => return Vec::new(),
         };
-        self.sparks.lock().expect("sparks lock").insert(symbol.to_string(), (Instant::now(), v.clone()));
+        self.sparks
+            .lock()
+            .expect("sparks lock")
+            .insert(symbol.to_string(), (Instant::now(), v.clone()));
         v
     }
 
@@ -548,7 +647,10 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
         if !client.wait_up(Duration::from_secs(3)).await {
             bail!("the Terminal server is not reachable");
         }
-        let topic = TopicReq::Quotes { keys: keys.iter().map(MarketKey::new).collect(), max_hz: 1 };
+        let topic = TopicReq::Quotes {
+            keys: keys.iter().map(MarketKey::new).collect(),
+            max_hz: 1,
+        };
         let mut sub = client.subscribe(topic);
         let quotes = rt::timeout(Duration::from_secs(5), async {
             while let Some(u) = sub.next().await {
@@ -563,7 +665,8 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
         .await
         .context("no quotes snapshot")??;
         drop(sub);
-        let sparks = futures::future::join_all(quotes.iter().map(|q| self.spark(q.key.as_str()))).await;
+        let sparks =
+            futures::future::join_all(quotes.iter().map(|q| self.spark(q.key.as_str()))).await;
         Ok(quotes
             .into_iter()
             .zip(sparks)
@@ -591,10 +694,25 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
                 None => {
                     let (tx, latest) = watch::channel(None);
                     let used = Arc::new(Mutex::new(Instant::now()));
-                    let sub =
-                        self.client().subscribe(TopicReq::Book { key: MarketKey::new(symbol), depth: 20, group: None });
-                    rt::spawn(book_feed(symbol.to_string(), sub, tx, used.clone(), self.books.clone()));
-                    books.insert(symbol.to_string(), BookFeed { latest: latest.clone(), used });
+                    let sub = self.client().subscribe(TopicReq::Book {
+                        key: MarketKey::new(symbol),
+                        depth: 20,
+                        group: None,
+                    });
+                    rt::spawn(book_feed(
+                        symbol.to_string(),
+                        sub,
+                        tx,
+                        used.clone(),
+                        self.books.clone(),
+                    ));
+                    books.insert(
+                        symbol.to_string(),
+                        BookFeed {
+                            latest: latest.clone(),
+                            used,
+                        },
+                    );
                     latest
                 }
             }
@@ -626,9 +744,23 @@ impl<P: MarketData + 'static> RemoteMarkets<P> {
                 None => {
                     let (tx, latest) = watch::channel(None);
                     let used = Arc::new(Mutex::new(Instant::now()));
-                    let sub = self.client().subscribe(TopicReq::Trades { key: MarketKey::new(symbol) });
-                    rt::spawn(tape_feed(symbol.to_string(), sub, tx, used.clone(), self.tapes.clone()));
-                    tapes.insert(symbol.to_string(), TapeFeed { latest: latest.clone(), used });
+                    let sub = self.client().subscribe(TopicReq::Trades {
+                        key: MarketKey::new(symbol),
+                    });
+                    rt::spawn(tape_feed(
+                        symbol.to_string(),
+                        sub,
+                        tx,
+                        used.clone(),
+                        self.tapes.clone(),
+                    ));
+                    tapes.insert(
+                        symbol.to_string(),
+                        TapeFeed {
+                            latest: latest.clone(),
+                            used,
+                        },
+                    );
                     latest
                 }
             }
@@ -652,8 +784,12 @@ async fn tape_feed(
     used: Arc<Mutex<Instant>>,
     tapes: Arc<Mutex<HashMap<String, TapeFeed>>>,
 ) {
-    let print =
-        |t: &tr_proto::Trade| TradePrint { ts_ms: t.time_ms, px: t.px, sz: t.sz, buy: t.side == tr_proto::Side::Buy };
+    let print = |t: &tr_proto::Trade| TradePrint {
+        ts_ms: t.time_ms,
+        px: t.px,
+        sz: t.sz,
+        buy: t.side == tr_proto::Side::Buy,
+    };
     let mut tape: Vec<TradePrint> = Vec::new();
     let mut check = rt::interval(Duration::from_secs(5));
     loop {
@@ -738,12 +874,31 @@ async fn book_feed(
 }
 
 /// The bars from `from` (Unix seconds, the bar open) up to now.
-async fn history_since(client: &Client, key: &MarketKey, tf: Timeframe, from: i64) -> Result<Vec<Bar>, ApiError> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(from);
+async fn history_since(
+    client: &Client,
+    key: &MarketKey,
+    tf: Timeframe,
+    from: i64,
+) -> Result<Vec<Bar>, ApiError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(from);
     let limit = ((now - from).max(0) / tf.seconds() + 2).min(5000) as u32;
-    match client.request(Rpc::History { key: key.clone(), tf, end: None, limit }).await? {
+    match client
+        .request(Rpc::History {
+            key: key.clone(),
+            tf,
+            end: None,
+            limit,
+        })
+        .await?
+    {
         RpcResult::History(bars) => Ok(bars),
-        _ => Err(ApiError { code: ErrorCode::Internal, message: "unexpected reply".into() }),
+        _ => Err(ApiError {
+            code: ErrorCode::Internal,
+            message: "unexpected reply".into(),
+        }),
     }
 }
 
@@ -758,7 +913,13 @@ const OUTAGE_GRACE: Duration = Duration::from_secs(10);
 /// come from history: one request at a time per feed, retried with backoff, every outstanding
 /// gap merged into one range. The worker slots those bars into the gap. A connection that stays
 /// down past `OUTAGE_GRACE` ends the feed instead. Everything stops when the worker drops the feed.
-async fn live_bridge(client: Client, key: MarketKey, tf: Timeframe, mut sub: Subscription, tx: mpsc::Sender<Bar>) {
+async fn live_bridge(
+    client: Client,
+    key: MarketKey,
+    tf: Timeframe,
+    mut sub: Subscription,
+    tx: mpsc::Sender<Bar>,
+) {
     // The newest bar sent on, whether the stream broke since, and when the connection dropped.
     let mut last: Option<i64> = None;
     let mut broken = false;
@@ -768,14 +929,18 @@ async fn live_bridge(client: Client, key: MarketKey, tf: Timeframe, mut sub: Sub
     let mut fetching: Option<((i64, i64), Fetch)> = None;
     let mut retry_at: Option<Instant> = None;
     let mut wait = Duration::from_secs(1);
-    let union = |a: Option<(i64, i64)>, b: (i64, i64)| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))));
+    let union =
+        |a: Option<(i64, i64)>, b: (i64, i64)| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))));
     loop {
         if fetching.is_none()
             && retry_at.is_none()
             && let Some(range) = pending.take()
         {
             let (client, key) = (client.clone(), key.clone());
-            fetching = Some((range, Box::pin(async move { history_since(&client, &key, tf, range.0).await })));
+            fetching = Some((
+                range,
+                Box::pin(async move { history_since(&client, &key, tf, range.0).await }),
+            ));
         }
         let retry_in = retry_at.map(|t| t.saturating_duration_since(Instant::now()));
         let give_up_in = away.map(|t| OUTAGE_GRACE.saturating_sub(t.elapsed()));
@@ -850,8 +1015,14 @@ async fn live_bridge(client: Client, key: MarketKey, tf: Timeframe, mut sub: Sub
 /// A fallback's live bars for a market the server serves, passed on until a connection newer than
 /// `after` is up, one the chart didn't fall back on. Then the feed ends, so the worker reloads the
 /// chart from the server.
-async fn until_server_up(mut state: watch::Receiver<ConnState>, after: u64, mut feed: LiveFeed, tx: mpsc::Sender<Bar>) {
-    let newer = |s: &ConnState| matches!(s, ConnState::Up { connection, .. } if *connection > after);
+async fn until_server_up(
+    mut state: watch::Receiver<ConnState>,
+    after: u64,
+    mut feed: LiveFeed,
+    tx: mpsc::Sender<Bar>,
+) {
+    let newer =
+        |s: &ConnState| matches!(s, ConnState::Up { connection, .. } if *connection > after);
     if newer(&state.borrow_and_update()) {
         return;
     }
@@ -884,11 +1055,20 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
         &self.name
     }
 
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         if is_perp(symbol) {
             return match self.server_history(symbol, tf, end, limit).await {
                 Ok(bars) => {
-                    self.served.lock().expect("served lock").insert(symbol.to_string());
+                    self.served
+                        .lock()
+                        .expect("served lock")
+                        .insert(symbol.to_string());
                     Ok(bars)
                 }
                 Err(e) => {
@@ -903,14 +1083,20 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
         // splices one venue's bars onto another's.
         if end.is_some() {
             if self.served(symbol) {
-                return self.server_history(symbol, tf, end, limit).await.map_err(|e| anyhow!("{e}"));
+                return self
+                    .server_history(symbol, tf, end, limit)
+                    .await
+                    .map_err(|e| anyhow!("{e}"));
             }
             return self.inner.history(symbol, tf, end, limit).await;
         }
         if self.routed(symbol) {
             match self.server_history(symbol, tf, end, limit).await {
                 Ok(bars) if !bars.is_empty() => {
-                    self.served.lock().expect("served lock").insert(symbol.to_string());
+                    self.served
+                        .lock()
+                        .expect("served lock")
+                        .insert(symbol.to_string());
                     return Ok(bars);
                 }
                 Ok(_) => {}
@@ -920,19 +1106,28 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
                 ConnState::Up { connection, .. } => connection,
                 _ => 0,
             };
-            self.fallbacks.lock().expect("fallbacks lock").insert(symbol.to_string(), connection);
+            self.fallbacks
+                .lock()
+                .expect("fallbacks lock")
+                .insert(symbol.to_string(), connection);
         }
         self.served.lock().expect("served lock").remove(symbol);
         self.inner.history(symbol, tf, end, limit).await
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
-        let (routed, mut other): (Vec<String>, Vec<String>) = symbols.iter().cloned().partition(|s| self.routed(s));
+        let (routed, mut other): (Vec<String>, Vec<String>) =
+            symbols.iter().cloned().partition(|s| self.routed(s));
         let mut out = Vec::new();
         if !routed.is_empty() {
             match self.server_quotes(&routed).await {
                 Ok(q) => {
-                    other.extend(routed.iter().filter(|s| !q.iter().any(|x| &x.symbol == *s)).cloned());
+                    other.extend(
+                        routed
+                            .iter()
+                            .filter(|s| !q.iter().any(|x| &x.symbol == *s))
+                            .cloned(),
+                    );
                     out.extend(q);
                 }
                 Err(e) => {
@@ -962,16 +1157,31 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
             if !self.routed(symbol) {
                 return Some(feed);
             }
-            let after = self.fallbacks.lock().expect("fallbacks lock").get(symbol).copied().unwrap_or(0);
+            let after = self
+                .fallbacks
+                .lock()
+                .expect("fallbacks lock")
+                .get(symbol)
+                .copied()
+                .unwrap_or(0);
             let (tx, rx) = mpsc::channel(256);
-            rt::spawn(until_server_up(self.client().state.clone(), after, feed, tx));
+            rt::spawn(until_server_up(
+                self.client().state.clone(),
+                after,
+                feed,
+                tx,
+            ));
             return Some(rx);
         }
         let (tx, rx) = mpsc::channel(256);
         let client = self.client().clone();
         let key = MarketKey::new(symbol);
         // The worker already holds the history; the live stream only needs what's new.
-        let sub = client.subscribe(TopicReq::Bars { key: key.clone(), tf, history: 0 });
+        let sub = client.subscribe(TopicReq::Bars {
+            key: key.clone(),
+            tf,
+            history: 0,
+        });
         rt::spawn(live_bridge(client, key, tf, sub, tx));
         Some(rx)
     }
@@ -990,7 +1200,10 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
 
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
         if is_perp(symbol) {
-            return self.server_book(symbol, depth).await.map_err(|e| from_server(&format!("{e:#}")));
+            return self
+                .server_book(symbol, depth)
+                .await
+                .map_err(|e| from_server(&format!("{e:#}")));
         }
         if self.routed(symbol) {
             match self.server_book(symbol, depth).await {
@@ -1006,12 +1219,19 @@ impl<P: MarketData + 'static> MarketData for RemoteMarkets<P> {
         if !self.routed(symbol) {
             return self.inner.trades(symbol, n).await;
         }
-        self.server_trades(symbol, n).await.map_err(|e| from_server(&format!("{e:#}")))
+        self.server_trades(symbol, n)
+            .await
+            .map_err(|e| from_server(&format!("{e:#}")))
     }
 
     /// The server's live HIP-3 perps, from its market list.
     async fn perp_markets(&self) -> Result<Vec<String>> {
-        match self.client().request(Rpc::Markets).await.map_err(|e| server_error(&e))? {
+        match self
+            .client()
+            .request(Rpc::Markets)
+            .await
+            .map_err(|e| server_error(&e))?
+        {
             RpcResult::Markets(list) => Ok(list
                 .into_iter()
                 .filter(|m| m.kind == InstrumentKind::Perp && is_perp(m.key.as_str()))
@@ -1032,27 +1252,55 @@ mod tests {
 
     #[test]
     fn urls_default_to_the_ws_path() {
-        assert_eq!(normalize_url("ws://localhost:8787"), "ws://localhost:8787/ws");
-        assert_eq!(normalize_url("wss://data.example.com/"), "wss://data.example.com/ws");
-        assert_eq!(normalize_url("wss://data.example.com/ws"), "wss://data.example.com/ws");
-        assert_eq!(normalize_url(" ws://h:1/custom/path "), "ws://h:1/custom/path");
+        assert_eq!(
+            normalize_url("ws://localhost:8787"),
+            "ws://localhost:8787/ws"
+        );
+        assert_eq!(
+            normalize_url("wss://data.example.com/"),
+            "wss://data.example.com/ws"
+        );
+        assert_eq!(
+            normalize_url("wss://data.example.com/ws"),
+            "wss://data.example.com/ws"
+        );
+        assert_eq!(
+            normalize_url(" ws://h:1/custom/path "),
+            "ws://h:1/custom/path"
+        );
     }
 
     #[test]
     fn gaps_ask_for_a_resync() {
         let (tx, mut rx) = mpsc::channel(8);
-        let mut subs = HashMap::from([(7, SubState::new(TopicReq::Trades { key: MarketKey::new("BTC") }, tx))]);
+        let mut subs = HashMap::from([(
+            7,
+            SubState::new(
+                TopicReq::Trades {
+                    key: MarketKey::new("BTC"),
+                },
+                tx,
+            ),
+        )]);
         let mut pending = HashMap::new();
         let mut queue = Vec::new();
         let t = SystemTime::now();
-        let delta = |seq| ServerMsg::Delta { id: 7, seq, data: TopicDelta::Trades(vec![]) };
+        let delta = |seq| ServerMsg::Delta {
+            id: 7,
+            seq,
+            data: TopicDelta::Trades(vec![]),
+        };
         // A delta before any snapshot is dropped and asks for one.
         route(delta(1), t, &mut subs, &mut pending, &mut queue);
         assert_eq!(queue, [ClientMsg::Resync { id: 7 }]);
         assert!(rx.try_recv().is_err());
         queue.clear();
         route(
-            ServerMsg::Snapshot { id: 7, seq: 10, data: TopicData::Trades(vec![]) },
+            ServerMsg::Snapshot {
+                id: 7,
+                seq: 10,
+                data: TopicData::Trades(vec![]),
+            },
             t,
             &mut subs,
             &mut pending,
@@ -1060,42 +1308,110 @@ mod tests {
         );
         route(delta(11), t, &mut subs, &mut pending, &mut queue);
         route(delta(13), t, &mut subs, &mut pending, &mut queue);
-        assert_eq!(queue, [ClientMsg::Resync { id: 7 }], "11 follows 10; 13 skips 12");
-        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|u| u.event).collect();
+        assert_eq!(
+            queue,
+            [ClientMsg::Resync { id: 7 }],
+            "11 follows 10; 13 skips 12"
+        );
+        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|u| u.event)
+            .collect();
         assert!(matches!(got[..], [Event::Snapshot(_), Event::Delta(_)]));
     }
 
     #[test]
     fn upstream_refusals_are_retried_with_backoff() {
         let (tx, mut rx) = mpsc::channel(8);
-        let mut subs = HashMap::from([(3, SubState::new(TopicReq::Trades { key: MarketKey::new("BTC") }, tx))]);
+        let mut subs = HashMap::from([(
+            3,
+            SubState::new(
+                TopicReq::Trades {
+                    key: MarketKey::new("BTC"),
+                },
+                tx,
+            ),
+        )]);
         let (mut pending, mut queue) = (HashMap::new(), Vec::new());
         let t = SystemTime::now();
         let status = |reason| ServerMsg::Status {
             id: 3,
-            status: TopicStatus::Unavailable { reason, detail: "no upstream data yet".into() },
+            status: TopicStatus::Unavailable {
+                reason,
+                detail: "no upstream data yet".into(),
+            },
         };
-        route(status(UnavailableReason::UnknownMarket), t, &mut subs, &mut pending, &mut queue);
-        assert_eq!(subs[&3].retry_at, None, "an unknown market isn't worth asking about again");
-        route(status(UnavailableReason::Upstream), t, &mut subs, &mut pending, &mut queue);
+        route(
+            status(UnavailableReason::UnknownMarket),
+            t,
+            &mut subs,
+            &mut pending,
+            &mut queue,
+        );
+        assert_eq!(
+            subs[&3].retry_at, None,
+            "an unknown market isn't worth asking about again"
+        );
+        route(
+            status(UnavailableReason::Upstream),
+            t,
+            &mut subs,
+            &mut pending,
+            &mut queue,
+        );
         let first = subs[&3].retry_at.expect("a retry");
-        route(status(UnavailableReason::Upstream), t, &mut subs, &mut pending, &mut queue);
+        route(
+            status(UnavailableReason::Upstream),
+            t,
+            &mut subs,
+            &mut pending,
+            &mut queue,
+        );
         assert_eq!(subs[&3].retry_at, Some(first), "one retry at a time");
         assert_eq!(subs[&3].backoff, RETRY_FIRST * 2);
         // A newer server keeps the subscription and says so.
-        let stale = ServerMsg::Status { id: 3, status: TopicStatus::Stale { since_ms: 1 } };
+        let stale = ServerMsg::Status {
+            id: 3,
+            status: TopicStatus::Stale { since_ms: 1 },
+        };
         route(stale, t, &mut subs, &mut pending, &mut queue);
         assert_eq!(subs[&3].retry_at, None);
-        route(status(UnavailableReason::Upstream), t, &mut subs, &mut pending, &mut queue);
+        route(
+            status(UnavailableReason::Upstream),
+            t,
+            &mut subs,
+            &mut pending,
+            &mut queue,
+        );
         subs.get_mut(&3).unwrap().retry_at = Some(Instant::now());
         resubscribe_due(&mut subs, &mut queue);
-        assert!(matches!(queue[..], [ClientMsg::Unsubscribe { id: 3 }, ClientMsg::Subscribe { id: 3, .. }]));
-        assert_eq!((subs[&3].retry_at, subs[&3].backoff), (None, RETRY_FIRST * 4));
-        let snap = ServerMsg::Snapshot { id: 3, seq: 1, data: TopicData::Trades(vec![]) };
+        assert!(matches!(
+            queue[..],
+            [
+                ClientMsg::Unsubscribe { id: 3 },
+                ClientMsg::Subscribe { id: 3, .. }
+            ]
+        ));
+        assert_eq!(
+            (subs[&3].retry_at, subs[&3].backoff),
+            (None, RETRY_FIRST * 4)
+        );
+        let snap = ServerMsg::Snapshot {
+            id: 3,
+            seq: 1,
+            data: TopicData::Trades(vec![]),
+        };
         route(snap, t, &mut subs, &mut pending, &mut queue);
         assert_eq!(subs[&3].backoff, RETRY_FIRST, "data resets the backoff");
-        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|u| u.event).collect();
-        assert!(matches!(got.last_chunk::<2>(), Some([Event::Resubscribing, Event::Snapshot(_)])), "{got:?}");
+        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|u| u.event)
+            .collect();
+        assert!(
+            matches!(
+                got.last_chunk::<2>(),
+                Some([Event::Resubscribing, Event::Snapshot(_)])
+            ),
+            "{got:?}"
+        );
     }
 
     /// What an older gateway did with a subscription made before its upstream was ready: a final
@@ -1124,24 +1440,33 @@ mod tests {
                         max_history: 5000,
                     },
                 },
-                ClientMsg::Subscribe { id, .. } if !subscribed.insert(id) => {
-                    ServerMsg::Error { code: ErrorCode::DuplicateId, message: format!("subscription {id} exists") }
-                }
-                ClientMsg::Subscribe { id, .. } if !std::mem::replace(&mut gave_up, true) => ServerMsg::Status {
-                    id,
-                    status: TopicStatus::Unavailable {
-                        reason: UnavailableReason::Upstream,
-                        detail: "no upstream data yet".into(),
-                    },
+                ClientMsg::Subscribe { id, .. } if !subscribed.insert(id) => ServerMsg::Error {
+                    code: ErrorCode::DuplicateId,
+                    message: format!("subscription {id} exists"),
                 },
-                ClientMsg::Subscribe { id, .. } => ServerMsg::Snapshot { id, seq: 1, data: TopicData::Trades(vec![]) },
+                ClientMsg::Subscribe { id, .. } if !std::mem::replace(&mut gave_up, true) => {
+                    ServerMsg::Status {
+                        id,
+                        status: TopicStatus::Unavailable {
+                            reason: UnavailableReason::Upstream,
+                            detail: "no upstream data yet".into(),
+                        },
+                    }
+                }
+                ClientMsg::Subscribe { id, .. } => ServerMsg::Snapshot {
+                    id,
+                    seq: 1,
+                    data: TopicData::Trades(vec![]),
+                },
                 ClientMsg::Unsubscribe { id } => {
                     subscribed.remove(&id);
                     continue;
                 }
                 _ => continue,
             };
-            let Frame::Binary(f) = tr_proto::encode(&reply, Encoding::Postcard).unwrap() else { unreachable!() };
+            let Frame::Binary(f) = tr_proto::encode(&reply, Encoding::Postcard).unwrap() else {
+                unreachable!()
+            };
             ws.send(WsMessage::Binary(f.into())).await.unwrap();
         }
     }
@@ -1169,8 +1494,13 @@ mod tests {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         tokio::spawn(older_gateway(listener));
         let client = Client::connect(&url, Encoding::Postcard, "remote-test");
-        let mut sub = client.subscribe(TopicReq::Trades { key: MarketKey::new("BTC") });
-        assert!(matches!(next(&mut sub).await, Event::Status(TopicStatus::Unavailable { .. })));
+        let mut sub = client.subscribe(TopicReq::Trades {
+            key: MarketKey::new("BTC"),
+        });
+        assert!(matches!(
+            next(&mut sub).await,
+            Event::Status(TopicStatus::Unavailable { .. })
+        ));
         loop {
             match next(&mut sub).await {
                 Event::Snapshot(data) => break assert_eq!(data, TopicData::Trades(vec![])),

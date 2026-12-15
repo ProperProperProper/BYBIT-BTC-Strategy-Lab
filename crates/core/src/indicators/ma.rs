@@ -77,7 +77,9 @@ pub fn tema(values: &[f64], n: usize) -> Vec<f64> {
     let e1 = ema(values, n);
     let e2 = ema(&e1, n);
     let e3 = ema(&e2, n);
-    (0..values.len()).map(|i| 3.0 * e1[i] - 3.0 * e2[i] + e3[i]).collect()
+    (0..values.len())
+        .map(|i| 3.0 * e1[i] - 3.0 * e2[i] + e3[i])
+        .collect()
 }
 
 /// Triangular moving average: an SMA of an SMA spanning `n` bars in total.
@@ -85,7 +87,11 @@ pub fn trima(values: &[f64], n: usize) -> Vec<f64> {
     if n == 0 {
         return vec![NAN; values.len()];
     }
-    let (a, b) = if n % 2 == 1 { (n.div_ceil(2), n.div_ceil(2)) } else { (n / 2, n / 2 + 1) };
+    let (a, b) = if n % 2 == 1 {
+        (n.div_ceil(2), n.div_ceil(2))
+    } else {
+        (n / 2, n / 2 + 1)
+    };
     sma(&sma(values, a), b)
 }
 
@@ -118,8 +124,15 @@ pub fn kama(values: &[f64], n: usize, fast: usize, slow: usize) -> Vec<f64> {
 /// Zero-lag EMA: an EMA of `2·x − x[lag]` with lag (n−1)/2.
 pub fn zlema(values: &[f64], n: usize) -> Vec<f64> {
     let lag = n.saturating_sub(1) / 2;
-    let adj: Vec<f64> =
-        (0..values.len()).map(|i| if i >= lag { 2.0 * values[i] - values[i - lag] } else { NAN }).collect();
+    let adj: Vec<f64> = (0..values.len())
+        .map(|i| {
+            if i >= lag {
+                2.0 * values[i] - values[i - lag]
+            } else {
+                NAN
+            }
+        })
+        .collect();
     ema(&adj, n)
 }
 
@@ -132,7 +145,9 @@ pub fn alma(values: &[f64], n: usize, offset: f64, sigma: f64) -> Vec<f64> {
     }
     let m = offset * (n - 1) as f64;
     let s = n as f64 / sigma;
-    let w: Vec<f64> = (0..n).map(|j| (-(j as f64 - m).powi(2) / (2.0 * s * s)).exp()).collect();
+    let w: Vec<f64> = (0..n)
+        .map(|j| (-(j as f64 - m).powi(2) / (2.0 * s * s)).exp())
+        .collect();
     let norm: f64 = w.iter().sum();
     for i in n - 1..values.len() {
         let win = &values[i + 1 - n..=i];
@@ -147,7 +162,9 @@ pub fn alma(values: &[f64], n: usize, offset: f64, sigma: f64) -> Vec<f64> {
 pub fn vwma(values: &[f64], volume: &[f64], n: usize) -> Vec<f64> {
     let pv = zip(values, volume, |c, v| c * v);
     let (spv, sv, sc) = (sum(&pv, n), sum(volume, n), sma(values, n));
-    (0..values.len()).map(|i| if sv[i] > 0.0 { spv[i] / sv[i] } else { sc[i] }).collect()
+    (0..values.len())
+        .map(|i| if sv[i] > 0.0 { spv[i] / sv[i] } else { sc[i] })
+        .collect()
 }
 
 /// Elastic volume-weighted moving average: each bar moves the average by its share of the
@@ -181,8 +198,15 @@ pub fn t3(values: &[f64], n: usize, v: f64) -> Vec<f64> {
     let e5 = ema(&e4, n);
     let e6 = ema(&e5, n);
     let (v2, v3) = (v * v, v * v * v);
-    let (c1, c2, c3, c4) = (-v3, 3.0 * v2 + 3.0 * v3, -6.0 * v2 - 3.0 * v - 3.0 * v3, 1.0 + 3.0 * v + v3 + 3.0 * v2);
-    (0..values.len()).map(|i| c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i]).collect()
+    let (c1, c2, c3, c4) = (
+        -v3,
+        3.0 * v2 + 3.0 * v3,
+        -6.0 * v2 - 3.0 * v - 3.0 * v3,
+        1.0 + 3.0 * v + v3 + 3.0 * v2,
+    );
+    (0..values.len())
+        .map(|i| c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i])
+        .collect()
 }
 
 /// McGinley Dynamic: an EMA-seeded average whose speed adapts to (price/average)^4. The
@@ -197,7 +221,11 @@ pub fn mcginley(values: &[f64], n: usize) -> Vec<f64> {
             md = seed[i];
         } else if x.is_finite() {
             let d = n as f64 * (x / md).powi(4);
-            md = if md != 0.0 && d.is_finite() { md + (x - md) / d.max(1.0) } else { x };
+            md = if md != 0.0 && d.is_finite() {
+                md + (x - md) / d.max(1.0)
+            } else {
+                x
+            };
         }
         out[i] = md;
     }
@@ -207,8 +235,14 @@ pub fn mcginley(values: &[f64], n: usize) -> Vec<f64> {
 /// Chande's variable index dynamic average: an EMA whose factor scales with |CMO(`cmo_n`)|.
 pub fn vidya(values: &[f64], n: usize, cmo_n: usize) -> Vec<f64> {
     let ch = change(values, 1);
-    let up: Vec<f64> = ch.iter().map(|c| if c.is_nan() { NAN } else { c.max(0.0) }).collect();
-    let dn: Vec<f64> = ch.iter().map(|c| if c.is_nan() { NAN } else { (-c).max(0.0) }).collect();
+    let up: Vec<f64> = ch
+        .iter()
+        .map(|c| if c.is_nan() { NAN } else { c.max(0.0) })
+        .collect();
+    let dn: Vec<f64> = ch
+        .iter()
+        .map(|c| if c.is_nan() { NAN } else { (-c).max(0.0) })
+        .collect();
     let (su, sd) = (sum(&up, cmo_n), sum(&dn, cmo_n));
     let alpha = 2.0 / (n as f64 + 1.0);
     let mut out = vec![NAN; values.len()];
@@ -218,7 +252,11 @@ pub fn vidya(values: &[f64], n: usize, cmo_n: usize) -> Vec<f64> {
             continue;
         }
         let k = alpha * ratio(su[i] - sd[i], su[i] + sd[i], 0.0).abs();
-        v = if v.is_nan() { values[i] } else { k * values[i] + (1.0 - k) * v };
+        v = if v.is_nan() {
+            values[i]
+        } else {
+            k * values[i] + (1.0 - k) * v
+        };
         out[i] = v;
     }
     out
@@ -244,7 +282,11 @@ pub fn frama(d: &Ohlcv, n: usize) -> Vec<f64> {
             dim = ((n1 + n2).ln() - n3.ln()) / 2f64.ln();
         }
         let alpha = (-4.6 * (dim - 1.0)).exp().clamp(0.01, 1.0);
-        filt = if filt.is_nan() { price[i] } else { alpha * price[i] + (1.0 - alpha) * filt };
+        filt = if filt.is_nan() {
+            price[i]
+        } else {
+            alpha * price[i] + (1.0 - alpha) * filt
+        };
         out[i] = filt;
     }
     out
@@ -302,19 +344,36 @@ pub struct Mama {
 /// factor between `slow` and `fast` limits.
 pub fn mama(values: &[f64], fast: f64, slow: f64) -> Mama {
     let len = values.len();
-    let mut out = Mama { mama: vec![NAN; len], fama: vec![NAN; len] };
-    let Some(start) = values.iter().position(|v| v.is_finite()) else { return out };
+    let mut out = Mama {
+        mama: vec![NAN; len],
+        fama: vec![NAN; len],
+    };
+    let Some(start) = values.iter().position(|v| v.is_finite()) else {
+        return out;
+    };
     let p = &values[start..];
     let m = p.len();
-    let [mut smooth, mut detr, mut i1, mut q1, mut i2, mut q2, mut re, mut im, mut period, mut phase] =
-        std::array::from_fn(|_| vec![0.0; m]);
+    let [
+        mut smooth,
+        mut detr,
+        mut i1,
+        mut q1,
+        mut i2,
+        mut q2,
+        mut re,
+        mut im,
+        mut period,
+        mut phase,
+    ] = std::array::from_fn(|_| vec![0.0; m]);
     let (mut ma, mut fa) = (p[0], p[0]);
     for i in 0..m {
         let pr = |k: usize| if i >= k { p[i - k] } else { p[0] };
         smooth[i] = (4.0 * pr(0) + 3.0 * pr(1) + 2.0 * pr(2) + pr(3)) / 10.0;
         let adj = 0.075 * at(&period, i, 1) + 0.54;
-        let hilbert =
-            |v: &[f64]| (0.0962 * v[i] + 0.5769 * at(v, i, 2) - 0.5769 * at(v, i, 4) - 0.0962 * at(v, i, 6)) * adj;
+        let hilbert = |v: &[f64]| {
+            (0.0962 * v[i] + 0.5769 * at(v, i, 2) - 0.5769 * at(v, i, 4) - 0.0962 * at(v, i, 6))
+                * adj
+        };
         detr[i] = hilbert(&smooth);
         q1[i] = hilbert(&detr);
         i1[i] = at(&detr, i, 3);
@@ -332,7 +391,11 @@ pub fn mama(values: &[f64], fast: f64, slow: f64) -> Mama {
         }
         per = per.min(1.5 * prev).max(0.67 * prev).clamp(6.0, 50.0);
         period[i] = 0.2 * per + 0.8 * prev;
-        phase[i] = if i1[i] != 0.0 { (q1[i] / i1[i]).atan().to_degrees() } else { at(&phase, i, 1) };
+        phase[i] = if i1[i] != 0.0 {
+            (q1[i] / i1[i]).atan().to_degrees()
+        } else {
+            at(&phase, i, 1)
+        };
         let delta = (at(&phase, i, 1) - phase[i]).max(1.0);
         let alpha = (fast / delta).max(slow);
         ma = alpha * p[i] + (1.0 - alpha) * ma;
@@ -362,18 +425,22 @@ pub fn itrend(values: &[f64], alpha: f64) -> (Vec<f64>, Vec<f64>) {
         }
         it
     });
-    let trigger = (0..it.len()).map(|i| if i >= 2 { 2.0 * it[i] - it[i - 2] } else { NAN }).collect();
+    let trigger = (0..it.len())
+        .map(|i| if i >= 2 { 2.0 * it[i] - it[i - 2] } else { NAN })
+        .collect();
     (it, trigger)
 }
 
 /// Symmetrically weighted moving average over 4 bars (weights 1, 2, 2, 1).
 pub(super) fn swma(values: &[f64]) -> Vec<f64> {
     (0..values.len())
-        .map(
-            |i| {
-                if i < 3 { NAN } else { (values[i] + 2.0 * values[i - 1] + 2.0 * values[i - 2] + values[i - 3]) / 6.0 }
-            },
-        )
+        .map(|i| {
+            if i < 3 {
+                NAN
+            } else {
+                (values[i] + 2.0 * values[i - 1] + 2.0 * values[i - 2] + values[i - 3]) / 6.0
+            }
+        })
         .collect()
 }
 
@@ -387,7 +454,12 @@ mod tests {
 
     fn wave(n: usize) -> Vec<f64> {
         (0..n)
-            .map(|i| 100.0 + (i as f64 * 0.21).sin() * 8.0 + (i as f64 * 0.05).cos() * 3.0 + i as f64 * 0.04)
+            .map(|i| {
+                100.0
+                    + (i as f64 * 0.21).sin() * 8.0
+                    + (i as f64 * 0.05).cos() * 3.0
+                    + i as f64 * 0.04
+            })
             .collect()
     }
 
@@ -453,7 +525,10 @@ mod tests {
         let c = [10.0, 20.0, 30.0];
         let v = [1.0, 1.0, 2.0];
         assert!(near(vwma(&c, &v, 3)[2], (10.0 + 20.0 + 60.0) / 4.0));
-        assert!(near(vwma(&c, &[0.0; 3], 3)[2], 20.0), "no volume falls back to the SMA");
+        assert!(
+            near(vwma(&c, &[0.0; 3], 3)[2], 20.0),
+            "no volume falls back to the SMA"
+        );
         let e = evwma(&c, &v, 2);
         assert!(e[0].is_nan() && near(e[1], 20.0));
         assert!(near(e[2], ((3.0 - 2.0) * 20.0 + 2.0 * 30.0) / 3.0));
@@ -472,8 +547,14 @@ mod tests {
         let price: Vec<f64> = bars.iter().map(|b| (b.high + b.low) / 2.0).collect();
         for i in 15..f.len() {
             let seen = &price[15..=i];
-            let (lo, hi) = seen.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
-            assert!(f[i] >= lo - 1e-9 && f[i] <= hi + 1e-9, "frama[{i}] = {} outside {lo}..{hi}", f[i]);
+            let (lo, hi) = seen
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+            assert!(
+                f[i] >= lo - 1e-9 && f[i] <= hi + 1e-9,
+                "frama[{i}] = {} outside {lo}..{hi}",
+                f[i]
+            );
         }
     }
 
@@ -482,10 +563,16 @@ mod tests {
         let xs: Vec<f64> = (0..2000).map(|i| 100.0 + (i as f64 * 1.7).sin()).collect();
         for n in 3..=10 {
             let d = decycler(&xs, n);
-            assert!(d.iter().all(|v| (90.0..110.0).contains(v)), "cutoff {n} runs away");
+            assert!(
+                d.iter().all(|v| (90.0..110.0).contains(v)),
+                "cutoff {n} runs away"
+            );
         }
         for n in 0..3 {
-            assert!(decycler(&xs, n).iter().all(|v| v.is_nan()), "cutoff {n} is unstable");
+            assert!(
+                decycler(&xs, n).iter().all(|v| v.is_nan()),
+                "cutoff {n} is unstable"
+            );
         }
     }
 }

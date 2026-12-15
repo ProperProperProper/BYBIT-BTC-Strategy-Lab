@@ -6,7 +6,9 @@
 //! following candle's open.  Every grid and exit choice is therefore causal
 //! and includes the same fee/slippage model used by the paper order engine.
 
-use crate::exits::{PaperOrderEngine, exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price};
+use crate::exits::{
+    PaperOrderEngine, exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price,
+};
 use crate::model::{BacktestResult, StrategyParams, Trade};
 use serde::{Deserialize, Serialize, de::Deserializer};
 use tr_core::Bar;
@@ -34,15 +36,26 @@ pub const ALT_GRID_SAFETY_EMA_SLOW_BOUNDS: (usize, usize) = (8, 14);
 pub enum AlternativeEntry {
     /// Legacy persisted entry only. New JEPA populations must not generate or
     /// promote EMA-cross entries; EMA cross-down is reserved for exits.
-    EmaCross { fast_period: usize, slow_period: usize },
+    EmaCross {
+        fast_period: usize,
+        slow_period: usize,
+    },
     /// Long-term or shorter-range breakout, depending on the sampled lookback.
     Breakout { lookback: usize, buffer_pct: f64 },
     /// Trend continuation based on slope, explicitly not an EMA cross-up.
-    EmaSlope { ema_period: usize, slope_bars: usize, min_slope_pct: f64 },
+    EmaSlope {
+        ema_period: usize,
+        slope_bars: usize,
+        min_slope_pct: f64,
+    },
     /// Causal bullish range expansion. This catches internal-range V-shaped
     /// recoveries without requiring a new multi-bar high or a moving-average
     /// cross. The signal is evaluated only after the candle is complete.
-    VolatilityExpansion { atr_period: usize, min_range_atr: f64, min_close_change_pct: f64 },
+    VolatilityExpansion {
+        atr_period: usize,
+        min_range_atr: f64,
+        min_close_change_pct: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -99,7 +112,10 @@ pub enum GridExitFamily {
     /// Grid ladder plus a causal ATR trailing stop based on the prior bar.
     AtrTrailing { atr_period: usize, multiplier: f64 },
     /// Grid ladder plus a time-based full exit once the trade is profitable.
-    TimedProfit { max_hold_bars: usize, min_profit_pct: f64 },
+    TimedProfit {
+        max_hold_bars: usize,
+        min_profit_pct: f64,
+    },
     /// A causal ratchet that never loosens. The stop activates after the
     /// configured profit threshold, then advances only when the new stop is
     /// at least `step` beyond the prior stop. Percentage mode interprets
@@ -142,13 +158,20 @@ pub struct AlternativeGridParams {
     /// Exactly one long-entry family for production and promotable candidates.
     /// Legacy serialized stacks remain readable, but cannot be promoted or
     /// executed as a multi-entry strategy.
-    #[serde(rename = "entries", alias = "entry", deserialize_with = "deserialize_entry_stack")]
+    #[serde(
+        rename = "entries",
+        alias = "entry",
+        deserialize_with = "deserialize_entry_stack"
+    )]
     pub entries: Vec<AlternativeEntry>,
     pub construction: GridConstruction,
     pub levels: usize,
     pub sizing: TrancheSizing,
     pub activation: GridActivation,
-    #[serde(default = "default_exit_stack", deserialize_with = "deserialize_exit_stack")]
+    #[serde(
+        default = "default_exit_stack",
+        deserialize_with = "deserialize_exit_stack"
+    )]
     pub exits: Vec<GridExitFamily>,
 }
 
@@ -185,7 +208,9 @@ fn default_safety_ema_slow() -> usize {
 /// fast/slow cross-down using the candidate-owned optimized safety EMA periods.
 /// The exit family remains fixed; only these candidate parameters are searched.
 pub fn fixed_ema_exit() -> GridExitFamily {
-    GridExitFamily::CrossDownFull { min_profit_pct: 0.0 }
+    GridExitFamily::CrossDownFull {
+        min_profit_pct: 0.0,
+    }
 }
 
 /// Canonicalize the bounded exit contract. Up to four selected exit families
@@ -193,7 +218,11 @@ pub fn fixed_ema_exit() -> GridExitFamily {
 /// cross-down safety exit, for a maximum of five exits.
 pub fn canonical_exit_stack(exits: &[GridExitFamily]) -> Vec<GridExitFamily> {
     let fixed = fixed_ema_exit();
-    if !exits.is_empty() && exits.iter().all(|exit| matches!(exit, GridExitFamily::CrossDownFull { .. })) {
+    if !exits.is_empty()
+        && exits
+            .iter()
+            .all(|exit| matches!(exit, GridExitFamily::CrossDownFull { .. }))
+    {
         return vec![fixed];
     }
     let mut selected = Vec::new();
@@ -245,15 +274,33 @@ pub struct AlternativeGridCandidateEvaluation {
 /// geometry, activation, sizing, and exit independently.
 pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
     let entries = [
-        AlternativeEntry::Breakout { lookback: 24, buffer_pct: 0.001 },
-        AlternativeEntry::EmaSlope { ema_period: 21, slope_bars: 4, min_slope_pct: 0.001 },
-        AlternativeEntry::VolatilityExpansion { atr_period: 14, min_range_atr: 1.5, min_close_change_pct: 0.001 },
-        AlternativeEntry::EmaSlope { ema_period: 34, slope_bars: 8, min_slope_pct: 0.0005 },
+        AlternativeEntry::Breakout {
+            lookback: 24,
+            buffer_pct: 0.001,
+        },
+        AlternativeEntry::EmaSlope {
+            ema_period: 21,
+            slope_bars: 4,
+            min_slope_pct: 0.001,
+        },
+        AlternativeEntry::VolatilityExpansion {
+            atr_period: 14,
+            min_range_atr: 1.5,
+            min_close_change_pct: 0.001,
+        },
+        AlternativeEntry::EmaSlope {
+            ema_period: 34,
+            slope_bars: 8,
+            min_slope_pct: 0.0005,
+        },
     ];
     let constructions = [
         GridConstruction::Percentage { spacing_pct: 0.005 },
         GridConstruction::Percentage { spacing_pct: 0.01 },
-        GridConstruction::AtrSpaced { atr_period: 14, multiplier: 1.0 },
+        GridConstruction::AtrSpaced {
+            atr_period: 14,
+            multiplier: 1.0,
+        },
         GridConstruction::VolatilityAdaptive {
             atr_period: 14,
             baseline_period: 48,
@@ -264,17 +311,36 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
     ];
     let activations = [
         GridActivation::Always,
-        GridActivation::RangeCompression { lookback: 48, max_range_pct: 0.08, max_atr_pct: 0.02, confirmations: 2 },
+        GridActivation::RangeCompression {
+            lookback: 48,
+            max_range_pct: 0.08,
+            max_atr_pct: 0.02,
+            confirmations: 2,
+        },
     ];
     let exits = [
         GridExitFamily::Ladder,
-        GridExitFamily::CrossDownFull { min_profit_pct: 0.0 },
-        GridExitFamily::AtrTrailing { atr_period: 14, multiplier: 1.5 },
-        GridExitFamily::TimedProfit { max_hold_bars: 180, min_profit_pct: 0.0 },
+        GridExitFamily::CrossDownFull {
+            min_profit_pct: 0.0,
+        },
+        GridExitFamily::AtrTrailing {
+            atr_period: 14,
+            multiplier: 1.5,
+        },
+        GridExitFamily::TimedProfit {
+            max_hold_bars: 180,
+            min_profit_pct: 0.0,
+        },
     ];
     let safety_emas = [(2, 8), (3, 10), (5, 12), (7, 14)];
     let mut candidates = Vec::with_capacity(
-        entries.len() * constructions.len() * 2 * 2 * activations.len() * exits.len() * safety_emas.len(),
+        entries.len()
+            * constructions.len()
+            * 2
+            * 2
+            * activations.len()
+            * exits.len()
+            * safety_emas.len(),
     );
     for entry in entries.iter().copied() {
         for construction in constructions {
@@ -332,7 +398,10 @@ pub fn evaluate_alternative_grid_candidates(
             slippage_bps,
             commission,
         )?;
-        evaluations.push(AlternativeGridCandidateEvaluation { params: params.clone(), result });
+        evaluations.push(AlternativeGridCandidateEvaluation {
+            params: params.clone(),
+            result,
+        });
     }
     Ok(evaluations)
 }
@@ -343,7 +412,10 @@ impl Default for AlternativeGridParams {
             allocation: None,
             safety_ema_fast: 5,
             safety_ema_slow: 12,
-            entries: vec![AlternativeEntry::Breakout { lookback: 24, buffer_pct: 0.001 }],
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 24,
+                buffer_pct: 0.001,
+            }],
             construction: GridConstruction::Percentage { spacing_pct: 0.006 },
             levels: 4,
             sizing: TrancheSizing::EqualQuantity,
@@ -361,11 +433,16 @@ impl AlternativeGridParams {
         if !(ALT_GRID_LEVEL_BOUNDS.0..=ALT_GRID_LEVEL_BOUNDS.1).contains(&self.levels) {
             return Err(format!("levels outside {:?}", ALT_GRID_LEVEL_BOUNDS));
         }
-        if self.allocation.is_some_and(|fraction| !(0.0..=1.0).contains(&fraction)) {
+        if self
+            .allocation
+            .is_some_and(|fraction| !(0.0..=1.0).contains(&fraction))
+        {
             return Err("candidate allocation must be finite and in [0,1]".into());
         }
-        if !(ALT_GRID_SAFETY_EMA_FAST_BOUNDS.0..=ALT_GRID_SAFETY_EMA_FAST_BOUNDS.1).contains(&self.safety_ema_fast)
-            || !(ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.0..=ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.1).contains(&self.safety_ema_slow)
+        if !(ALT_GRID_SAFETY_EMA_FAST_BOUNDS.0..=ALT_GRID_SAFETY_EMA_FAST_BOUNDS.1)
+            .contains(&self.safety_ema_fast)
+            || !(ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.0..=ALT_GRID_SAFETY_EMA_SLOW_BOUNDS.1)
+                .contains(&self.safety_ema_slow)
         {
             return Err("safety EMA periods are outside the declared search bounds".into());
         }
@@ -431,7 +508,9 @@ impl AlternativeGridParams {
             scenarios.insert(scenario);
         }
         if scenarios.len() != 1 {
-            return Err("promotable candidates must contain exactly one executable scenario".into());
+            return Err(
+                "promotable candidates must contain exactly one executable scenario".into(),
+            );
         }
         Ok(self.clone())
     }
@@ -443,7 +522,11 @@ impl AlternativeGridParams {
             .map(|entry| match *entry {
                 AlternativeEntry::EmaCross { slow_period, .. } => slow_period + 2,
                 AlternativeEntry::Breakout { lookback, .. } => lookback + 1,
-                AlternativeEntry::EmaSlope { ema_period, slope_bars, .. } => ema_period + slope_bars + 1,
+                AlternativeEntry::EmaSlope {
+                    ema_period,
+                    slope_bars,
+                    ..
+                } => ema_period + slope_bars + 1,
                 AlternativeEntry::VolatilityExpansion { atr_period, .. } => atr_period + 1,
             })
             .max()
@@ -451,21 +534,31 @@ impl AlternativeGridParams {
         let construction = match self.construction {
             GridConstruction::Percentage { .. } => 0,
             GridConstruction::AtrSpaced { atr_period, .. } => atr_period + 1,
-            GridConstruction::VolatilityAdaptive { atr_period, baseline_period, .. } => {
-                atr_period + baseline_period + 1
-            }
+            GridConstruction::VolatilityAdaptive {
+                atr_period,
+                baseline_period,
+                ..
+            } => atr_period + baseline_period + 1,
         };
         let activation = match self.activation {
             GridActivation::Always => 0,
             GridActivation::AtrBand { atr_period, .. } => atr_period + 1,
-            GridActivation::RangeCompression { lookback, confirmations, .. } => lookback + confirmations,
+            GridActivation::RangeCompression {
+                lookback,
+                confirmations,
+                ..
+            } => lookback + confirmations,
         };
         let exit = self
             .exits
             .iter()
             .map(|exit| match *exit {
                 GridExitFamily::AtrTrailing { atr_period, .. }
-                | GridExitFamily::Ratchet { atr_period, mode: RatchetMode::Atr, .. } => atr_period + 1,
+                | GridExitFamily::Ratchet {
+                    atr_period,
+                    mode: RatchetMode::Atr,
+                    ..
+                } => atr_period + 1,
                 _ => 0,
             })
             .max()
@@ -540,9 +633,18 @@ pub struct AlternativeGridOpenPosition {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PendingAction {
-    Entry { spacing: SpacingSnapshot, signal_time: i64 },
-    Partial { start: usize, count: usize, stop: bool },
-    Full { reason: &'static str },
+    Entry {
+        spacing: SpacingSnapshot,
+        signal_time: i64,
+    },
+    Partial {
+        start: usize,
+        count: usize,
+        stop: bool,
+    },
+    Full {
+        reason: &'static str,
+    },
 }
 
 /// Causally replays one alternative grid configuration on completed 35-minute
@@ -731,7 +833,11 @@ fn run_alternative_grid_replay_range(
     if candles.len() < params.minimum_history() {
         return Err("insufficient completed 35-minute history for alternative grid".into());
     }
-    if !capital.is_finite() || capital <= 0.0 || !allocation.is_finite() || !(0.0..=1.0).contains(&allocation) {
+    if !capital.is_finite()
+        || capital <= 0.0
+        || !allocation.is_finite()
+        || !(0.0..=1.0).contains(&allocation)
+    {
         return Err("capital and allocation must be finite and allocation must be in [0,1]".into());
     }
     let allocation = params.allocation.unwrap_or(allocation);
@@ -743,7 +849,10 @@ fn run_alternative_grid_replay_range(
     // ATR, cross, hold-bar, and ratchet state while still passing the weaker
     // chronological check.
     let interval_seconds = interval as i64 * 60;
-    if candles.windows(2).any(|pair| pair[1].ts - pair[0].ts != interval_seconds) {
+    if candles
+        .windows(2)
+        .any(|pair| pair[1].ts - pair[0].ts != interval_seconds)
+    {
         return Err("candles contain a missing or non-35-minute bar".into());
     }
     if candles.iter().any(|bar| {
@@ -786,32 +895,49 @@ fn run_alternative_grid_replay_range(
         .entries
         .iter()
         .map(|entry| match *entry {
-            AlternativeEntry::VolatilityExpansion { atr_period, .. } => Some(atr_series(candles, atr_period)),
+            AlternativeEntry::VolatilityExpansion { atr_period, .. } => {
+                Some(atr_series(candles, atr_period))
+            }
             _ => None,
         })
         .collect();
     let ema_fast = Some(ema_series(&closes, params.safety_ema_fast));
     let ema_slow = Some(ema_series(&closes, params.safety_ema_slow));
     let construction_atrs = match params.construction {
-        GridConstruction::AtrSpaced { atr_period, .. } | GridConstruction::VolatilityAdaptive { atr_period, .. } => {
+        GridConstruction::AtrSpaced { atr_period, .. }
+        | GridConstruction::VolatilityAdaptive { atr_period, .. } => {
             Some(atrs_for(candles, atr_period))
         }
         GridConstruction::Percentage { .. } => None,
     };
     let baseline_atrs = match params.construction {
-        GridConstruction::VolatilityAdaptive { atr_period, baseline_period, .. } => {
-            Some(rolling_mean_atr_pct(candles, &atrs_for(candles, atr_period), baseline_period))
-        }
+        GridConstruction::VolatilityAdaptive {
+            atr_period,
+            baseline_period,
+            ..
+        } => Some(rolling_mean_atr_pct(
+            candles,
+            &atrs_for(candles, atr_period),
+            baseline_period,
+        )),
         _ => None,
     };
     let activation_atrs = activation_atr_series(candles, params.activation);
     let trailing_atrs = params.exits.iter().find_map(|exit| match *exit {
         GridExitFamily::AtrTrailing { atr_period, .. }
-        | GridExitFamily::Ratchet { mode: RatchetMode::Atr, atr_period, .. } => Some(atrs_for(candles, atr_period)),
+        | GridExitFamily::Ratchet {
+            mode: RatchetMode::Atr,
+            atr_period,
+            ..
+        } => Some(atrs_for(candles, atr_period)),
         _ => None,
     });
     let slip = slippage_bps.max(0.0) / 10_000.0;
-    let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+    let fee_rate = if commission > 0.0 {
+        commission
+    } else {
+        tr_data::TAKER_FEE_RATE
+    };
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
     let mut cash = capital;
     let mut position: Option<OpenPosition> = None;
@@ -822,7 +948,10 @@ fn run_alternative_grid_replay_range(
     let mut peak_equity = capital;
     let mut max_drawdown = 0.0;
     let first_ts = candles.get(score_start).map(|bar| bar.ts).unwrap_or(0);
-    let last_ts = candles.get(score_end.saturating_sub(1)).map(|bar| bar.ts).unwrap_or(first_ts);
+    let last_ts = candles
+        .get(score_end.saturating_sub(1))
+        .map(|bar| bar.ts)
+        .unwrap_or(first_ts);
     let mut funding_events = funding_override.map_or_else(
         || {
             tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
@@ -830,27 +959,43 @@ fn run_alternative_grid_replay_range(
                 .and_then(|cache| cache.load_funding_events(first_ts, last_ts).ok())
                 .unwrap_or_default()
         },
-        |events| events.iter().copied().filter(|event| event.ts >= first_ts && event.ts <= last_ts).collect(),
+        |events| {
+            events
+                .iter()
+                .copied()
+                .filter(|event| event.ts >= first_ts && event.ts <= last_ts)
+                .collect()
+        },
     );
     // Funding is an accounting input, so malformed overrides must fail closed
     // rather than silently creating NaN equity or charging the same settlement
     // more than once. The cache loader already applies these checks; mirror
     // them here for offline/integration callers.
-    if funding_events.iter().any(|event| !event.rate.is_finite() || event.rate.abs() >= 0.1) {
+    if funding_events
+        .iter()
+        .any(|event| !event.rate.is_finite() || event.rate.abs() >= 0.1)
+    {
         return Err("funding events contain an invalid rate".into());
     }
     funding_events.sort_unstable_by_key(|event| event.ts);
-    if funding_events.windows(2).any(|pair| pair[0].ts == pair[1].ts) {
+    if funding_events
+        .windows(2)
+        .any(|pair| pair[0].ts == pair[1].ts)
+    {
         return Err("funding events contain duplicate timestamps".into());
     }
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
 
     for i in 0..score_end {
-        while funding_index < funding_events.len() && funding_events[funding_index].ts <= candles[i].ts {
+        while funding_index < funding_events.len()
+            && funding_events[funding_index].ts <= candles[i].ts
+        {
             if let Some(open) = position.as_ref() {
-                let cashflow =
-                    crate::model::funding_cashflow(candles[i].open * open.qty, funding_events[funding_index].rate);
+                let cashflow = crate::model::funding_cashflow(
+                    candles[i].open * open.qty,
+                    funding_events[funding_index].rate,
+                );
                 cash += cashflow;
                 funding_pnl += cashflow;
             }
@@ -874,18 +1019,31 @@ fn run_alternative_grid_replay_range(
                 &mut events,
             );
         }
-        mark_drawdown(&mut peak_equity, &mut max_drawdown, equity(cash, position.as_ref(), candles[i].close, leverage));
+        mark_drawdown(
+            &mut peak_equity,
+            &mut max_drawdown,
+            equity(cash, position.as_ref(), candles[i].close, leverage),
+        );
 
         if let Some(open) = position.as_mut() {
             open.hold_bars += 1;
             let prior_peak = open.peak_close;
             open.peak_close = open.peak_close.max(candles[i].close);
-            let stop_hits = open.sl_levels[open.next_sl..].iter().take_while(|level| candles[i].low <= **level).count();
-            let tp_hits = open.tp_levels[open.next_tp..].iter().take_while(|level| candles[i].high >= **level).count();
-            let cross_down = ema_fast
-                .as_ref()
-                .zip(ema_slow.as_ref())
-                .is_some_and(|(fast, slow)| i > 0 && fast[i] < slow[i] && fast[i - 1] >= slow[i - 1]);
+            let stop_hits = open.sl_levels[open.next_sl..]
+                .iter()
+                .take_while(|level| candles[i].low <= **level)
+                .count();
+            let tp_hits = open.tp_levels[open.next_tp..]
+                .iter()
+                .take_while(|level| candles[i].high >= **level)
+                .count();
+            let cross_down =
+                ema_fast
+                    .as_ref()
+                    .zip(ema_slow.as_ref())
+                    .is_some_and(|(fast, slow)| {
+                        i > 0 && fast[i] < slow[i] && fast[i - 1] >= slow[i - 1]
+                    });
             let profit_pct = candles[i].close / open.entry_price - 1.0;
             // Thresholds belong to the family owning the trigger. Ladder has
             // no threshold and must not disable another configured exit.
@@ -903,73 +1061,125 @@ fn run_alternative_grid_replay_range(
                     _ => None,
                 })
                 .any(|multiplier| {
-                    let prior_atr = trailing_atrs.as_ref().and_then(|values| values.get(i - 1)).copied().unwrap_or(0.0);
+                    let prior_atr = trailing_atrs
+                        .as_ref()
+                        .and_then(|values| values.get(i - 1))
+                        .copied()
+                        .unwrap_or(0.0);
                     prior_atr > 0.0
                         && prior_peak > open.entry_price
                         && candles[i].close <= prior_peak - multiplier * prior_atr
                 });
             let timed_hit = params.exits.iter().any(|exit| matches!(*exit, GridExitFamily::TimedProfit { max_hold_bars, .. } if open.hold_bars >= max_hold_bars));
-            let ratchet_hit =
-                params.exits.iter().any(|exit| update_ratchet_stop(open, *exit, i, candles, trailing_atrs.as_deref()));
+            let ratchet_hit = params
+                .exits
+                .iter()
+                .any(|exit| update_ratchet_stop(open, *exit, i, candles, trailing_atrs.as_deref()));
 
             if pending.is_none() && stop_hits > 0 {
                 let start = open.next_sl;
                 open.next_sl += stop_hits;
                 pending = Some(if open.next_sl >= params.levels {
-                    PendingAction::Full { reason: "STOP_LOSS" }
+                    PendingAction::Full {
+                        reason: "STOP_LOSS",
+                    }
                 } else {
-                    PendingAction::Partial { start, count: stop_hits, stop: true }
+                    PendingAction::Partial {
+                        start,
+                        count: stop_hits,
+                        stop: true,
+                    }
                 });
             } else if pending.is_none() && trail_hit {
-                pending = Some(PendingAction::Full { reason: "TRAILING_STOP" });
+                pending = Some(PendingAction::Full {
+                    reason: "TRAILING_STOP",
+                });
             } else if pending.is_none() && ratchet_hit {
-                pending = Some(PendingAction::Full { reason: "RATCHET_STOP" });
+                pending = Some(PendingAction::Full {
+                    reason: "RATCHET_STOP",
+                });
             } else if pending.is_none()
                 && cross_down
-                && params.exits.iter().any(|exit| matches!(exit, GridExitFamily::CrossDownFull { .. }))
+                && params
+                    .exits
+                    .iter()
+                    .any(|exit| matches!(exit, GridExitFamily::CrossDownFull { .. }))
             {
                 if cross_down_profitable {
-                    pending = Some(PendingAction::Full { reason: "TAKE_PROFIT" });
+                    pending = Some(PendingAction::Full {
+                        reason: "TAKE_PROFIT",
+                    });
                 } else if open.next_sl == 0 {
                     open.next_sl = 1;
-                    pending = Some(PendingAction::Partial { start: 0, count: 1, stop: true });
+                    pending = Some(PendingAction::Partial {
+                        start: 0,
+                        count: 1,
+                        stop: true,
+                    });
                 }
             } else if pending.is_none()
                 && cross_down
-                && let Some(cross_down_override) = params.exits.iter().find_map(|exit| match *exit {
-                    GridExitFamily::Ratchet { cross_down_override, .. } => Some(cross_down_override),
-                    _ => None,
-                })
+                && let Some(cross_down_override) =
+                    params.exits.iter().find_map(|exit| match *exit {
+                        GridExitFamily::Ratchet {
+                            cross_down_override,
+                            ..
+                        } => Some(cross_down_override),
+                        _ => None,
+                    })
             {
                 match cross_down_override {
                     CrossDownOverride::FullTakeProfit if profit_pct >= 0.0 => {
-                        pending = Some(PendingAction::Full { reason: "TAKE_PROFIT" });
+                        pending = Some(PendingAction::Full {
+                            reason: "TAKE_PROFIT",
+                        });
                     }
                     CrossDownOverride::FirstStopTranche if open.next_sl == 0 => {
                         open.next_sl = 1;
-                        pending = Some(PendingAction::Partial { start: 0, count: 1, stop: true });
+                        pending = Some(PendingAction::Partial {
+                            start: 0,
+                            count: 1,
+                            stop: true,
+                        });
                     }
                     _ => {}
                 }
             } else if pending.is_none() && timed_hit && timed_profitable {
-                pending = Some(PendingAction::Full { reason: "TIME_PROFIT" });
+                pending = Some(PendingAction::Full {
+                    reason: "TIME_PROFIT",
+                });
             } else if pending.is_none() && tp_hits > 0 {
                 let start = open.next_tp;
                 open.next_tp += tp_hits;
                 pending = Some(if open.next_tp >= params.levels {
-                    PendingAction::Full { reason: "TAKE_PROFIT" }
+                    PendingAction::Full {
+                        reason: "TAKE_PROFIT",
+                    }
                 } else {
-                    PendingAction::Partial { start, count: tp_hits, stop: false }
+                    PendingAction::Partial {
+                        start,
+                        count: tp_hits,
+                        stop: false,
+                    }
                 });
             }
         } else if pending.is_none()
             && i >= score_start
             && i + 1 < score_end
-            && params.entries.iter().zip(ema_series_by_entry.iter().zip(atr_series_by_entry.iter())).any(
-                |(entry, ((fast, slow), atrs))| {
-                    entry_signal(*entry, i, candles, fast.as_deref(), slow.as_deref(), atrs.as_deref())
-                },
-            )
+            && params
+                .entries
+                .iter()
+                .zip(ema_series_by_entry.iter().zip(atr_series_by_entry.iter()))
+                .any(|(entry, ((fast, slow), atrs))| {
+                    entry_signal(
+                        *entry,
+                        i,
+                        candles,
+                        fast.as_deref(),
+                        slow.as_deref(),
+                        atrs.as_deref(),
+                    )
+                })
             && activation_active(params.activation, i, candles, activation_atrs.as_deref())
             && let Some(spacing) = spacing_at_signal(
                 params.construction,
@@ -979,7 +1189,10 @@ fn run_alternative_grid_replay_range(
                 baseline_atrs.as_deref(),
             )
         {
-            pending = Some(PendingAction::Entry { spacing, signal_time: candles[i].ts });
+            pending = Some(PendingAction::Entry {
+                spacing,
+                signal_time: candles[i].ts,
+            });
         }
     }
 
@@ -1014,8 +1227,16 @@ fn run_alternative_grid_replay_range(
     });
     let ending_equity = cash;
     let wins = trades.iter().filter(|trade| trade.net_pnl > 0.0).count();
-    let gross_profit: f64 = trades.iter().filter(|trade| trade.net_pnl > 0.0).map(|trade| trade.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|trade| trade.net_pnl < 0.0).map(|trade| -trade.net_pnl).sum();
+    let gross_profit: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl > 0.0)
+        .map(|trade| trade.net_pnl)
+        .sum();
+    let gross_loss: f64 = trades
+        .iter()
+        .filter(|trade| trade.net_pnl < 0.0)
+        .map(|trade| -trade.net_pnl)
+        .sum();
     let total_trades = trades.len();
     let strategy_params = StrategyParams {
         entry_ema_fast: params.safety_ema_fast,
@@ -1028,15 +1249,27 @@ fn run_alternative_grid_replay_range(
         params: strategy_params,
         trades,
         total_return_pct: (ending_equity / capital - 1.0) * 100.0,
-        win_rate: if total_trades == 0 { 0.0 } else { wins as f64 / total_trades as f64 * 100.0 },
-        profit_factor: if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 },
+        win_rate: if total_trades == 0 {
+            0.0
+        } else {
+            wins as f64 / total_trades as f64 * 100.0
+        },
+        profit_factor: if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else {
+            0.0
+        },
         max_drawdown,
         total_trades,
         sharpe: 0.0,
         ending_equity,
         funding_pnl,
     };
-    Ok(AlternativeGridReplay { result, events, open_position })
+    Ok(AlternativeGridReplay {
+        result,
+        events,
+        open_position,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1057,21 +1290,29 @@ fn execute_pending(
     events: &mut Vec<AlternativeGridEvent>,
 ) {
     match action {
-        PendingAction::Entry { spacing, signal_time } => {
+        PendingAction::Entry {
+            spacing,
+            signal_time,
+        } => {
             if position.is_some() {
                 return;
             }
             let fill = open_price * (1.0 + slip);
             let unit_margin = fill / leverage + fill * fee_rate;
-            let qty = (cash.max(0.0) * allocation / unit_margin / tr_data::EXECUTION_QTY_STEP).floor()
+            let qty = (cash.max(0.0) * allocation / unit_margin / tr_data::EXECUTION_QTY_STEP)
+                .floor()
                 * tr_data::EXECUTION_QTY_STEP;
             if qty <= 0.0 {
                 return;
             }
             let entry_fee = fill * qty * fee_rate;
             *cash -= fill * qty / leverage + entry_fee;
-            let tp_levels: Vec<f64> = (1..=params.levels).map(|level| fill + spacing.absolute * level as f64).collect();
-            let sl_levels: Vec<f64> = (1..=params.levels).map(|level| fill - spacing.absolute * level as f64).collect();
+            let tp_levels: Vec<f64> = (1..=params.levels)
+                .map(|level| fill + spacing.absolute * level as f64)
+                .collect();
+            let sl_levels: Vec<f64> = (1..=params.levels)
+                .map(|level| fill - spacing.absolute * level as f64)
+                .collect();
             engine.place_long_grid(symbol, qty, sl_levels[0], tp_levels[0], ts);
             *position = Some(OpenPosition {
                 entry_ts: ts,
@@ -1114,8 +1355,11 @@ fn execute_pending(
                     .sum::<f64>()
                     .min(open.qty);
                 if qty > 0.0 {
-                    let trigger_price =
-                        if stop { open.sl_levels[start + count - 1] } else { open.tp_levels[start + count - 1] };
+                    let trigger_price = if stop {
+                        open.sl_levels[start + count - 1]
+                    } else {
+                        open.tp_levels[start + count - 1]
+                    };
                     let exit_price = if stop {
                         long_stop_fill_price(trigger_price, open_price, slip * 10_000.0)
                     } else {
@@ -1158,7 +1402,10 @@ fn execute_pending(
                     );
                 }
                 let qty = open.qty;
-                record_exit(&mut open, qty, exit_price, ts, reason, fee_rate, leverage, cash, trades, events, slip);
+                record_exit(
+                    &mut open, qty, exit_price, ts, reason, fee_rate, leverage, cash, trades,
+                    events, slip,
+                );
             }
         }
     }
@@ -1180,8 +1427,15 @@ fn record_exit(
 ) {
     let exit_fee = exit_price * qty * fee_rate;
     let gross = (exit_price - open.entry_price) * qty;
-    let (_, costs, net, released, _) =
-        exit_fill_accounting(open.entry_price, exit_price, qty, open.initial_qty, open.entry_fee, exit_fee, leverage);
+    let (_, costs, net, released, _) = exit_fill_accounting(
+        open.entry_price,
+        exit_price,
+        qty,
+        open.initial_qty,
+        open.entry_fee,
+        exit_fee,
+        leverage,
+    );
     *cash += released + gross - exit_fee;
     trades.push(Trade {
         entry_time: open.entry_ts.to_string(),
@@ -1192,14 +1446,22 @@ fn record_exit(
         gross_pnl: gross,
         costs,
         net_pnl: net,
-        return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+        return_pct: if released > 0.0 {
+            net / released * 100.0
+        } else {
+            0.0
+        },
         reason: reason.to_string(),
         strategy_snapshot: Some(open.strategy_snapshot.clone()),
     });
     open.qty = (open.qty - qty).max(0.0);
     events.push(AlternativeGridEvent {
         timestamp: ts,
-        kind: if open.qty == 0.0 { AlternativeGridEventKind::FullExit } else { AlternativeGridEventKind::PartialExit },
+        kind: if open.qty == 0.0 {
+            AlternativeGridEventKind::FullExit
+        } else {
+            AlternativeGridEventKind::PartialExit
+        },
         price: exit_price,
         quantity: qty,
         fee: exit_fee,
@@ -1216,7 +1478,11 @@ fn tranche_qty(sizing: TrancheSizing, open: &OpenPosition, index: usize, stop: b
     let raw = match sizing {
         TrancheSizing::EqualQuantity => open.initial_qty / open.tp_levels.len() as f64,
         TrancheSizing::EqualDollar => {
-            let target = if stop { open.sl_levels[index] } else { open.tp_levels[index] };
+            let target = if stop {
+                open.sl_levels[index]
+            } else {
+                open.tp_levels[index]
+            };
             (open.entry_price * open.initial_qty / open.tp_levels.len() as f64 / target).max(0.0)
         }
     };
@@ -1232,36 +1498,58 @@ fn tranche_qty(sizing: TrancheSizing, open: &OpenPosition, index: usize, stop: b
 
 fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
     match entry {
-        AlternativeEntry::EmaCross { fast_period, slow_period } => {
-            if !(2..=64).contains(&fast_period) || !(3..=256).contains(&slow_period) || slow_period <= fast_period {
+        AlternativeEntry::EmaCross {
+            fast_period,
+            slow_period,
+        } => {
+            if !(2..=64).contains(&fast_period)
+                || !(3..=256).contains(&slow_period)
+                || slow_period <= fast_period
+            {
                 return Err("EMA entry periods are outside bounded ranges".into());
             }
         }
-        AlternativeEntry::Breakout { lookback, buffer_pct } => {
-            if !(ALT_GRID_ENTRY_LOOKBACK_BOUNDS.0..=ALT_GRID_ENTRY_LOOKBACK_BOUNDS.1).contains(&lookback)
+        AlternativeEntry::Breakout {
+            lookback,
+            buffer_pct,
+        } => {
+            if !(ALT_GRID_ENTRY_LOOKBACK_BOUNDS.0..=ALT_GRID_ENTRY_LOOKBACK_BOUNDS.1)
+                .contains(&lookback)
                 || !buffer_pct.is_finite()
                 || !(0.0..=0.05).contains(&buffer_pct)
             {
                 return Err("breakout entry parameters are outside bounded ranges".into());
             }
         }
-        AlternativeEntry::EmaSlope { ema_period, slope_bars, min_slope_pct } => {
+        AlternativeEntry::EmaSlope {
+            ema_period,
+            slope_bars,
+            min_slope_pct,
+        } => {
             if !(3..=256).contains(&ema_period)
-                || !(ALT_GRID_ENTRY_LOOKBACK_BOUNDS.0..=ALT_GRID_ENTRY_LOOKBACK_BOUNDS.1).contains(&slope_bars)
+                || !(ALT_GRID_ENTRY_LOOKBACK_BOUNDS.0..=ALT_GRID_ENTRY_LOOKBACK_BOUNDS.1)
+                    .contains(&slope_bars)
                 || !min_slope_pct.is_finite()
                 || !(0.0..=0.05).contains(&min_slope_pct)
             {
                 return Err("EMA slope entry parameters are outside bounded ranges".into());
             }
         }
-        AlternativeEntry::VolatilityExpansion { atr_period, min_range_atr, min_close_change_pct } => {
-            if !(ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS.0..=ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS.1).contains(&atr_period)
+        AlternativeEntry::VolatilityExpansion {
+            atr_period,
+            min_range_atr,
+            min_close_change_pct,
+        } => {
+            if !(ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS.0..=ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS.1)
+                .contains(&atr_period)
                 || !min_range_atr.is_finite()
                 || !(1.0..=8.0).contains(&min_range_atr)
                 || !min_close_change_pct.is_finite()
                 || !(0.0..=0.05).contains(&min_close_change_pct)
             {
-                return Err("volatility-expansion entry parameters are outside bounded ranges".into());
+                return Err(
+                    "volatility-expansion entry parameters are outside bounded ranges".into(),
+                );
             }
         }
     }
@@ -1270,10 +1558,15 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
 
 fn validate_construction(construction: GridConstruction) -> Result<(), String> {
     match construction {
-        GridConstruction::Percentage { spacing_pct } => {
-            validate_range("percentage spacing", spacing_pct, ALT_GRID_PERCENT_SPACING_BOUNDS)
-        }
-        GridConstruction::AtrSpaced { atr_period, multiplier } => {
+        GridConstruction::Percentage { spacing_pct } => validate_range(
+            "percentage spacing",
+            spacing_pct,
+            ALT_GRID_PERCENT_SPACING_BOUNDS,
+        ),
+        GridConstruction::AtrSpaced {
+            atr_period,
+            multiplier,
+        } => {
             validate_usize("ATR period", atr_period, ALT_GRID_ATR_PERIOD_BOUNDS)?;
             validate_range("ATR multiplier", multiplier, ALT_GRID_ATR_MULTIPLIER_BOUNDS)
         }
@@ -1285,10 +1578,26 @@ fn validate_construction(construction: GridConstruction) -> Result<(), String> {
             max_factor,
         } => {
             validate_usize("ATR period", atr_period, ALT_GRID_ATR_PERIOD_BOUNDS)?;
-            validate_usize("baseline period", baseline_period, ALT_GRID_VOL_LOOKBACK_BOUNDS)?;
-            validate_range("base spacing", base_spacing_pct, ALT_GRID_PERCENT_SPACING_BOUNDS)?;
-            validate_range("minimum volatility factor", min_factor, ALT_GRID_VOL_FACTOR_BOUNDS)?;
-            validate_range("maximum volatility factor", max_factor, ALT_GRID_VOL_FACTOR_BOUNDS)?;
+            validate_usize(
+                "baseline period",
+                baseline_period,
+                ALT_GRID_VOL_LOOKBACK_BOUNDS,
+            )?;
+            validate_range(
+                "base spacing",
+                base_spacing_pct,
+                ALT_GRID_PERCENT_SPACING_BOUNDS,
+            )?;
+            validate_range(
+                "minimum volatility factor",
+                min_factor,
+                ALT_GRID_VOL_FACTOR_BOUNDS,
+            )?;
+            validate_range(
+                "maximum volatility factor",
+                max_factor,
+                ALT_GRID_VOL_FACTOR_BOUNDS,
+            )?;
             if min_factor > max_factor {
                 return Err("minimum volatility factor cannot exceed maximum".into());
             }
@@ -1300,8 +1609,16 @@ fn validate_construction(construction: GridConstruction) -> Result<(), String> {
 fn validate_activation(activation: GridActivation) -> Result<(), String> {
     match activation {
         GridActivation::Always => Ok(()),
-        GridActivation::AtrBand { atr_period, min_atr_pct, max_atr_pct } => {
-            validate_usize("activation ATR period", atr_period, ALT_GRID_ATR_PERIOD_BOUNDS)?;
+        GridActivation::AtrBand {
+            atr_period,
+            min_atr_pct,
+            max_atr_pct,
+        } => {
+            validate_usize(
+                "activation ATR period",
+                atr_period,
+                ALT_GRID_ATR_PERIOD_BOUNDS,
+            )?;
             validate_range("minimum activation ATR", min_atr_pct, (0.0, 0.25))?;
             validate_range("maximum activation ATR", max_atr_pct, (0.0001, 0.50))?;
             if min_atr_pct > max_atr_pct {
@@ -1309,9 +1626,22 @@ fn validate_activation(activation: GridActivation) -> Result<(), String> {
             }
             Ok(())
         }
-        GridActivation::RangeCompression { lookback, max_range_pct, max_atr_pct, confirmations } => {
-            validate_usize("activation lookback", lookback, ALT_GRID_VOL_LOOKBACK_BOUNDS)?;
-            validate_usize("activation confirmations", confirmations, ALT_GRID_CONFIRMATION_BOUNDS)?;
+        GridActivation::RangeCompression {
+            lookback,
+            max_range_pct,
+            max_atr_pct,
+            confirmations,
+        } => {
+            validate_usize(
+                "activation lookback",
+                lookback,
+                ALT_GRID_VOL_LOOKBACK_BOUNDS,
+            )?;
+            validate_usize(
+                "activation confirmations",
+                confirmations,
+                ALT_GRID_CONFIRMATION_BOUNDS,
+            )?;
             validate_range("maximum activation range", max_range_pct, (0.0001, 1.0))?;
             validate_range("maximum activation ATR", max_atr_pct, (0.0001, 0.50))
         }
@@ -1324,15 +1654,40 @@ fn validate_exit(exit: GridExitFamily) -> Result<(), String> {
         GridExitFamily::CrossDownFull { min_profit_pct } => {
             validate_range("cross-down profit", min_profit_pct, (0.0, 0.50))
         }
-        GridExitFamily::AtrTrailing { atr_period, multiplier } => {
-            validate_usize("trailing ATR period", atr_period, ALT_GRID_ATR_PERIOD_BOUNDS)?;
-            validate_range("trailing ATR multiplier", multiplier, ALT_GRID_ATR_MULTIPLIER_BOUNDS)
+        GridExitFamily::AtrTrailing {
+            atr_period,
+            multiplier,
+        } => {
+            validate_usize(
+                "trailing ATR period",
+                atr_period,
+                ALT_GRID_ATR_PERIOD_BOUNDS,
+            )?;
+            validate_range(
+                "trailing ATR multiplier",
+                multiplier,
+                ALT_GRID_ATR_MULTIPLIER_BOUNDS,
+            )
         }
-        GridExitFamily::TimedProfit { max_hold_bars, min_profit_pct } => {
-            validate_usize("maximum hold bars", max_hold_bars, ALT_GRID_HOLD_BARS_BOUNDS)?;
+        GridExitFamily::TimedProfit {
+            max_hold_bars,
+            min_profit_pct,
+        } => {
+            validate_usize(
+                "maximum hold bars",
+                max_hold_bars,
+                ALT_GRID_HOLD_BARS_BOUNDS,
+            )?;
             validate_range("timed profit", min_profit_pct, (0.0, 0.50))
         }
-        GridExitFamily::Ratchet { activation_pct, step, offset, atr_period, mode, .. } => {
+        GridExitFamily::Ratchet {
+            activation_pct,
+            step,
+            offset,
+            atr_period,
+            mode,
+            ..
+        } => {
             validate_range("ratchet activation", activation_pct, (0.0, 0.50))?;
             validate_range("ratchet step", step, (0.0001, 0.50))?;
             validate_range("ratchet offset", offset, (0.0001, 0.50))?;
@@ -1351,7 +1706,16 @@ fn update_ratchet_stop(
     candles: &[Bar],
     atrs: Option<&[f64]>,
 ) -> bool {
-    let GridExitFamily::Ratchet { activation_pct, step, offset, mode, .. } = exit else { return false };
+    let GridExitFamily::Ratchet {
+        activation_pct,
+        step,
+        offset,
+        mode,
+        ..
+    } = exit
+    else {
+        return false;
+    };
     if open.peak_close / open.entry_price - 1.0 < activation_pct {
         return false;
     }
@@ -1373,7 +1737,11 @@ fn update_ratchet_stop(
     let minimum_advance = match mode {
         RatchetMode::Percentage => step * open.entry_price,
         RatchetMode::Atr => {
-            index.checked_sub(1).and_then(|prior| atrs.and_then(|values| values.get(prior))).copied().unwrap_or(0.0)
+            index
+                .checked_sub(1)
+                .and_then(|prior| atrs.and_then(|values| values.get(prior)))
+                .copied()
+                .unwrap_or(0.0)
                 * step
         }
     };
@@ -1383,11 +1751,16 @@ fn update_ratchet_stop(
     if open.ratchet_stop.is_none() || candidate >= open.ratchet_stop.unwrap() + minimum_advance {
         open.ratchet_stop = Some(candidate);
     }
-    open.ratchet_stop.is_some_and(|stop| candles[index].low <= stop)
+    open.ratchet_stop
+        .is_some_and(|stop| candles[index].low <= stop)
 }
 
 fn validate_usize(name: &str, value: usize, bounds: (usize, usize)) -> Result<(), String> {
-    if !(bounds.0..=bounds.1).contains(&value) { Err(format!("{name} outside {bounds:?}")) } else { Ok(()) }
+    if !(bounds.0..=bounds.1).contains(&value) {
+        Err(format!("{name} outside {bounds:?}"))
+    } else {
+        Ok(())
+    }
 }
 
 fn validate_range(name: &str, value: f64, bounds: (f64, f64)) -> Result<(), String> {
@@ -1423,24 +1796,42 @@ fn entry_signal(
     volatility_atrs: Option<&[f64]>,
 ) -> bool {
     match entry {
-        AlternativeEntry::EmaCross { .. } => {
-            fast.zip(slow).is_some_and(|(fast, slow)| i > 0 && fast[i] > slow[i] && fast[i - 1] <= slow[i - 1])
-        }
-        AlternativeEntry::Breakout { lookback, buffer_pct } => {
+        AlternativeEntry::EmaCross { .. } => fast
+            .zip(slow)
+            .is_some_and(|(fast, slow)| i > 0 && fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]),
+        AlternativeEntry::Breakout {
+            lookback,
+            buffer_pct,
+        } => {
             i >= lookback
                 && candles[i].close
-                    > candles[i - lookback..i].iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max)
+                    > candles[i - lookback..i]
+                        .iter()
+                        .map(|bar| bar.high)
+                        .fold(f64::NEG_INFINITY, f64::max)
                         * (1.0 + buffer_pct)
         }
-        AlternativeEntry::EmaSlope { slope_bars, min_slope_pct, .. } => {
+        AlternativeEntry::EmaSlope {
+            slope_bars,
+            min_slope_pct,
+            ..
+        } => {
             let Some(ema) = slow else { return false };
-            i >= slope_bars && candles[i].close > ema[i] && ema[i] / ema[i - slope_bars] - 1.0 >= min_slope_pct
+            i >= slope_bars
+                && candles[i].close > ema[i]
+                && ema[i] / ema[i - slope_bars] - 1.0 >= min_slope_pct
         }
-        AlternativeEntry::VolatilityExpansion { atr_period, min_range_atr, min_close_change_pct } => {
+        AlternativeEntry::VolatilityExpansion {
+            atr_period,
+            min_range_atr,
+            min_close_change_pct,
+        } => {
             if i == 0 || i <= atr_period {
                 return false;
             }
-            let Some(atrs) = volatility_atrs else { return false };
+            let Some(atrs) = volatility_atrs else {
+                return false;
+            };
             let prior_atr = atrs[i - 1];
             let bar = candles[i];
             prior_atr > 0.0
@@ -1458,15 +1849,31 @@ pub fn alternative_entry_signal_at(entry: AlternativeEntry, i: usize, candles: &
     let fast = entry_fast_period(entry).map(|period| ema_series(&closes, period));
     let slow = entry_slow_period(entry).map(|period| ema_series(&closes, period));
     let volatility_atrs = match entry {
-        AlternativeEntry::VolatilityExpansion { atr_period, .. } => Some(atr_series(candles, atr_period)),
+        AlternativeEntry::VolatilityExpansion { atr_period, .. } => {
+            Some(atr_series(candles, atr_period))
+        }
         _ => None,
     };
-    entry_signal(entry, i, candles, fast.as_deref(), slow.as_deref(), volatility_atrs.as_deref())
+    entry_signal(
+        entry,
+        i,
+        candles,
+        fast.as_deref(),
+        slow.as_deref(),
+        volatility_atrs.as_deref(),
+    )
 }
 
 /// OR-composes entry families while preserving the single-position invariant.
-pub fn alternative_entry_stack_signal_at(entries: &[AlternativeEntry], i: usize, candles: &[Bar]) -> bool {
-    entries.iter().copied().any(|entry| alternative_entry_signal_at(entry, i, candles))
+pub fn alternative_entry_stack_signal_at(
+    entries: &[AlternativeEntry],
+    i: usize,
+    candles: &[Bar],
+) -> bool {
+    entries
+        .iter()
+        .copied()
+        .any(|entry| alternative_entry_signal_at(entry, i, candles))
 }
 
 fn spacing_at_signal(
@@ -1482,7 +1889,12 @@ fn spacing_at_signal(
         GridConstruction::AtrSpaced { multiplier, .. } => {
             construction_atrs?.get(i).copied().unwrap_or(0.0) * multiplier
         }
-        GridConstruction::VolatilityAdaptive { base_spacing_pct, min_factor, max_factor, .. } => {
+        GridConstruction::VolatilityAdaptive {
+            base_spacing_pct,
+            min_factor,
+            max_factor,
+            ..
+        } => {
             let atr_pct = construction_atrs?.get(i).copied().unwrap_or(0.0) / close;
             let baseline = baseline_atrs?.get(i).copied().unwrap_or(0.0);
             if baseline <= 0.0 {
@@ -1494,24 +1906,48 @@ fn spacing_at_signal(
     (absolute.is_finite() && absolute > 0.0).then_some(SpacingSnapshot { absolute })
 }
 
-fn activation_active(activation: GridActivation, i: usize, candles: &[Bar], atrs: Option<&[f64]>) -> bool {
+fn activation_active(
+    activation: GridActivation,
+    i: usize,
+    candles: &[Bar],
+    atrs: Option<&[f64]>,
+) -> bool {
     match activation {
         GridActivation::Always => true,
-        GridActivation::AtrBand { min_atr_pct, max_atr_pct, .. } => atrs.and_then(|xs| xs.get(i)).is_some_and(|atr| {
+        GridActivation::AtrBand {
+            min_atr_pct,
+            max_atr_pct,
+            ..
+        } => atrs.and_then(|xs| xs.get(i)).is_some_and(|atr| {
             let pct = *atr / candles[i].close;
             pct.is_finite() && (min_atr_pct..=max_atr_pct).contains(&pct)
         }),
-        GridActivation::RangeCompression { lookback, max_range_pct, max_atr_pct, confirmations } => {
+        GridActivation::RangeCompression {
+            lookback,
+            max_range_pct,
+            max_atr_pct,
+            confirmations,
+        } => {
             if i + 1 < lookback + confirmations {
                 return false;
             }
             (0..confirmations).all(|offset| {
                 let end = i - offset;
                 let start = end + 1 - lookback;
-                let range = candles[start..=end].iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max)
-                    - candles[start..=end].iter().map(|bar| bar.low).fold(f64::INFINITY, f64::min);
+                let range = candles[start..=end]
+                    .iter()
+                    .map(|bar| bar.high)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    - candles[start..=end]
+                        .iter()
+                        .map(|bar| bar.low)
+                        .fold(f64::INFINITY, f64::min);
                 let range_pct = range / candles[end].close;
-                let atr_pct = atrs.and_then(|xs| xs.get(end)).copied().unwrap_or(f64::INFINITY) / candles[end].close;
+                let atr_pct = atrs
+                    .and_then(|xs| xs.get(end))
+                    .copied()
+                    .unwrap_or(f64::INFINITY)
+                    / candles[end].close;
                 range_pct <= max_range_pct && atr_pct <= max_atr_pct
             })
         }
@@ -1521,9 +1957,10 @@ fn activation_active(activation: GridActivation, i: usize, candles: &[Bar], atrs
 fn activation_atr_series(candles: &[Bar], activation: GridActivation) -> Option<Vec<f64>> {
     match activation {
         GridActivation::AtrBand { atr_period, .. } => Some(atrs_for(candles, atr_period)),
-        GridActivation::RangeCompression { .. } => {
-            Some(atrs_for(candles, 14.min(candles.len().saturating_sub(1).max(1))))
-        }
+        GridActivation::RangeCompression { .. } => Some(atrs_for(
+            candles,
+            14.min(candles.len().saturating_sub(1).max(1)),
+        )),
         GridActivation::Always => None,
     }
 }
@@ -1541,7 +1978,9 @@ fn atr_series(candles: &[Bar], period: usize) -> Vec<f64> {
         if count < period {
             continue;
         }
-        let total: f64 = (start..=i).map(|j| true_range(&candles[j], candles[j - 1].close)).sum();
+        let total: f64 = (start..=i)
+            .map(|j| true_range(&candles[j], candles[j - 1].close))
+            .sum();
         values[i] = total / count as f64;
     }
     values
@@ -1555,8 +1994,9 @@ fn rolling_mean_atr_pct(candles: &[Bar], atrs: &[f64], period: usize) -> Vec<f64
             continue;
         }
         let start = i + 1 - period;
-        let values: Vec<f64> =
-            (start..=i).filter_map(|j| (atrs[j] > 0.0).then_some(atrs[j] / candles[j].close)).collect();
+        let values: Vec<f64> = (start..=i)
+            .filter_map(|j| (atrs[j] > 0.0).then_some(atrs[j] / candles[j].close))
+            .collect();
         if values.len() == period {
             out[i] = values.iter().sum::<f64>() / period as f64;
         }
@@ -1565,7 +2005,9 @@ fn rolling_mean_atr_pct(candles: &[Bar], atrs: &[f64], period: usize) -> Vec<f64
 }
 
 fn true_range(bar: &Bar, prior_close: f64) -> f64 {
-    (bar.high - bar.low).max((bar.high - prior_close).abs()).max((bar.low - prior_close).abs())
+    (bar.high - bar.low)
+        .max((bar.high - prior_close).abs())
+        .max((bar.low - prior_close).abs())
 }
 
 fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
@@ -1580,7 +2022,9 @@ fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
 }
 
 fn equity(cash: f64, position: Option<&OpenPosition>, close: f64, leverage: f64) -> f64 {
-    position.map_or(cash, |open| cash + open.qty * open.entry_price / leverage + open.qty * (close - open.entry_price))
+    position.map_or(cash, |open| {
+        cash + open.qty * open.entry_price / leverage + open.qty * (close - open.entry_price)
+    })
 }
 
 fn mark_drawdown(peak: &mut f64, max_drawdown: &mut f64, current: f64) {
@@ -1619,8 +2063,15 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
         let multi = AlternativeGridParams {
             entries: [
-                AlternativeEntry::Breakout { lookback: 24, buffer_pct: 0.001 },
-                AlternativeEntry::EmaSlope { ema_period: 21, slope_bars: 4, min_slope_pct: 0.0 },
+                AlternativeEntry::Breakout {
+                    lookback: 24,
+                    buffer_pct: 0.001,
+                },
+                AlternativeEntry::EmaSlope {
+                    ema_period: 21,
+                    slope_bars: 4,
+                    min_slope_pct: 0.0,
+                },
             ]
             .to_vec(),
             ..parsed.clone()
@@ -1633,12 +2084,26 @@ mod tests {
     #[test]
     fn promotion_validation_rejects_duplicate_or_cross_entries() {
         let base = AlternativeGridParams::default();
-        let duplicate = AlternativeGridParams { entries: vec![base.entries[0], base.entries[0]], ..base.clone() };
-        assert!(duplicate.validate_for_promotion().unwrap_err().contains("distinct"));
+        let duplicate = AlternativeGridParams {
+            entries: vec![base.entries[0], base.entries[0]],
+            ..base.clone()
+        };
+        assert!(
+            duplicate
+                .validate_for_promotion()
+                .unwrap_err()
+                .contains("distinct")
+        );
         let cross = AlternativeGridParams {
             entries: vec![
-                AlternativeEntry::EmaCross { fast_period: 8, slow_period: 21 },
-                AlternativeEntry::Breakout { lookback: 24, buffer_pct: 0.001 },
+                AlternativeEntry::EmaCross {
+                    fast_period: 8,
+                    slow_period: 21,
+                },
+                AlternativeEntry::Breakout {
+                    lookback: 24,
+                    buffer_pct: 0.001,
+                },
             ],
             ..base
         };
@@ -1653,15 +2118,29 @@ mod tests {
         assert!(params.validate().is_ok());
         params.safety_ema_fast = 8;
         params.safety_ema_slow = 14;
-        assert!(params.validate().unwrap_err().contains("outside the declared search bounds"));
+        assert!(
+            params
+                .validate()
+                .unwrap_err()
+                .contains("outside the declared search bounds")
+        );
         params.safety_ema_fast = 7;
         params.safety_ema_slow = 7;
-        assert!(params.validate().unwrap_err().contains("outside the declared search bounds"));
+        assert!(
+            params
+                .validate()
+                .unwrap_err()
+                .contains("outside the declared search bounds")
+        );
     }
 
     #[test]
     fn serialized_candidate_round_trip_preserves_bounds_and_rejects_legacy_ema_values() {
-        let params = AlternativeGridParams { safety_ema_fast: 7, safety_ema_slow: 14, ..base() };
+        let params = AlternativeGridParams {
+            safety_ema_fast: 7,
+            safety_ema_slow: 14,
+            ..base()
+        };
         let encoded = serde_json::to_string(&params).unwrap();
         let decoded: AlternativeGridParams = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, params);
@@ -1678,13 +2157,15 @@ mod tests {
     fn generated_candidates_exclude_cross_entries_and_include_non_cross_entries() {
         let candidates = bounded_alternative_grid_candidates();
         assert!(candidates.iter().all(|candidate| {
-            candidate.entries.iter().all(|entry| !matches!(entry, AlternativeEntry::EmaCross { .. }))
-        }));
-        assert!(
-            candidates
+            candidate
+                .entries
                 .iter()
-                .any(|candidate| matches!(candidate.entries.as_slice(), [AlternativeEntry::Breakout { .. }]))
-        );
+                .all(|entry| !matches!(entry, AlternativeEntry::EmaCross { .. }))
+        }));
+        assert!(candidates.iter().any(|candidate| matches!(
+            candidate.entries.as_slice(),
+            [AlternativeEntry::Breakout { .. }]
+        )));
     }
 
     #[test]
@@ -1694,9 +2175,15 @@ mod tests {
         // breakout family must not fire. The completed bullish expansion does.
         candles[18] = Bar::new(1_700_000_000 + 18 * 2100, 96.0, 96.5, 95.0, 95.5, 1.0);
         candles[19] = Bar::new(1_700_000_000 + 19 * 2100, 95.5, 100.0, 95.0, 99.0, 1.0);
-        let breakout = AlternativeEntry::Breakout { lookback: 8, buffer_pct: 0.0 };
-        let expansion =
-            AlternativeEntry::VolatilityExpansion { atr_period: 4, min_range_atr: 1.8, min_close_change_pct: 0.01 };
+        let breakout = AlternativeEntry::Breakout {
+            lookback: 8,
+            buffer_pct: 0.0,
+        };
+        let expansion = AlternativeEntry::VolatilityExpansion {
+            atr_period: 4,
+            min_range_atr: 1.8,
+            min_close_change_pct: 0.01,
+        };
         assert!(!alternative_entry_signal_at(breakout, 19, &candles));
         assert!(alternative_entry_signal_at(expansion, 19, &candles));
         assert!(!alternative_entry_signal_at(expansion, 18, &candles));
@@ -1706,7 +2193,16 @@ mod tests {
         closes
             .iter()
             .enumerate()
-            .map(|(i, close)| Bar::new(1_700_000_000 + i as i64 * 2100, *close, close + 1.0, close - 1.0, *close, 1.0))
+            .map(|(i, close)| {
+                Bar::new(
+                    1_700_000_000 + i as i64 * 2100,
+                    *close,
+                    close + 1.0,
+                    close - 1.0,
+                    *close,
+                    1.0,
+                )
+            })
             .collect()
     }
 
@@ -1715,12 +2211,17 @@ mod tests {
             allocation: None,
             safety_ema_fast: 5,
             safety_ema_slow: 12,
-            entries: vec![AlternativeEntry::Breakout { lookback: 4, buffer_pct: 0.0 }],
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 4,
+                buffer_pct: 0.0,
+            }],
             construction: GridConstruction::Percentage { spacing_pct: 0.01 },
             levels: 3,
             sizing: TrancheSizing::EqualQuantity,
             activation: GridActivation::Always,
-            exits: canonical_exit_stack(&[GridExitFamily::CrossDownFull { min_profit_pct: 0.0 }]),
+            exits: canonical_exit_stack(&[GridExitFamily::CrossDownFull {
+                min_profit_pct: 0.0,
+            }]),
         }
     }
 
@@ -1728,7 +2229,10 @@ mod tests {
     fn all_grid_families_validate_with_bounded_parameters() {
         for construction in [
             GridConstruction::Percentage { spacing_pct: 0.01 },
-            GridConstruction::AtrSpaced { atr_period: 4, multiplier: 1.0 },
+            GridConstruction::AtrSpaced {
+                atr_period: 4,
+                multiplier: 1.0,
+            },
             GridConstruction::VolatilityAdaptive {
                 atr_period: 4,
                 baseline_period: 8,
@@ -1769,14 +2273,19 @@ mod tests {
 
     #[test]
     fn atr_spacing_is_based_only_on_completed_history() {
-        let source = bars(&[100.0, 101.0, 100.0, 102.0, 103.0, 104.0, 103.0, 105.0, 106.0, 107.0]);
+        let source = bars(&[
+            100.0, 101.0, 100.0, 102.0, 103.0, 104.0, 103.0, 105.0, 106.0, 107.0,
+        ]);
         let mut changed = source.clone();
         changed[9].high = 1_000.0;
         changed[9].low = 1.0;
         let a_atr = atrs_for(&source, 4);
         let b_atr = atrs_for(&changed, 4);
         let a = spacing_at_signal(
-            GridConstruction::AtrSpaced { atr_period: 4, multiplier: 1.0 },
+            GridConstruction::AtrSpaced {
+                atr_period: 4,
+                multiplier: 1.0,
+            },
             7,
             &source,
             Some(&a_atr),
@@ -1784,7 +2293,10 @@ mod tests {
         )
         .unwrap();
         let b = spacing_at_signal(
-            GridConstruction::AtrSpaced { atr_period: 4, multiplier: 1.0 },
+            GridConstruction::AtrSpaced {
+                atr_period: 4,
+                multiplier: 1.0,
+            },
             7,
             &changed,
             Some(&b_atr),
@@ -1798,12 +2310,23 @@ mod tests {
     fn entry_executes_on_following_candle_and_includes_costs() {
         let mut params = base();
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
-        let mut source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let mut source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
         source[5].open = 77.0;
         source[5].high = 104.0;
         source[5].low = 77.0;
-        let result =
-            run_alternative_grid_backtest("BTCUSDT", 35, &source, params.clone(), 10_000.0, 0.5, 2.0, 0.00055).unwrap();
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            params.clone(),
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+        )
+        .unwrap();
         assert!(!result.trades.is_empty());
         assert_eq!(result.trades[0].entry_price, 77.0154);
         assert!(result.trades[0].costs > 0.0);
@@ -1832,7 +2355,11 @@ mod tests {
         let mut trades = Vec::new();
         let mut events = Vec::new();
         execute_pending(
-            PendingAction::Partial { start: 0, count: 1, stop: false },
+            PendingAction::Partial {
+                start: 0,
+                count: 1,
+                stop: false,
+            },
             105.0,
             2,
             "BTCUSDT",
@@ -1850,7 +2377,11 @@ mod tests {
         assert_eq!(trades[0].exit_price, 105.0);
 
         execute_pending(
-            PendingAction::Partial { start: 0, count: 1, stop: true },
+            PendingAction::Partial {
+                start: 0,
+                count: 1,
+                stop: true,
+            },
             95.0,
             3,
             "BTCUSDT",
@@ -1871,10 +2402,16 @@ mod tests {
     #[test]
     fn replay_persists_flat_state_after_synthetic_end_of_data_close() {
         let mut params = base();
-        params.entries = vec![AlternativeEntry::EmaSlope { ema_period: 3, slope_bars: 4, min_slope_pct: 0.0 }];
+        params.entries = vec![AlternativeEntry::EmaSlope {
+            ema_period: 3,
+            slope_bars: 4,
+            min_slope_pct: 0.0,
+        }];
         params.levels = 12;
         params.construction = GridConstruction::Percentage { spacing_pct: 0.1 };
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
         let replay = run_alternative_grid_event_stream_range(
             "BTCUSDT",
             35,
@@ -1888,11 +2425,18 @@ mod tests {
             source.len(),
         )
         .unwrap();
-        let entry = replay.events.iter().find(|event| matches!(event.kind, AlternativeGridEventKind::Entry));
+        let entry = replay
+            .events
+            .iter()
+            .find(|event| matches!(event.kind, AlternativeGridEventKind::Entry));
         assert!(entry.is_some());
-        assert!(replay.open_position.is_none(), "end-of-data liquidation must not restore a closed position");
+        assert!(
+            replay.open_position.is_none(),
+            "end-of-data liquidation must not restore a closed position"
+        );
         assert!(replay.events.iter().any(|event| {
-            matches!(event.kind, AlternativeGridEventKind::FullExit) && event.reason.as_deref() == Some("END_OF_DATA")
+            matches!(event.kind, AlternativeGridEventKind::FullExit)
+                && event.reason.as_deref() == Some("END_OF_DATA")
         }));
     }
 
@@ -1929,7 +2473,10 @@ mod tests {
             leverage,
         );
         let expected = capital * (1.0 - allocation * leverage * 0.08);
-        assert!((marked - expected).abs() < 1e-9, "marked={marked} expected={expected}");
+        assert!(
+            (marked - expected).abs() < 1e-9,
+            "marked={marked} expected={expected}"
+        );
         let dd = (capital - marked) / capital * 100.0;
         assert!((dd - 83.6).abs() < 1e-9, "dd={dd}");
     }
@@ -1938,9 +2485,20 @@ mod tests {
     fn event_stream_reconstructs_trade_results() {
         let mut params = base();
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
-        let result =
-            run_alternative_grid_backtest("BTCUSDT", 35, &source, params.clone(), 10_000.0, 0.5, 2.0, 0.00055).unwrap();
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            params.clone(),
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+        )
+        .unwrap();
         let replay = run_alternative_grid_event_stream_range(
             "BTCUSDT",
             35,
@@ -1963,8 +2521,11 @@ mod tests {
             assert_eq!(left.qty, right.qty);
             assert_eq!(left.net_pnl, right.net_pnl);
         }
-        let exits: Vec<_> =
-            replay.events.iter().filter(|event| !matches!(event.kind, AlternativeGridEventKind::Entry)).collect();
+        let exits: Vec<_> = replay
+            .events
+            .iter()
+            .filter(|event| !matches!(event.kind, AlternativeGridEventKind::Entry))
+            .collect();
         assert_eq!(exits.len(), result.trades.len());
         for (event, trade) in exits.iter().zip(&result.trades) {
             assert_eq!(event.timestamp.to_string(), trade.exit_time);
@@ -1980,7 +2541,9 @@ mod tests {
         let mut params = base();
         params.levels = 3;
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
         let replay = run_alternative_grid_event_stream_range(
             "BTCUSDT",
             35,
@@ -2015,13 +2578,20 @@ mod tests {
         }
         assert_eq!(restored_qty, 0.0);
         assert!(restored_entry.is_none());
-        assert!(replay.events.windows(2).all(|pair| pair[0].timestamp <= pair[1].timestamp));
+        assert!(
+            replay
+                .events
+                .windows(2)
+                .all(|pair| pair[0].timestamp <= pair[1].timestamp)
+        );
     }
 
     #[test]
     fn replay_rejects_missing_completed_thirty_five_minute_bar() {
         let params = base();
-        let mut source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let mut source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
         source[6].ts += 240;
         let error = run_alternative_grid_event_stream_range(
             "BTCUSDT",
@@ -2036,7 +2606,11 @@ mod tests {
             source.len(),
         )
         .expect_err("gapped campaign history must fail closed");
-        assert!(error.contains("missing") || error.contains("35-minute") || error.contains("chronological"));
+        assert!(
+            error.contains("missing")
+                || error.contains("35-minute")
+                || error.contains("chronological")
+        );
     }
 
     #[test]
@@ -2051,7 +2625,9 @@ mod tests {
         let result = run_alternative_grid_backtest(
             "BTCUSDT",
             35,
-            &bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]),
+            &bars(&[
+                100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+            ]),
             params,
             10_000.0,
             0.5,
@@ -2080,7 +2656,10 @@ mod tests {
 
     #[test]
     fn empty_custom_exit_stack_keeps_ladder_and_safety_exit() {
-        assert_eq!(canonical_exit_stack(&[]), vec![GridExitFamily::Ladder, fixed_ema_exit()]);
+        assert_eq!(
+            canonical_exit_stack(&[]),
+            vec![GridExitFamily::Ladder, fixed_ema_exit()]
+        );
     }
 
     #[test]
@@ -2088,8 +2667,14 @@ mod tests {
         let params = base();
         let source = bars(&[100.0; 40]);
         let duplicate = [
-            tr_data::FundingEvent { ts: source[2].ts, rate: 0.001 },
-            tr_data::FundingEvent { ts: source[2].ts, rate: 0.001 },
+            tr_data::FundingEvent {
+                ts: source[2].ts,
+                rate: 0.001,
+            },
+            tr_data::FundingEvent {
+                ts: source[2].ts,
+                rate: 0.001,
+            },
         ];
         assert!(
             run_alternative_grid_backtest_range_with_funding(
@@ -2108,7 +2693,10 @@ mod tests {
             .is_err()
         );
 
-        let non_finite = [tr_data::FundingEvent { ts: source[2].ts, rate: f64::NAN }];
+        let non_finite = [tr_data::FundingEvent {
+            ts: source[2].ts,
+            rate: f64::NAN,
+        }];
         assert!(
             run_alternative_grid_backtest_range_with_funding(
                 "BTCUSDT",
@@ -2131,19 +2719,32 @@ mod tests {
     fn bounded_candidate_set_covers_all_families() {
         let candidates = bounded_alternative_grid_candidates();
         assert_eq!(candidates.len(), 4 * 4 * 2 * 2 * 2 * 4 * 4);
-        assert!(candidates.iter().all(|candidate| candidate.validate().is_ok()));
         assert!(
-            candidates.iter().any(|candidate| matches!(candidate.construction, GridConstruction::AtrSpaced { .. }))
+            candidates
+                .iter()
+                .all(|candidate| candidate.validate().is_ok())
         );
-        assert!(candidates.iter().any(|candidate| matches!(candidate.sizing, TrancheSizing::EqualDollar)));
         assert!(
-            candidates.iter().any(|candidate| matches!(candidate.activation, GridActivation::RangeCompression { .. }))
+            candidates.iter().any(|candidate| matches!(
+                candidate.construction,
+                GridConstruction::AtrSpaced { .. }
+            ))
         );
         assert!(
             candidates
                 .iter()
-                .any(|candidate| candidate.exits.iter().any(|exit| matches!(exit, GridExitFamily::AtrTrailing { .. })))
+                .any(|candidate| matches!(candidate.sizing, TrancheSizing::EqualDollar))
         );
+        assert!(candidates.iter().any(|candidate| matches!(
+            candidate.activation,
+            GridActivation::RangeCompression { .. }
+        )));
+        assert!(candidates.iter().any(|candidate| {
+            candidate
+                .exits
+                .iter()
+                .any(|exit| matches!(exit, GridExitFamily::AtrTrailing { .. }))
+        }));
     }
 
     #[test]
@@ -2153,12 +2754,20 @@ mod tests {
         let encoded = serde_json::to_value(&params).unwrap();
         assert!(encoded["exits"].is_array());
         let decoded: AlternativeGridParams = serde_json::from_value(encoded).unwrap();
-        assert_eq!(decoded.exits, canonical_exit_stack(&[GridExitFamily::Ladder]));
+        assert_eq!(
+            decoded.exits,
+            canonical_exit_stack(&[GridExitFamily::Ladder])
+        );
 
         let mut legacy = serde_json::to_value(&params).unwrap();
         legacy["exits"] = serde_json::json!({ "CrossDownFull": { "min_profit_pct": 0.0 } });
         let decoded: AlternativeGridParams = serde_json::from_value(legacy).unwrap();
-        assert_eq!(decoded.exits, vec![GridExitFamily::CrossDownFull { min_profit_pct: 0.0 }]);
+        assert_eq!(
+            decoded.exits,
+            vec![GridExitFamily::CrossDownFull {
+                min_profit_pct: 0.0
+            }]
+        );
     }
 
     #[test]
@@ -2168,14 +2777,25 @@ mod tests {
         assert!(matches!(stack[0], GridExitFamily::Ladder));
         assert_eq!(stack[1], fixed_ema_exit());
 
-        let ema = canonical_exit_stack(&[GridExitFamily::CrossDownFull { min_profit_pct: 0.25 }]);
+        let ema = canonical_exit_stack(&[GridExitFamily::CrossDownFull {
+            min_profit_pct: 0.25,
+        }]);
         assert_eq!(ema, vec![fixed_ema_exit()]);
-        assert_eq!(ema.iter().filter(|exit| **exit == fixed_ema_exit()).count(), 1);
+        assert_eq!(
+            ema.iter().filter(|exit| **exit == fixed_ema_exit()).count(),
+            1
+        );
 
         let multi = canonical_exit_stack(&[
             GridExitFamily::Ladder,
-            GridExitFamily::AtrTrailing { atr_period: 14, multiplier: 2.0 },
-            GridExitFamily::TimedProfit { max_hold_bars: 24, min_profit_pct: 0.001 },
+            GridExitFamily::AtrTrailing {
+                atr_period: 14,
+                multiplier: 2.0,
+            },
+            GridExitFamily::TimedProfit {
+                max_hold_bars: 24,
+                min_profit_pct: 0.001,
+            },
             GridExitFamily::Ratchet {
                 activation_pct: 0.002,
                 step: 0.001,
@@ -2190,7 +2810,10 @@ mod tests {
         assert_eq!(multi, canonical_exit_stack(&multi));
 
         let optimized = AlternativeGridParams {
-            entries: vec![AlternativeEntry::Breakout { lookback: 8, buffer_pct: 0.0 }],
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 8,
+                buffer_pct: 0.0,
+            }],
             exits: stack,
             ..base()
         };
@@ -2203,7 +2826,9 @@ mod tests {
         params.levels = 3;
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
         params.exits = canonical_exit_stack(&[GridExitFamily::Ladder]);
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
         let replay = run_alternative_grid_event_stream_range(
             "BTCUSDT",
             35,
@@ -2217,12 +2842,22 @@ mod tests {
             source.len(),
         )
         .unwrap();
-        let entries: Vec<_> =
-            replay.events.iter().filter(|e| matches!(e.kind, AlternativeGridEventKind::Entry)).collect();
-        let exits: Vec<_> =
-            replay.events.iter().filter(|e| !matches!(e.kind, AlternativeGridEventKind::Entry)).collect();
+        let entries: Vec<_> = replay
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, AlternativeGridEventKind::Entry))
+            .collect();
+        let exits: Vec<_> = replay
+            .events
+            .iter()
+            .filter(|e| !matches!(e.kind, AlternativeGridEventKind::Entry))
+            .collect();
         assert_eq!(entries.len(), 1);
-        assert!(exits.windows(2).all(|pair| pair[0].timestamp < pair[1].timestamp || pair[0].position_qty > 0.0));
+        assert!(
+            exits
+                .windows(2)
+                .all(|pair| pair[0].timestamp < pair[1].timestamp || pair[0].position_qty > 0.0)
+        );
         let exited: f64 = exits.iter().map(|event| event.quantity).sum();
         assert!(exited <= entries[0].quantity + 1e-9);
         assert!(exits.iter().all(|event| event.quantity > 0.0));
@@ -2230,18 +2865,42 @@ mod tests {
 
     #[test]
     fn completed_signal_time_is_persisted_on_causal_trade_and_json() {
-        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
-        let result =
-            run_alternative_grid_backtest("BTCUSDT", 35, &source, base(), 10_000.0, 0.5, 2.0, 0.00055).unwrap();
-        let trade = result.trades.first().expect("fixture should create a trade");
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            base(),
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+        )
+        .unwrap();
+        let trade = result
+            .trades
+            .first()
+            .expect("fixture should create a trade");
         let snapshot = trade.strategy_snapshot.as_ref().expect("trade snapshot");
         let signal_time = snapshot.signal_time.expect("persisted signal time");
         assert!(signal_time < trade.entry_time.parse::<i64>().unwrap());
-        assert_eq!(signal_time, source.iter().map(|bar| bar.ts).find(|ts| *ts == signal_time).unwrap());
+        assert_eq!(
+            signal_time,
+            source
+                .iter()
+                .map(|bar| bar.ts)
+                .find(|ts| *ts == signal_time)
+                .unwrap()
+        );
 
         let encoded = serde_json::to_value(trade).unwrap();
         assert_eq!(encoded["strategy_snapshot"]["signal_time"], signal_time);
         let decoded: Trade = serde_json::from_value(encoded).unwrap();
-        assert_eq!(decoded.strategy_snapshot.unwrap().signal_time, Some(signal_time));
+        assert_eq!(
+            decoded.strategy_snapshot.unwrap().signal_time,
+            Some(signal_time)
+        );
     }
 }

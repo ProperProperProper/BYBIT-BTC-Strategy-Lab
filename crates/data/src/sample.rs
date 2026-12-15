@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tr_core::{Bar, Timeframe, sample};
 
-use crate::{LiveFeed, MarketData, OptionChain, OrderBook, Quote, is_perp, perp_needs_server, rt, security};
+use crate::{
+    LiveFeed, MarketData, OptionChain, OrderBook, Quote, is_perp, perp_needs_server, rt, security,
+};
 
 /// Deterministic synthetic data anchored at a fixed "now" per process, so paging is
 /// consistent: page N+1 is exactly the bars preceding page N. Levels and volatility
@@ -21,14 +23,25 @@ pub struct SampleProvider {
 impl Default for SampleProvider {
     /// History depth defaults to 20,000 bars; `TR_SAMPLE_BARS` raises it (e.g. 1000000).
     fn default() -> Self {
-        let depth = std::env::var("TR_SAMPLE_BARS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
-        Self { now: chrono::Utc::now().timestamp(), depth, live_ticks: false }
+        let depth = std::env::var("TR_SAMPLE_BARS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20_000);
+        Self {
+            now: chrono::Utc::now().timestamp(),
+            depth,
+            live_ticks: false,
+        }
     }
 }
 
 impl SampleProvider {
     pub fn at(now: i64, depth: usize) -> Self {
-        Self { now, depth, live_ticks: false }
+        Self {
+            now,
+            depth,
+            live_ticks: false,
+        }
     }
 
     /// Also simulate a live tick stream (offline mode).
@@ -49,7 +62,13 @@ impl MarketData for SampleProvider {
     }
 
     /// HIP-3 perps have no sample data: only the Terminal server provides them.
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
@@ -62,8 +81,18 @@ impl MarketData for SampleProvider {
         for s in symbols.iter().filter(|s| !is_perp(s)) {
             let bars = self.history(s, Timeframe::M1, None, 2).await?;
             if let Some(last) = bars.last() {
-                let prev = if bars.len() > 1 { bars[bars.len() - 2].close } else { last.open };
-                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![] });
+                let prev = if bars.len() > 1 {
+                    bars[bars.len() - 2].close
+                } else {
+                    last.open
+                };
+                out.push(Quote {
+                    symbol: s.clone(),
+                    last: last.close,
+                    prev_close: prev,
+                    ts: last.ts,
+                    spark: vec![],
+                });
             }
         }
         Ok(out)
@@ -74,8 +103,17 @@ impl MarketData for SampleProvider {
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
-        let spot = self.bars(symbol, Timeframe::M1).last().map(|b| b.close).unwrap_or(100.0);
-        Ok(simulated_chain(symbol, spot, expiration, chrono::Utc::now().timestamp()))
+        let spot = self
+            .bars(symbol, Timeframe::M1)
+            .last()
+            .map(|b| b.close)
+            .unwrap_or(100.0);
+        Ok(simulated_chain(
+            symbol,
+            spot,
+            expiration,
+            chrono::Utc::now().timestamp(),
+        ))
     }
 
     /// A synthetic book around the last price; sizes vary with the clock so it moves.
@@ -83,8 +121,17 @@ impl MarketData for SampleProvider {
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
-        let last = self.bars(symbol, Timeframe::M1).last().map(|b| b.close).unwrap_or(100.0);
-        Ok(simulated_book(symbol, last, depth, chrono::Utc::now().timestamp_millis() as u64 / 500))
+        let last = self
+            .bars(symbol, Timeframe::M1)
+            .last()
+            .map(|b| b.close)
+            .unwrap_or(100.0);
+        Ok(simulated_book(
+            symbol,
+            last,
+            depth,
+            chrono::Utc::now().timestamp_millis() as u64 / 500,
+        ))
     }
 
     /// Random-walk ticks on the last bar every 400 ms, rolling into new bars on schedule.
@@ -130,16 +177,26 @@ pub fn simulated_chain(symbol: &str, spot: f64, expiration: Option<i64>, now: i6
         let dow = (d + 4).rem_euclid(7); // 0 = Sunday
         (d + (5 - dow).rem_euclid(7)) * day + 20 * 3600
     };
-    let first = if next_friday <= now { next_friday + 7 * day } else { next_friday };
+    let first = if next_friday <= now {
+        next_friday + 7 * day
+    } else {
+        next_friday
+    };
     let mut expirations: Vec<i64> = (0..8).map(|k| first + k * 7 * day).collect();
     expirations.extend((1..10).map(|k| first + (7 + 4 * k) * 7 * day));
-    let exp = expiration.filter(|e| expirations.contains(e)).unwrap_or(expirations[0]);
+    let exp = expiration
+        .filter(|e| expirations.contains(e))
+        .unwrap_or(expirations[0]);
     let t = ((exp - now) as f64 / (365.0 * day as f64)).max(1.0 / 365.0);
     let base_vol = security(symbol).class.sample_vol().clamp(0.12, 0.9);
     let step = {
         let raw = spot * 0.0125;
         let mag = 10f64.powf(raw.log10().floor());
-        [1.0, 2.5, 5.0, 10.0].into_iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(raw)
+        [1.0, 2.5, 5.0, 10.0]
+            .into_iter()
+            .map(|m| m * mag)
+            .find(|s| *s >= raw)
+            .unwrap_or(raw)
     };
     let atm = (spot / step).round() * step;
     let mut rng = sample::Rng::new(sample::seed_for(symbol) ^ exp as u64);
@@ -152,7 +209,9 @@ pub fn simulated_chain(symbol: &str, spot: f64, expiration: Option<i64>, now: i6
         let m = (strike / spot).ln();
         let vol = base_vol * (1.0 + 1.6 * m * m - 0.35 * m);
         for call in [true, false] {
-            let Some((px, _)) = tr_core::options::black_scholes(call, spot, strike, t, 0.04, 0.0, vol) else {
+            let Some((px, _)) =
+                tr_core::options::black_scholes(call, spot, strike, t, 0.04, 0.0, vol)
+            else {
                 continue;
             };
             let px = px.max(0.01);
@@ -216,7 +275,13 @@ pub fn simulated_book(symbol: &str, mid: f64, depth: usize, step: u64) -> OrderB
     asks.sort_by(|a, b| a.0.total_cmp(&b.0));
     bids.dedup_by(|a, b| a.0 == b.0);
     asks.dedup_by(|a, b| a.0 == b.0);
-    OrderBook { symbol: symbol.to_string(), bids, asks, source: "Simulated".into(), simulated: true }
+    OrderBook {
+        symbol: symbol.to_string(),
+        bids,
+        asks,
+        source: "Simulated".into(),
+        simulated: true,
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +292,10 @@ mod tests {
     async fn paging_is_contiguous() {
         let p = SampleProvider::at(1_790_000_000, 1_000);
         let recent = p.history("AAPL", Timeframe::M1, None, 300).await.unwrap();
-        let older = p.history("AAPL", Timeframe::M1, Some(recent[0].ts), 300).await.unwrap();
+        let older = p
+            .history("AAPL", Timeframe::M1, Some(recent[0].ts), 300)
+            .await
+            .unwrap();
         assert_eq!(older.len(), 300);
         assert_eq!(older.last().unwrap().ts + 60, recent[0].ts);
         assert_eq!(older.last().unwrap().close, recent[0].open);

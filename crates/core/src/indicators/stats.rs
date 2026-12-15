@@ -13,8 +13,18 @@ pub(super) fn windows(values: &[f64], n: usize, mut f: impl FnMut(usize, f64, f6
     if n == 0 {
         return;
     }
-    let r = values.iter().copied().find(|v| v.is_finite()).unwrap_or(0.0);
-    let y = |i: usize| if values[i].is_finite() { values[i] - r } else { 0.0 };
+    let r = values
+        .iter()
+        .copied()
+        .find(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let y = |i: usize| {
+        if values[i].is_finite() {
+            values[i] - r
+        } else {
+            0.0
+        }
+    };
     let (mut s, mut w, mut s2, mut bad) = (0.0, 0.0, 0.0, 0usize);
     for i in 0..values.len() {
         if !values[i].is_finite() {
@@ -82,7 +92,11 @@ pub fn zscore(values: &[f64], n: usize) -> Vec<f64> {
     windows(values, n, |i, r, s, _, s2| {
         let m = s / k;
         let sd = (s2 / k - m * m).max(0.0).sqrt();
-        out[i] = if sd > 0.0 { (values[i] - r - m) / sd } else { 0.0 };
+        out[i] = if sd > 0.0 {
+            (values[i] - r - m) / sd
+        } else {
+            0.0
+        };
     });
     out
 }
@@ -126,7 +140,9 @@ pub(super) fn extreme_at(values: &[f64], n: usize, max: bool) -> Vec<usize> {
 }
 
 fn pick(values: &[f64], idx: Vec<usize>) -> Vec<f64> {
-    idx.into_iter().map(|j| if j == usize::MAX { NAN } else { values[j] }).collect()
+    idx.into_iter()
+        .map(|j| if j == usize::MAX { NAN } else { values[j] })
+        .collect()
 }
 
 /// Highest value over the last `n` (monotonic deque, O(1) amortised).
@@ -141,7 +157,15 @@ pub fn lowest(values: &[f64], n: usize) -> Vec<f64> {
 
 /// `values[i] - values[i - k]`.
 pub fn change(values: &[f64], k: usize) -> Vec<f64> {
-    (0..values.len()).map(|i| if i >= k { values[i] - values[i - k] } else { NAN }).collect()
+    (0..values.len())
+        .map(|i| {
+            if i >= k {
+                values[i] - values[i - k]
+            } else {
+                NAN
+            }
+        })
+        .collect()
 }
 
 /// Displace a series by `k` bars: forward (into the future, extending the output past the
@@ -187,13 +211,26 @@ pub fn linreg_map(values: &[f64], n: usize, f: impl Fn(Fit) -> f64) -> Vec<f64> 
     let den = k * sxx - sx * sx;
     windows(values, n, |i, r, s, w, s2| {
         let sxy = w - s;
-        let slope = if den != 0.0 { (k * sxy - sx * s) / den } else { 0.0 };
+        let slope = if den != 0.0 {
+            (k * sxy - sx * s) / den
+        } else {
+            0.0
+        };
         let b = (s - slope * sx) / k;
         let sse = (s2 - b * s - slope * sxy).max(0.0);
         let sst = s2 - s * s / k;
-        let r2 = if sst > 1e-12 * s2.max(1e-300) { (1.0 - sse / sst).clamp(0.0, 1.0) } else { 0.0 };
+        let r2 = if sst > 1e-12 * s2.max(1e-300) {
+            (1.0 - sse / sst).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let se = if n > 2 { (sse / (k - 2.0)).sqrt() } else { 0.0 };
-        out[i] = f(Fit { slope, intercept: b + r, r2, se });
+        out[i] = f(Fit {
+            slope,
+            intercept: b + r,
+            r2,
+            se,
+        });
     });
     out
 }
@@ -261,7 +298,11 @@ pub fn median(values: &[f64], n: usize) -> Vec<f64> {
             }
         }
         if i + 1 >= n && bad == 0 {
-            out[i] = if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 };
+            out[i] = if n % 2 == 1 {
+                sorted[n / 2]
+            } else {
+                (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+            };
         }
     }
     out
@@ -272,7 +313,9 @@ mod tests {
     use super::*;
 
     fn noisy(n: usize) -> Vec<f64> {
-        (0..n).map(|i| 100.0 + ((i * 7919) % 101) as f64 * 0.37 - (i as f64 * 0.11).sin() * 9.0).collect()
+        (0..n)
+            .map(|i| 100.0 + ((i * 7919) % 101) as f64 * 0.37 - (i as f64 * 0.11).sin() * 9.0)
+            .collect()
     }
 
     fn near(a: f64, b: f64) -> bool {
@@ -347,11 +390,19 @@ mod tests {
         let k = n as f64;
         let mx = (k - 1.0) / 2.0;
         let my = w.iter().sum::<f64>() / k;
-        let sxy: f64 = w.iter().enumerate().map(|(j, y)| (j as f64 - mx) * (y - my)).sum();
+        let sxy: f64 = w
+            .iter()
+            .enumerate()
+            .map(|(j, y)| (j as f64 - mx) * (y - my))
+            .sum();
         let sxx: f64 = (0..n).map(|j| (j as f64 - mx).powi(2)).sum();
         let b = sxy / sxx;
         let a = my - b * mx;
-        let sse: f64 = w.iter().enumerate().map(|(j, y)| (y - a - b * j as f64).powi(2)).sum();
+        let sse: f64 = w
+            .iter()
+            .enumerate()
+            .map(|(j, y)| (y - a - b * j as f64).powi(2))
+            .sum();
         assert!(near(got[i], b + (sse / (k - 2.0)).sqrt()));
     }
 

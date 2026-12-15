@@ -13,7 +13,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::agents::AgentOrchestrator;
 use crate::bot::PaperTradingBot;
 use crate::model::{
-    BacktestResult, MarketSessionPhase, PaperPosition, PromotionGate, SignalAlert, StrategyParams, Trade,
+    BacktestResult, MarketSessionPhase, PaperPosition, PromotionGate, SignalAlert, StrategyParams,
+    Trade,
 };
 
 fn thread_start_failure_message(error: impl std::fmt::Display) -> String {
@@ -31,7 +32,10 @@ fn startup_may_enable_trading(bot_running: bool) -> bool {
     bot_running
 }
 
-fn successful_tick_timestamp(tick_result: Result<(), impl std::fmt::Display>, now: i64) -> Option<i64> {
+fn successful_tick_timestamp(
+    tick_result: Result<(), impl std::fmt::Display>,
+    now: i64,
+) -> Option<i64> {
     tick_result.ok().map(|()| now)
 }
 
@@ -147,41 +151,62 @@ pub struct PaperTradingRunner {
 impl PaperTradingRunner {
     /// Spawns the autonomous 24x7 Bybit BTCUSDT paper trading loop on a dedicated OS thread with its own Tokio runtime.
     pub fn spawn(config_root: PathBuf, tick_interval_secs: u64) -> Self {
-        let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
+        let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) =
+            unbounded_channel();
 
         let mut bot = PaperTradingBot::new(config_root);
         let lock_path = bot.config_root.join("paper_runner.lock");
-        let instance_lock =
-            match OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock_path) {
-                Ok(file) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::fd::AsRawFd;
-                        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-                        if !locked {
-                            bot.stop();
-                            bot.status_message = "Paper runner already active; second instance blocked".into();
-                            tracing::error!(path = %lock_path.display(), "Refusing to start a second paper runner");
-                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, 0, Default::default())));
-                            return Self { cmd_tx, snapshot };
-                        }
+        let instance_lock = match OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::AsRawFd;
+                    let locked =
+                        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+                            == 0;
+                    if !locked {
+                        bot.stop();
+                        bot.status_message =
+                            "Paper runner already active; second instance blocked".into();
+                        tracing::error!(path = %lock_path.display(), "Refusing to start a second paper runner");
+                        let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(
+                            &bot,
+                            0,
+                            0,
+                            Default::default(),
+                        )));
+                        return Self { cmd_tx, snapshot };
                     }
-                    file
                 }
-                Err(error) => {
-                    bot.stop();
-                    bot.status_message = format!("Paper runner lock unavailable: {error}");
-                    tracing::error!(%error, path = %lock_path.display(), "Refusing to start paper runner");
-                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, 0, Default::default())));
-                    return Self { cmd_tx, snapshot };
-                }
-            };
+                file
+            }
+            Err(error) => {
+                bot.stop();
+                bot.status_message = format!("Paper runner lock unavailable: {error}");
+                tracing::error!(%error, path = %lock_path.display(), "Refusing to start paper runner");
+                let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(
+                    &bot,
+                    0,
+                    0,
+                    Default::default(),
+                )));
+                return Self { cmd_tx, snapshot };
+            }
+        };
         // The BTC paper engine is unattended by design. A prior UI pause must
         // not leave the process silently idle after an application restart.
         if startup_may_enable_trading(bot.running) {
             bot.start();
         } else {
-            tracing::error!("Paper runner startup remains stopped after a fail-closed bot initialization");
+            tracing::error!(
+                "Paper runner startup remains stopped after a fail-closed bot initialization"
+            );
         }
         // Always begin a fresh research attempt on app startup. The persisted
         // last-completed timestamp controls the 15-minute cadence after this
@@ -354,7 +379,9 @@ impl PaperTradingRunner {
 
     /// Switches the active symbol.
     pub fn switch_symbol(&self, symbol: &str) {
-        let _ = self.cmd_tx.send(BotCommand::SwitchSymbol(symbol.to_string()));
+        let _ = self
+            .cmd_tx
+            .send(BotCommand::SwitchSymbol(symbol.to_string()));
     }
 
     /// Requests promotion of a qualified backtest winner into paper trading.
@@ -367,8 +394,13 @@ impl PaperTradingRunner {
         result: BacktestResult,
         gate: PromotionGate,
     ) {
-        let _ =
-            self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params, result, gate });
+        let _ = self.cmd_tx.send(BotCommand::PromoteWinner {
+            symbol: symbol.to_string(),
+            interval,
+            params,
+            result,
+            gate,
+        });
     }
 
     /// Triggers a manual BTCUSDT data/strategy refresh.
@@ -418,7 +450,13 @@ mod tests {
 
     #[test]
     fn failed_forced_tick_does_not_claim_freshness() {
-        assert_eq!(successful_tick_timestamp(Ok::<(), &str>(()), 123), Some(123));
-        assert_eq!(successful_tick_timestamp(Err::<(), _>("tick failed"), 123), None);
+        assert_eq!(
+            successful_tick_timestamp(Ok::<(), &str>(()), 123),
+            Some(123)
+        );
+        assert_eq!(
+            successful_tick_timestamp(Err::<(), _>("tick failed"), 123),
+            None
+        );
     }
 }

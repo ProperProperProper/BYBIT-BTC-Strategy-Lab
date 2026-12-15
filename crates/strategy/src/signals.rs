@@ -42,11 +42,18 @@ pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> 
     if entry_price <= 0.0 {
         return None;
     }
-    Some((EXIT_STOP_ATR * atr / entry_price, EXIT_TARGET_ATR * atr / entry_price))
+    Some((
+        EXIT_STOP_ATR * atr / entry_price,
+        EXIT_TARGET_ATR * atr / entry_price,
+    ))
 }
 
 /// Causal exit geometry for the registered all-out bracket hypotheses.
-pub fn hypothesis_exit_distances(entry_price: f64, bars: &[Bar], params: &StrategyParams) -> Option<(f64, f64)> {
+pub fn hypothesis_exit_distances(
+    entry_price: f64,
+    bars: &[Bar],
+    params: &StrategyParams,
+) -> Option<(f64, f64)> {
     let (stop, target) = atr_exit_distances(entry_price, bars)?;
     use crate::hypotheses::ExitModel::*;
     Some(match params.exit_model {
@@ -59,9 +66,17 @@ pub fn hypothesis_exit_distances(entry_price: f64, bars: &[Bar], params: &Strate
 /// This deliberately mirrors the measured profit-taking analysis: average the
 /// recent favorable 35-minute moves, use 70% of that move, and never read a
 /// forming candle or future price.
-pub fn market_adaptive_target(bars: &[Bar], base_target: f64, base_intervals: usize) -> (f64, usize) {
-    if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
-        return (profitable_active_tp_pct(target), base_intervals.clamp(2, 20));
+pub fn market_adaptive_target(
+    bars: &[Bar],
+    base_target: f64,
+    base_intervals: usize,
+) -> (f64, usize) {
+    if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars)
+    {
+        return (
+            profitable_active_tp_pct(target),
+            base_intervals.clamp(2, 20),
+        );
     }
     if bars.len() < 8 {
         return (base_target, base_intervals.clamp(2, 20));
@@ -137,15 +152,28 @@ pub fn hypothesis_entry(candles: &[Bar], i: usize, p: &StrategyParams) -> bool {
 
 /// Symmetric causal entry hypothesis. The short branch mirrors every long
 /// comparison and uses only bars through the completed signal candle `i`.
-pub fn hypothesis_entry_direction(candles: &[Bar], i: usize, p: &StrategyParams, direction: TradeDirection) -> bool {
+pub fn hypothesis_entry_direction(
+    candles: &[Bar],
+    i: usize,
+    p: &StrategyParams,
+    direction: TradeDirection,
+) -> bool {
     use crate::hypotheses::EntryFamily::*;
     if i < p.donchian_lookback.max(p.entry_ema_slow).max(20) {
         return false;
     }
     let prior = &candles[i - p.donchian_lookback..i];
     let breakout = match direction {
-        TradeDirection::Long => candles[i].close > prior.iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max),
-        TradeDirection::Short => candles[i].close < prior.iter().map(|b| b.low).fold(f64::INFINITY, f64::min),
+        TradeDirection::Long => {
+            candles[i].close
+                > prior
+                    .iter()
+                    .map(|b| b.high)
+                    .fold(f64::NEG_INFINITY, f64::max)
+        }
+        TradeDirection::Short => {
+            candles[i].close < prior.iter().map(|b| b.low).fold(f64::INFINITY, f64::min)
+        }
     };
     let avg_vol = candles[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.0;
     let volume = candles[i].volume >= p.volume_multiplier * p.min_rel_volume * avg_vol;
@@ -159,8 +187,12 @@ pub fn hypothesis_entry_direction(candles: &[Bar], i: usize, p: &StrategyParams,
                 && candles[i].close < candles[i - 1].close
         }
     };
-    let volatility =
-        (candles[i].high - candles[i].low) > candles[i - 20..i].iter().map(|b| b.high - b.low).sum::<f64>() / 20.0;
+    let volatility = (candles[i].high - candles[i].low)
+        > candles[i - 20..i]
+            .iter()
+            .map(|b| b.high - b.low)
+            .sum::<f64>()
+            / 20.0;
     match p.entry_family {
         Donchian => breakout,
         EmaMomentum => momentum,
@@ -198,11 +230,13 @@ pub fn hypothesis_entry_router_direction(
     base: &StrategyParams,
     direction: TradeDirection,
 ) -> Option<crate::hypotheses::EntryFamily> {
-    crate::hypotheses::FIVE_ENTRY_ROUTER_FAMILIES.into_iter().find(|family| {
-        let mut params = base.clone();
-        params.entry_family = *family;
-        hypothesis_entry_direction(candles, i, &params, direction)
-    })
+    crate::hypotheses::FIVE_ENTRY_ROUTER_FAMILIES
+        .into_iter()
+        .find(|family| {
+            let mut params = base.clone();
+            params.entry_family = *family;
+            hypothesis_entry_direction(candles, i, &params, direction)
+        })
 }
 
 /// Router-backed signal evaluation for the legacy/canonical paper path.
@@ -246,14 +280,24 @@ pub fn utc_to_us_eastern(ts: i64) -> Option<DateTime<FixedOffset>> {
     // and ends first Sunday in November at 02:00 local (06:00 UTC).
     let march_first = NaiveDate::from_ymd_opt(year, 3, 1)?.and_hms_opt(0, 0, 0)?;
     let march_first_weekday = march_first.weekday().num_days_from_sunday();
-    let second_sunday_day = if march_first_weekday == 0 { 8 } else { 1 + (7 - march_first_weekday) + 7 };
-    let dst_start_naive = NaiveDate::from_ymd_opt(year, 3, second_sunday_day)?.and_hms_opt(7, 0, 0)?;
+    let second_sunday_day = if march_first_weekday == 0 {
+        8
+    } else {
+        1 + (7 - march_first_weekday) + 7
+    };
+    let dst_start_naive =
+        NaiveDate::from_ymd_opt(year, 3, second_sunday_day)?.and_hms_opt(7, 0, 0)?;
     let dst_start = DateTime::<Utc>::from_naive_utc_and_offset(dst_start_naive, Utc).timestamp();
 
     let nov_first = NaiveDate::from_ymd_opt(year, 11, 1)?.and_hms_opt(0, 0, 0)?;
     let nov_first_weekday = nov_first.weekday().num_days_from_sunday();
-    let first_sunday_day = if nov_first_weekday == 0 { 1 } else { 1 + (7 - nov_first_weekday) };
-    let dst_end_naive = NaiveDate::from_ymd_opt(year, 11, first_sunday_day)?.and_hms_opt(6, 0, 0)?;
+    let first_sunday_day = if nov_first_weekday == 0 {
+        1
+    } else {
+        1 + (7 - nov_first_weekday)
+    };
+    let dst_end_naive =
+        NaiveDate::from_ymd_opt(year, 11, first_sunday_day)?.and_hms_opt(6, 0, 0)?;
     let dst_end = DateTime::<Utc>::from_naive_utc_and_offset(dst_end_naive, Utc).timestamp();
 
     let offset_seconds = if ts >= dst_start && ts < dst_end {
@@ -313,9 +357,15 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
 }
 
 /// Evaluates the strategy signal for the latest completed candle.
-pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyhow::Result<StrategySignal> {
+pub fn strategy_signal_latest(
+    candles: &[Bar],
+    params: &StrategyParams,
+) -> anyhow::Result<StrategySignal> {
     let signals = evaluate_signals(candles, params);
-    signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient candles for breakout strategy"))
+    signals
+        .into_iter()
+        .last()
+        .ok_or_else(|| anyhow::anyhow!("insufficient candles for breakout strategy"))
 }
 
 #[cfg(test)]
@@ -325,12 +375,22 @@ mod tests {
     #[test]
     fn five_entry_router_is_bounded_and_deterministic() {
         assert_eq!(crate::hypotheses::FIVE_ENTRY_ROUTER_FAMILIES.len(), 5);
-        assert!(!crate::hypotheses::FIVE_ENTRY_ROUTER_FAMILIES.contains(&crate::hypotheses::EntryFamily::EmaVolume));
+        assert!(
+            !crate::hypotheses::FIVE_ENTRY_ROUTER_FAMILIES
+                .contains(&crate::hypotheses::EntryFamily::EmaVolume)
+        );
 
         let bars: Vec<Bar> = (0..140)
             .map(|i| {
                 let close = 100.0 + i as f64 * 0.2;
-                Bar { ts: i, open: close - 0.1, high: close + 0.3, low: close - 0.2, close, volume: 1_000.0 }
+                Bar {
+                    ts: i,
+                    open: close - 0.1,
+                    high: close + 0.3,
+                    low: close - 0.2,
+                    close,
+                    volume: 1_000.0,
+                }
             })
             .collect();
         let params = StrategyParams::default();
@@ -345,14 +405,33 @@ mod tests {
         let bars: Vec<Bar> = (0..140)
             .map(|i| {
                 let close = 100.0 + i as f64 * 0.2;
-                Bar { ts: i, open: close - 0.1, high: close + 0.3, low: close - 0.2, close, volume: 1_000.0 }
+                Bar {
+                    ts: i,
+                    open: close - 0.1,
+                    high: close + 0.3,
+                    low: close - 0.2,
+                    close,
+                    volume: 1_000.0,
+                }
             })
             .collect();
         let signals = evaluate_router_signals(&bars, &StrategyParams::default());
         assert!(!signals.is_empty());
-        assert!(signals.iter().all(|signal| signal.entry_strategy.starts_with("ROUTER_")));
-        assert!(signals.iter().all(|signal| signal.long_signal && !signal.short_signal));
-        assert!(signals.windows(2).all(|pair| pair[0].bar_time < pair[1].bar_time));
+        assert!(
+            signals
+                .iter()
+                .all(|signal| signal.entry_strategy.starts_with("ROUTER_"))
+        );
+        assert!(
+            signals
+                .iter()
+                .all(|signal| signal.long_signal && !signal.short_signal)
+        );
+        assert!(
+            signals
+                .windows(2)
+                .all(|pair| pair[0].bar_time < pair[1].bar_time)
+        );
     }
 
     #[test]
@@ -360,15 +439,29 @@ mod tests {
         let mut bars: Vec<Bar> = (0..140)
             .map(|i| {
                 let close = 200.0 - i as f64 * 0.2;
-                Bar { ts: i, open: close + 0.1, high: close + 0.2, low: close - 0.3, close, volume: 1_000.0 }
+                Bar {
+                    ts: i,
+                    open: close + 0.1,
+                    high: close + 0.2,
+                    low: close - 0.3,
+                    close,
+                    volume: 1_000.0,
+                }
             })
             .collect();
-        let params = StrategyParams { direction: TradeDirection::Short, ..StrategyParams::default() };
-        let selected = hypothesis_entry_router_direction(&bars, 100, &params, TradeDirection::Short);
+        let params = StrategyParams {
+            direction: TradeDirection::Short,
+            ..StrategyParams::default()
+        };
+        let selected =
+            hypothesis_entry_router_direction(&bars, 100, &params, TradeDirection::Short);
         assert_eq!(selected, Some(crate::hypotheses::EntryFamily::EmaMomentum));
         let before = hypothesis_entry_router_direction(&bars, 100, &params, TradeDirection::Short);
         bars[101].close = 1_000_000.0;
-        assert_eq!(before, hypothesis_entry_router_direction(&bars, 100, &params, TradeDirection::Short));
+        assert_eq!(
+            before,
+            hypothesis_entry_router_direction(&bars, 100, &params, TradeDirection::Short)
+        );
     }
 
     #[test]
@@ -376,7 +469,14 @@ mod tests {
         let falling: Vec<Bar> = (0..120)
             .map(|i| {
                 let close = 220.0 - 2.0 * i as f64;
-                Bar { ts: i, open: close, high: close + 0.5, low: close - 1.5, close, volume: 1.0 }
+                Bar {
+                    ts: i,
+                    open: close,
+                    high: close + 0.5,
+                    low: close - 1.5,
+                    close,
+                    volume: 1.0,
+                }
             })
             .collect();
         let short_params = StrategyParams {
@@ -398,37 +498,97 @@ mod tests {
 
     #[test]
     fn zero_and_low_volume_or_flat_candles_do_not_trigger_buys() {
-        let params = StrategyParams { ..StrategyParams::default() };
+        let params = StrategyParams {
+            ..StrategyParams::default()
+        };
         let mut bars: Vec<Bar> = (0..10)
             .map(|i| {
                 let base = 100.0 + (i % 3) as f64;
-                Bar { ts: i * 60, open: base, high: base + 1.5, low: base - 0.5, close: base + 0.5, volume: 1000.0 }
+                Bar {
+                    ts: i * 60,
+                    open: base,
+                    high: base + 1.5,
+                    low: base - 0.5,
+                    close: base + 0.5,
+                    volume: 1000.0,
+                }
             })
             .collect();
         // Zero-volume crossover bar must be rejected
-        bars.push(Bar { ts: 600, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 0.0 });
+        bars.push(Bar {
+            ts: 600,
+            open: 102.0,
+            high: 103.0,
+            low: 101.5,
+            close: 102.5,
+            volume: 0.0,
+        });
         // Positive low-volume bars are still valid data; volume is not an entry gate.
-        bars.push(Bar { ts: 660, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 50.0 });
+        bars.push(Bar {
+            ts: 660,
+            open: 102.0,
+            high: 103.0,
+            low: 101.5,
+            close: 102.5,
+            volume: 50.0,
+        });
         // Flat doji crossover bar must be rejected even with volume
-        bars.push(Bar { ts: 720, open: 102.0, high: 102.5, low: 101.5, close: 102.0, volume: 1000.0 });
+        bars.push(Bar {
+            ts: 720,
+            open: 102.0,
+            high: 102.5,
+            low: 101.5,
+            close: 102.0,
+            volume: 1000.0,
+        });
 
         let signals = evaluate_signals(&bars, &params);
-        assert!(signals.iter().find(|s| s.bar_time == 600).is_none_or(|s| !s.long_signal));
-        assert!(signals.iter().find(|s| s.bar_time == 720).is_none_or(|s| !s.long_signal));
+        assert!(
+            signals
+                .iter()
+                .find(|s| s.bar_time == 600)
+                .is_none_or(|s| !s.long_signal)
+        );
+        assert!(
+            signals
+                .iter()
+                .find(|s| s.bar_time == 720)
+                .is_none_or(|s| !s.long_signal)
+        );
     }
 
     #[test]
     fn long_entry_is_causal_donchian_45_with_ema_8_over_89() {
         let mut bars: Vec<Bar> = (0..100)
-            .map(|i| Bar { ts: i, open: 100.0, high: 100.5, low: 99.5, close: 100.0, volume: 1_000.0 })
+            .map(|i| Bar {
+                ts: i,
+                open: 100.0,
+                high: 100.5,
+                low: 99.5,
+                close: 100.0,
+                volume: 1_000.0,
+            })
             .collect();
         bars.extend((100..140).map(|i| {
             let close = 101.0 + (i - 100) as f64 * 0.25;
-            Bar { ts: i, open: close - 0.1, high: close + 0.1, low: close - 0.2, close, volume: 1_000.0 }
+            Bar {
+                ts: i,
+                open: close - 0.1,
+                high: close + 0.1,
+                low: close - 0.2,
+                close,
+                volume: 1_000.0,
+            }
         }));
         let signals = evaluate_signals(&bars, &StrategyParams::default());
-        let signal = signals.iter().find(|s| s.bar_time == 100).expect("signal candle present");
-        assert!(signal.long_signal, "close should break the prior 45-bar high with EMA 8 above EMA 89");
+        let signal = signals
+            .iter()
+            .find(|s| s.bar_time == 100)
+            .expect("signal candle present");
+        assert!(
+            signal.long_signal,
+            "close should break the prior 45-bar high with EMA 8 above EMA 89"
+        );
         assert_eq!(signal.entry_strategy, "DonchianEma");
     }
 
@@ -437,7 +597,14 @@ mod tests {
         let bars: Vec<Bar> = (0..160)
             .map(|i| {
                 let close = 100.0 + i as f64 * 0.1;
-                Bar { ts: i, open: close - 0.05, high: close + 0.1, low: close - 0.1, close, volume: 1_000.0 }
+                Bar {
+                    ts: i,
+                    open: close - 0.05,
+                    high: close + 0.1,
+                    low: close - 0.1,
+                    close,
+                    volume: 1_000.0,
+                }
             })
             .collect();
         let altered = StrategyParams {
@@ -455,7 +622,14 @@ mod tests {
     #[test]
     fn adaptive_stop_uses_recent_adverse_move_and_respects_ceiling() {
         let bars: Vec<Bar> = (0..12)
-            .map(|i| Bar { ts: i, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1_000.0 })
+            .map(|i| Bar {
+                ts: i,
+                open: 100.0,
+                high: 101.0,
+                low: 99.0,
+                close: 100.0,
+                volume: 1_000.0,
+            })
             .collect();
         let stop = market_adaptive_stop(&bars, 0.05);
         assert!((stop - 0.015).abs() < 1e-9);
@@ -465,7 +639,14 @@ mod tests {
     #[test]
     fn adaptive_target_uses_entry_cap_without_self_ratchet() {
         let strong_bars: Vec<Bar> = (0..12)
-            .map(|i| Bar { ts: i, open: 100.0, high: 102.0, low: 99.5, close: 101.0, volume: 1_000.0 })
+            .map(|i| Bar {
+                ts: i,
+                open: 100.0,
+                high: 102.0,
+                low: 99.5,
+                close: 101.0,
+                volume: 1_000.0,
+            })
             .collect();
         let (target, intervals) = market_adaptive_target(&strong_bars, 0.03, 4);
         assert!((target - 0.014).abs() < 1e-9);
@@ -475,7 +656,14 @@ mod tests {
         // passing the prior adaptive result as the cap would incorrectly make
         // this permanently non-increasing.
         let stronger_bars: Vec<Bar> = (0..12)
-            .map(|i| Bar { ts: i, open: 100.0, high: 103.0, low: 99.5, close: 102.0, volume: 1_000.0 })
+            .map(|i| Bar {
+                ts: i,
+                open: 100.0,
+                high: 103.0,
+                low: 99.5,
+                close: 102.0,
+                volume: 1_000.0,
+            })
             .collect();
         let (stronger_target, _) = market_adaptive_target(&stronger_bars, 0.03, 4);
         assert!(stronger_target > target);
@@ -512,12 +700,34 @@ mod tests {
         let mut bars: Vec<Bar> = (0..140)
             .map(|i| {
                 let base = 100.0 + (i.min(138) as f64) * 0.02;
-                Bar { ts: i, open: base, high: base + 1.0, low: base - 0.2, close: base + 0.8, volume: 100.0 }
+                Bar {
+                    ts: i,
+                    open: base,
+                    high: base + 1.0,
+                    low: base - 0.2,
+                    close: base + 0.8,
+                    volume: 100.0,
+                }
             })
             .collect();
-        bars[139] = Bar { ts: 139, open: 103.0, high: 106.0, low: 102.8, close: 105.5, volume: 100.0 };
-        let low = StrategyParams { min_rel_volume: 0.1, volume_multiplier: 0.9, ..StrategyParams::default() };
-        let high = StrategyParams { min_rel_volume: 2.0, volume_multiplier: 1.5, ..StrategyParams::default() };
+        bars[139] = Bar {
+            ts: 139,
+            open: 103.0,
+            high: 106.0,
+            low: 102.8,
+            close: 105.5,
+            volume: 100.0,
+        };
+        let low = StrategyParams {
+            min_rel_volume: 0.1,
+            volume_multiplier: 0.9,
+            ..StrategyParams::default()
+        };
+        let high = StrategyParams {
+            min_rel_volume: 2.0,
+            volume_multiplier: 1.5,
+            ..StrategyParams::default()
+        };
         let low_signals = evaluate_signals(&bars, &low);
         let high_signals = evaluate_signals(&bars, &high);
         assert!(

@@ -11,7 +11,10 @@ use std::sync::Mutex;
 use tr_core::{AssetClass, Bar, Timeframe};
 
 use crate::bybit::{BYBIT_SYMBOL, BybitClient, BybitWsEvent, PRODUCTION_STRATEGY_TIMEFRAME};
-use crate::{BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, clip};
+use crate::{
+    BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit,
+    YieldCurves, clip,
+};
 
 pub const DEFAULT_BTC_WATCHLIST: [&str; 1] = [BYBIT_SYMBOL];
 
@@ -20,8 +23,15 @@ fn project_runtime_dir() -> PathBuf {
 }
 
 fn is_bybit_btc_symbol(symbol: &str) -> bool {
-    let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
-    matches!(compact.as_str(), "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDTCURNCY" | "BTCUSD")
+    let compact: String = symbol
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    matches!(
+        compact.as_str(),
+        "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDTCURNCY" | "BTCUSD"
+    )
 }
 
 /// BTC paper data has one production timeframe.  Enforce it at the provider
@@ -72,10 +82,19 @@ impl Markets {
         out.dedup_by_key(|bar| bar.ts);
         ensure!(!out.is_empty(), "Bybit returned no completed 1m candles");
         for pair in out.windows(2) {
-            ensure!(pair[1].ts - pair[0].ts == 60, "Bybit 1m candle gap: {} to {}", pair[0].ts, pair[1].ts);
+            ensure!(
+                pair[1].ts - pair[0].ts == 60,
+                "Bybit 1m candle gap: {} to {}",
+                pair[0].ts,
+                pair[1].ts
+            );
         }
         let latest = out.last().expect("checked non-empty").ts;
-        ensure!(cutoff - latest <= 180, "Bybit 1m candles are stale by {} seconds", cutoff - latest);
+        ensure!(
+            cutoff - latest <= 180,
+            "Bybit 1m candles are stale by {} seconds",
+            cutoff - latest
+        );
         Ok(out)
     }
 
@@ -92,7 +111,9 @@ impl Markets {
             while end_index < completed.len() && completed[end_index].ts < end {
                 end_index += 1;
             }
-            if end_index - index == expected && completed[index].ts == start && completed[end_index - 1].ts == end - 60
+            if end_index - index == expected
+                && completed[index].ts == start
+                && completed[end_index - 1].ts == end - 60
             {
                 let bucket = &completed[index..end_index];
                 let mut aggregate = bucket[0];
@@ -107,7 +128,10 @@ impl Markets {
             }
             index = end_index.max(index + 1);
         }
-        ensure!(!out.is_empty(), "Bybit has no completed 35m strategy candles");
+        ensure!(
+            !out.is_empty(),
+            "Bybit has no completed 35m strategy candles"
+        );
         Ok(out)
     }
 }
@@ -118,13 +142,21 @@ impl MarketData for Markets {
         &self.name
     }
 
-    async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    async fn history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Bar>> {
         if !is_bybit_btc_symbol(symbol) {
             bail!("only Bybit BTCUSDT perpetual data is enabled")
         }
         let bars_1m = self.bybit.fetch_trailing_1m_candles().await?;
         self.cache_store(&bars_1m);
-        let bars_1m = end.map_or(bars_1m.clone(), |end_ts| bars_1m.into_iter().filter(|b| b.ts <= end_ts).collect());
+        let bars_1m = end.map_or(bars_1m.clone(), |end_ts| {
+            bars_1m.into_iter().filter(|b| b.ts <= end_ts).collect()
+        });
         let tf = btc_timeframe(tf);
         let candles = if tf == PRODUCTION_STRATEGY_TIMEFRAME {
             Self::production_candles(&bars_1m, chrono::Utc::now().timestamp())?
@@ -139,7 +171,13 @@ impl MarketData for Markets {
         let mut out = Vec::new();
         for symbol in symbols.iter().filter(|s| is_bybit_btc_symbol(s)) {
             let (last, prev_close) = self.bybit.fetch_24h_quote().await?;
-            out.push(Quote { symbol: symbol.clone(), last, prev_close, ts: now, spark: vec![prev_close, last] });
+            out.push(Quote {
+                symbol: symbol.clone(),
+                last,
+                prev_close,
+                ts: now,
+                spark: vec![prev_close, last],
+            });
         }
         Ok(out)
     }
@@ -164,7 +202,9 @@ impl MarketData for Markets {
                 match client.fetch_recent_1m_candles(1_440).await {
                     Ok(bars) if !bars.is_empty() => break bars,
                     Ok(_) => tracing::warn!("Bybit live-feed seed returned no candles; retrying"),
-                    Err(error) => tracing::warn!(%error, "Bybit live-feed seed unavailable; retrying"),
+                    Err(error) => {
+                        tracing::warn!(%error, "Bybit live-feed seed unavailable; retrying")
+                    }
                 }
                 tokio::time::sleep(seed_backoff).await;
                 seed_backoff = (seed_backoff * 2).min(std::time::Duration::from_secs(30));
@@ -172,7 +212,10 @@ impl MarketData for Markets {
             let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(128);
             let reader = client.clone();
             tokio::spawn(async move {
-                if let Err(error) = reader.run_public_websocket_persisted(cache_path, event_tx).await {
+                if let Err(error) = reader
+                    .run_public_websocket_persisted(cache_path, event_tx)
+                    .await
+                {
                     tracing::warn!(%error, "Bybit persisted live feed stopped");
                 }
             });
@@ -234,8 +277,11 @@ impl MarketData for Markets {
         if !is_bybit_btc_symbol(symbol) {
             bail!("only Bybit BTCUSDT perpetual data is enabled")
         }
-        let (bid, ask) =
-            self.bybit.best_bid_ask().await.ok_or_else(|| anyhow::anyhow!("waiting for Bybit BTCUSDT BBO"))?;
+        let (bid, ask) = self
+            .bybit
+            .best_bid_ask()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("waiting for Bybit BTCUSDT BBO"))?;
         Ok(OrderBook {
             symbol: BYBIT_SYMBOL.to_string(),
             bids: vec![(bid, 0.0)].into_iter().take(depth.max(1)).collect(),
@@ -273,7 +319,9 @@ mod tests {
 
     #[test]
     fn production_candles_exclude_forming_bucket() {
-        let bars: Vec<_> = (0..70).map(|i| Bar::new(35 * 60 + i * 60, 10.0, 11.0, 9.0, 10.5, 1.0)).collect();
+        let bars: Vec<_> = (0..70)
+            .map(|i| Bar::new(35 * 60 + i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .collect();
         let candles = Markets::production_candles(&bars, 35 * 60 + 70 * 60 + 1).unwrap();
         assert_eq!(candles.len(), 2);
         assert_eq!(candles[0].ts, 35 * 60);
@@ -282,7 +330,9 @@ mod tests {
 
     #[test]
     fn production_candles_reject_gaps() {
-        let mut bars: Vec<_> = (0..35).map(|i| Bar::new(i * 60, 10.0, 11.0, 9.0, 10.5, 1.0)).collect();
+        let mut bars: Vec<_> = (0..35)
+            .map(|i| Bar::new(i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .collect();
         bars.remove(17);
         let error = Markets::production_candles(&bars, 35 * 60 + 1).unwrap_err();
         assert!(error.to_string().contains("gap"));
@@ -292,6 +342,10 @@ mod tests {
     fn runtime_is_portable_and_absolute() {
         let path = project_runtime_dir();
         assert!(path.is_absolute());
-        assert!(path.to_string_lossy().contains("Bybit BTC Unified Grid Trader") || path.ends_with(".runtime"));
+        assert!(
+            path.to_string_lossy()
+                .contains("Bybit BTC Unified Grid Trader")
+                || path.ends_with(".runtime")
+        );
     }
 }
