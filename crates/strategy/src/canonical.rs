@@ -113,6 +113,7 @@ pub fn replay(
     }
     if candles.windows(2).any(|window| {
         window[1].ts <= window[0].ts
+            || window[1].ts - window[0].ts != 35 * 60
             || !window.iter().all(|bar| {
                 bar.open.is_finite()
                     && bar.high.is_finite()
@@ -248,6 +249,28 @@ mod tests {
         assert_eq!(a.final_state_hash, z.final_state_hash);
         assert_eq!(a.event_hash, event_hash(&a.events));
         assert_eq!(a.final_state_hash, final_state_hash(&a.final_state));
+    }
+
+    #[test]
+    fn replay_rejects_non_thirty_five_minute_cadence() {
+        let mut b = bars();
+        b[1].ts = b[0].ts + 60;
+        let err = replay(
+            "BTCUSDT",
+            &b,
+            StrategySpec::AlternativeGrid(AlternativeGridParams::default()),
+            1000.0,
+            0.95,
+            2.0,
+            0.0006,
+            ReplayRange {
+                score_start: 1,
+                score_end: b.len(),
+                activation_ts: None,
+            },
+        )
+        .expect_err("canonical replay must reject non-35m candles");
+        assert!(err.contains("35-minute"));
     }
     #[test]
     fn activation_removes_historical_events() {
