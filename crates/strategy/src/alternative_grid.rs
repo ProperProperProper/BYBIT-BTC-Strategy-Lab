@@ -56,6 +56,14 @@ pub enum AlternativeEntry {
         min_range_atr: f64,
         min_close_change_pct: f64,
     },
+    /// Causal normalized EMA-spread expression:
+    /// `(ema(fast_period) - ema(slow_period)) / atr(atr_period) > threshold`.
+    CustomExpression {
+        fast_period: usize,
+        slow_period: usize,
+        atr_period: usize,
+        threshold: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -522,6 +530,7 @@ impl AlternativeGridParams {
                 AlternativeEntry::Breakout { .. } => "breakout",
                 AlternativeEntry::EmaSlope { .. } => "ema_slope",
                 AlternativeEntry::VolatilityExpansion { .. } => "volatility_expansion",
+                AlternativeEntry::CustomExpression { .. } => "custom_expression",
                 AlternativeEntry::EmaCross { .. } => "legacy_cross",
             };
             scenarios.insert(scenario);
@@ -548,6 +557,12 @@ impl AlternativeGridParams {
                     ..
                 } => ema_period + slope_bars + 1,
                 AlternativeEntry::VolatilityExpansion { atr_period, .. } => atr_period + 1,
+                AlternativeEntry::CustomExpression {
+                    fast_period,
+                    slow_period,
+                    atr_period,
+                    ..
+                } => fast_period.max(slow_period).max(atr_period) + 2,
             })
             .max()
             .unwrap_or(0);
@@ -922,7 +937,8 @@ fn run_alternative_grid_replay_range(
         .entries
         .iter()
         .map(|entry| match *entry {
-            AlternativeEntry::VolatilityExpansion { atr_period, .. } => {
+            AlternativeEntry::VolatilityExpansion { atr_period, .. }
+            | AlternativeEntry::CustomExpression { atr_period, .. } => {
                 Some(atr_series(candles, atr_period))
             }
             _ => None,
@@ -1602,6 +1618,23 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
                 );
             }
         }
+        AlternativeEntry::CustomExpression {
+            fast_period,
+            slow_period,
+            atr_period,
+            threshold,
+        } => {
+            if fast_period < 2
+                || slow_period <= fast_period
+                || atr_period < 2
+                || !threshold.is_finite()
+                || threshold <= 0.0
+            {
+                return Err(
+                    "custom-expression entry parameters are outside bounded ranges".into(),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -1823,14 +1856,16 @@ fn validate_range(name: &str, value: f64, bounds: (f64, f64)) -> Result<(), Stri
 
 fn entry_fast_period(entry: AlternativeEntry) -> Option<usize> {
     match entry {
-        AlternativeEntry::EmaCross { fast_period, .. } => Some(fast_period),
+        AlternativeEntry::EmaCross { fast_period, .. }
+        | AlternativeEntry::CustomExpression { fast_period, .. } => Some(fast_period),
         _ => None,
     }
 }
 
 fn entry_slow_period(entry: AlternativeEntry) -> Option<usize> {
     match entry {
-        AlternativeEntry::EmaCross { slow_period, .. } => Some(slow_period),
+        AlternativeEntry::EmaCross { slow_period, .. }
+        | AlternativeEntry::CustomExpression { slow_period, .. } => Some(slow_period),
         AlternativeEntry::EmaSlope { ema_period, .. } => Some(ema_period),
         AlternativeEntry::Breakout { .. } => None,
         AlternativeEntry::VolatilityExpansion { .. } => None,
@@ -1889,6 +1924,21 @@ fn entry_signal(
                 && bar.high - bar.low >= prior_atr * min_range_atr
                 && bar.close / candles[i - 1].close - 1.0 >= min_close_change_pct
         }
+        AlternativeEntry::CustomExpression {
+            fast_period,
+            slow_period,
+            atr_period,
+            threshold,
+        } => {
+            if i < fast_period.max(slow_period).max(atr_period) {
+                return false;
+            }
+            let (Some(fast), Some(slow), Some(atrs)) = (fast, slow, volatility_atrs) else {
+                return false;
+            };
+            let atr = atrs[i];
+            atr.is_finite() && atr > 0.0 && (fast[i] - slow[i]) / atr > threshold
+        }
     }
 }
 
@@ -1899,7 +1949,8 @@ pub fn alternative_entry_signal_at(entry: AlternativeEntry, i: usize, candles: &
     let fast = entry_fast_period(entry).map(|period| ema_series(&closes, period));
     let slow = entry_slow_period(entry).map(|period| ema_series(&closes, period));
     let volatility_atrs = match entry {
-        AlternativeEntry::VolatilityExpansion { atr_period, .. } => {
+        AlternativeEntry::VolatilityExpansion { atr_period, .. }
+        | AlternativeEntry::CustomExpression { atr_period, .. } => {
             Some(atr_series(candles, atr_period))
         }
         _ => None,
@@ -3140,5 +3191,73 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn custom_expression_fires_causally_and_validates_for_promotion() {
+        let custom = AlternativeEntry::CustomExpression {
+            fast_period: 3,
+            slow_period: 8,
+            atr_period: 5,
+            threshold: 0.5,
+        };
+
+        let mut candidate = AlternativeGridParams::default();
+        candidate.entries = vec![
+            custom,
+            AlternativeEntry::Breakout {
+                lookback: 12,
+                buffer_pct: 0.001,
+            },
+            AlternativeEntry::EmaSlope {
+                ema_period: 21,
+                slope_bars: 4,
+                min_slope_pct: 0.001,
+            },
+        ];
+        assert!(candidate.validate_for_promotion().is_ok());
+        assert_eq!(candidate.minimum_history(), 27);
+
+        let mut bars = Vec::new();
+        for i in 0..12 {
+            let close = 100.0 + i as f64 * 0.1;
+            bars.push(Bar {
+                ts: i as i64 * 60_000,
+                open: close - 0.1,
+                high: close + 0.5,
+                low: close - 0.5,
+                close,
+                volume: 100.0,
+            });
+        }
+        // Strong upward impulse so fast EMA pulls well above slow EMA relative to ATR.
+        for i in 12..18 {
+            let close = 101.2 + (i - 11) as f64 * 2.5;
+            bars.push(Bar {
+                ts: i as i64 * 60_000,
+                open: close - 1.0,
+                high: close + 0.5,
+                low: close - 1.2,
+                close,
+                volume: 100.0,
+            });
+        }
+
+        // Before minimum period (index < 8), must not fire.
+        assert!(!alternative_entry_signal_at(custom, 4, &bars));
+
+        let signal_idx = (8..bars.len())
+            .find(|&i| alternative_entry_signal_at(custom, i, &bars))
+            .expect("CustomExpression should fire on strong upward impulse");
+
+        // Causality: mutating future bars after signal_idx must not change signal at signal_idx.
+        let mut mutated = bars.clone();
+        for b in &mut mutated[signal_idx + 1..] {
+            b.open = 1.0;
+            b.high = 1.0;
+            b.low = 1.0;
+            b.close = 1.0;
+        }
+        assert!(alternative_entry_signal_at(custom, signal_idx, &mutated));
     }
 }

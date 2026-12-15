@@ -242,6 +242,20 @@ pub fn run_staged_research(
     config: StagedResearchConfig,
     bounds: RandomizedResearchBounds,
 ) -> Result<StagedResearchReport, String> {
+    run_staged_research_with_seed_winner(symbol, candles, config, bounds, None)
+}
+
+/// Runs independent entry and exit/ratchet searches, then complete
+/// combinations, optionally seeding Stage 1 and Stage 2 with a validated
+/// `previous_winner` and bounded local mutations around it.
+pub fn run_staged_research_with_seed_winner(
+    symbol: &str,
+    candles: &[Bar],
+    config: StagedResearchConfig,
+    bounds: RandomizedResearchBounds,
+    previous_winner: Option<&AlternativeGridParams>,
+) -> Result<StagedResearchReport, String> {
+    let valid_winner = previous_winner.filter(|winner| winner.validate_for_promotion().is_ok());
     let config = config.validate()?;
     let window = exact_trailing_five_day_35m(candles)?;
     if window.len() != RESEARCH_WINDOW_35M_CANDLE_COUNT {
@@ -259,7 +273,7 @@ pub fn run_staged_research(
     let base = AlternativeGridParams::default();
 
     let stage1_seed = deterministic_seed ^ 0x454E_5452_595F_0001;
-    let stage1_pool = entry_only_pool(config, stage_bounds, base, stage1_seed)?;
+    let stage1_pool = entry_only_pool(config, stage_bounds, base, stage1_seed, valid_winner)?;
     let stage1 = evaluate_stage(
         symbol,
         &window,
@@ -276,6 +290,11 @@ pub fn run_staged_research(
 
     let stage2_seed = deterministic_seed ^ 0x4558_4954_0000_0002;
     let mut stage2_pool = Vec::new();
+    if let (Some(winner), Some(parent)) = (valid_winner, entry_finalists.first()) {
+        for params in seed_exit_grid_mutations(winner, stage_bounds) {
+            stage2_pool.push((params, vec![parent.candidate_id.clone()]));
+        }
+    }
     for (parent_index, parent) in entry_finalists.iter().enumerate() {
         let exit_config = RandomizedResearchConfig {
             seed: stage2_seed ^ parent_index as u64,
@@ -505,6 +524,7 @@ fn entry_only_pool(
     bounds: RandomizedResearchBounds,
     base: AlternativeGridParams,
     seed: u64,
+    previous_winner: Option<&AlternativeGridParams>,
 ) -> Result<Vec<(AlternativeGridParams, Vec<String>)>, String> {
     let sampled = sample_randomized_candidates(
         RandomizedResearchConfig {
@@ -519,6 +539,20 @@ fn entry_only_pool(
     )?;
     let mut seen = HashSet::new();
     let mut pool = Vec::new();
+    if let Some(winner) = previous_winner {
+        for entries in seed_entry_mutations(&winner.entries, bounds) {
+            let params = AlternativeGridParams {
+                entries,
+                allocation: winner.allocation,
+                ..base.clone()
+            };
+            let key = serde_json::to_string(&(params.entries.clone(), params.allocation))
+                .map_err(|error| error.to_string())?;
+            if seen.insert(key) {
+                pool.push((params, Vec::new()));
+            }
+        }
+    }
     for candidate in sampled {
         let params = AlternativeGridParams {
             entries: candidate.entries.clone(),
@@ -535,6 +569,123 @@ fn entry_only_pool(
         return Err("entry stage produced no valid candidates".into());
     }
     Ok(pool)
+}
+
+fn seed_entry_mutations(
+    entries: &[crate::alternative_grid::AlternativeEntry],
+    bounds: RandomizedResearchBounds,
+) -> Vec<Vec<crate::alternative_grid::AlternativeEntry>> {
+    use crate::alternative_grid::AlternativeEntry;
+
+    let mut variants = vec![entries.to_vec()];
+    let Some(entry) = entries.first().copied() else {
+        return variants;
+    };
+    match entry {
+        AlternativeEntry::Breakout {
+            lookback,
+            buffer_pct,
+        } => {
+            for delta in [-2_isize, 2] {
+                let lb = (lookback as isize + delta)
+                    .clamp(bounds.breakout_lookback.0 as isize, bounds.breakout_lookback.1 as isize)
+                    as usize;
+                variants.push(vec![AlternativeEntry::Breakout {
+                    lookback: lb,
+                    buffer_pct,
+                }]);
+            }
+            for factor in [0.85_f64, 1.15] {
+                let buf = (buffer_pct * factor)
+                    .clamp(bounds.breakout_buffer_pct.0, bounds.breakout_buffer_pct.1);
+                variants.push(vec![AlternativeEntry::Breakout {
+                    lookback,
+                    buffer_pct: buf,
+                }]);
+            }
+        }
+        AlternativeEntry::EmaSlope {
+            ema_period,
+            slope_bars,
+            min_slope_pct,
+        } => {
+            for delta in [-3_isize, 3] {
+                let ep = (ema_period as isize + delta)
+                    .clamp(bounds.slope_ema_period.0 as isize, bounds.slope_ema_period.1 as isize)
+                    as usize;
+                variants.push(vec![AlternativeEntry::EmaSlope {
+                    ema_period: ep,
+                    slope_bars,
+                    min_slope_pct,
+                }]);
+            }
+        }
+        AlternativeEntry::VolatilityExpansion {
+            atr_period,
+            min_range_atr,
+            min_close_change_pct,
+        } => {
+            for delta in [-2_isize, 2] {
+                let ap = (atr_period as isize + delta)
+                    .clamp(bounds.atr_period.0 as isize, bounds.atr_period.1 as isize)
+                    as usize;
+                variants.push(vec![AlternativeEntry::VolatilityExpansion {
+                    atr_period: ap,
+                    min_range_atr,
+                    min_close_change_pct,
+                }]);
+            }
+        }
+        AlternativeEntry::CustomExpression {
+            fast_period,
+            slow_period,
+            atr_period,
+            threshold,
+        } => {
+            for delta in [-2_isize, 2] {
+                let ap = (atr_period as isize + delta)
+                    .clamp(bounds.atr_period.0 as isize, bounds.atr_period.1 as isize)
+                    as usize;
+                variants.push(vec![AlternativeEntry::CustomExpression {
+                    fast_period,
+                    slow_period,
+                    atr_period: ap,
+                    threshold,
+                }]);
+            }
+        }
+        AlternativeEntry::EmaCross { .. } => {}
+    }
+    variants
+}
+
+fn seed_exit_grid_mutations(
+    winner: &AlternativeGridParams,
+    bounds: RandomizedResearchBounds,
+) -> Vec<AlternativeGridParams> {
+    let mut variants = vec![winner.clone()];
+    for delta in [-1_isize, 1] {
+        let mut mutated = winner.clone();
+        mutated.levels = (winner.levels as isize + delta)
+            .clamp(bounds.grid_levels.0 as isize, bounds.grid_levels.1 as isize)
+            as usize;
+        if mutated.validate_for_promotion().is_ok() {
+            variants.push(mutated);
+        }
+    }
+    for delta in [-2_isize, 2] {
+        let mut mutated = winner.clone();
+        mutated.safety_ema_fast = (winner.safety_ema_fast as isize + delta)
+            .clamp(bounds.ema_fast.0 as isize, bounds.ema_fast.1 as isize)
+            as usize;
+        mutated.safety_ema_slow = (winner.safety_ema_slow as isize + delta)
+            .clamp(bounds.ema_slow.0 as isize, bounds.ema_slow.1 as isize)
+            as usize;
+        if mutated.validate_for_promotion().is_ok() {
+            variants.push(mutated);
+        }
+    }
+    variants
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -725,6 +876,7 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
         Some(AlternativeEntry::Breakout { .. }) => "breakout",
         Some(AlternativeEntry::EmaSlope { .. }) => "ema_slope",
         Some(AlternativeEntry::VolatilityExpansion { .. }) => "volatility_expansion",
+        Some(AlternativeEntry::CustomExpression { .. }) => "custom_expression",
         Some(AlternativeEntry::EmaCross { .. }) => "ema_cross",
         None => "empty",
     }
@@ -2132,6 +2284,64 @@ mod tests {
         assert_eq!(
             rank_with_regimes(&multi_regime, &single_regime, &bar_regimes, 4),
             std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn seed_winner_is_included_in_stage1_and_stage2() {
+        let candles = synthetic_five_days();
+        let config = test_config();
+        let bounds = RandomizedResearchBounds::default();
+        let winner = sample_randomized_candidates(
+            RandomizedResearchConfig {
+                seed: 99,
+                candidate_count: 1,
+                capital: config.capital,
+                allocation: config.allocation,
+                slippage_bps: config.slippage_bps,
+                commission: config.commission,
+            },
+            bounds,
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+        winner.validate_for_promotion().unwrap();
+
+        let report = run_staged_research_with_seed_winner(
+            "BTCUSDT",
+            &candles,
+            config,
+            bounds,
+            Some(&winner),
+        )
+        .unwrap();
+
+        let stage1 = report
+            .stages
+            .iter()
+            .find(|stage| stage.stage == ResearchStageKind::EntryFinalists)
+            .expect("stage 1 report");
+        assert!(
+            stage1
+                .candidates
+                .iter()
+                .any(|candidate| candidate.params.entries == winner.entries),
+            "Stage 1 must include previous_winner entries"
+        );
+
+        let stage2 = report
+            .stages
+            .iter()
+            .find(|stage| stage.stage == ResearchStageKind::ExitRatchetFinalists)
+            .expect("stage 2 report");
+        assert!(
+            stage2
+                .candidates
+                .iter()
+                .any(|candidate| candidate.params == winner),
+            "Stage 2 must include previous_winner"
         );
     }
 }

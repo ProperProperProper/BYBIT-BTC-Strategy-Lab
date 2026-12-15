@@ -2099,11 +2099,12 @@ impl PaperTradingBot {
                 std::fs::write(path, serde_json::to_vec_pretty(&evidence)?)?;
                 Ok(())
             };
-            let research = match crate::staged_research::run_staged_research(
+            let research = match crate::staged_research::run_staged_research_with_seed_winner(
                 symbol,
                 &candles,
                 staged_config,
                 crate::randomized_research::RandomizedResearchBounds::default(),
+                self.active_alternative_params.as_ref(),
             ) {
                 Ok(candidate) => candidate,
                 Err(error) => {

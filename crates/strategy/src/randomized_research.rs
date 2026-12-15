@@ -617,6 +617,9 @@ fn sample_candidate(
             crate::alternative_grid::AlternativeEntry::VolatilityExpansion { .. } => {
                 "volatility_expansion"
             }
+            crate::alternative_grid::AlternativeEntry::CustomExpression { .. } => {
+                "custom_expression"
+            }
             crate::alternative_grid::AlternativeEntry::EmaCross { .. } => "legacy_cross",
         };
         if entries.len() + 1 == entry_count && scenarios.len() < 2 && scenarios.contains(scenario) {
@@ -732,7 +735,7 @@ fn sample_non_cross_entry(
     rng: &mut SplitMix64,
     bounds: RandomizedResearchBounds,
 ) -> AlternativeEntry {
-    match rng.usize(0, 2) {
+    match rng.usize(0, 3) {
         0 => AlternativeEntry::Breakout {
             lookback: rng.usize(bounds.breakout_lookback.0, bounds.breakout_lookback.1),
             buffer_pct: rng.f64(bounds.breakout_buffer_pct.0, bounds.breakout_buffer_pct.1),
@@ -742,11 +745,20 @@ fn sample_non_cross_entry(
             slope_bars: rng.usize(bounds.slope_bars.0, bounds.slope_bars.1),
             min_slope_pct: rng.f64(bounds.slope_min_pct.0, bounds.slope_min_pct.1),
         },
-        _ => AlternativeEntry::VolatilityExpansion {
+        2 => AlternativeEntry::VolatilityExpansion {
             atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
             min_range_atr: rng.f64(1.0, 3.0),
             min_close_change_pct: rng.f64(0.0, 0.01),
         },
+        _ => {
+            let fast_period = rng.usize(3, 12);
+            AlternativeEntry::CustomExpression {
+                fast_period,
+                slow_period: rng.usize(fast_period + 4, 36),
+                atr_period: rng.usize(7, 28),
+                threshold: rng.f64(0.25, 2.0),
+            }
+        }
     }
 }
 
@@ -803,6 +815,7 @@ fn entry_family(entries: &[AlternativeEntry]) -> String {
             AlternativeEntry::Breakout { .. } => "breakout",
             AlternativeEntry::EmaSlope { .. } => "ema_slope",
             AlternativeEntry::VolatilityExpansion { .. } => "volatility_expansion",
+            AlternativeEntry::CustomExpression { .. } => "custom_expression",
         })
         .collect::<Vec<_>>()
         .join("+")
