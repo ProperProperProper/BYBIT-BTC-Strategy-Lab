@@ -435,8 +435,8 @@ impl BybitClient {
             anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
         })?;
         let query = "category=linear&symbol=BTCUSDT";
-        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         let response = self
             .http
             .get(format!("{}/v5/position/list?{}", self.base, query))
@@ -520,8 +520,8 @@ impl BybitClient {
             anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
         })?;
         let payload = serde_json::to_string(&body)?;
-        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         let response = self
             .http
             .post(format!("{}{}", self.base, path))
@@ -552,8 +552,8 @@ impl BybitClient {
         let creds = self.creds.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
         })?;
-        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         let response = self
             .http
             .get(format!("{}{endpoint}?{query}", self.base))
@@ -786,8 +786,8 @@ impl BybitClient {
             anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment")
         })?;
         let query = "accountType=UNIFIED";
-        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         self.rest_slot().await;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
         let value = self
             .http
             .get(format!("{}/v5/account/wallet-balance?{}", self.base, query))
@@ -1318,8 +1318,8 @@ impl BybitClient {
 
     /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.
     pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
         self.rest_slot().await;
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
