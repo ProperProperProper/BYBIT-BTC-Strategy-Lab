@@ -654,6 +654,73 @@ fn seed_entry_mutations(
                 }]);
             }
         }
+        AlternativeEntry::RsiPullback { period, oversold } => {
+            for delta in [-2_isize, 2] {
+                let p = (period as isize + delta).clamp(7, 21) as usize;
+                variants.push(vec![AlternativeEntry::RsiPullback {
+                    period: p,
+                    oversold,
+                }]);
+            }
+        }
+        AlternativeEntry::BollingerReclaim { period, std_mult } => {
+            for delta in [-2_isize, 2] {
+                let p = (period as isize + delta).clamp(14, 30) as usize;
+                variants.push(vec![AlternativeEntry::BollingerReclaim {
+                    period: p,
+                    std_mult,
+                }]);
+            }
+        }
+        AlternativeEntry::KeltnerReclaim { period, atr_mult } => {
+            for delta in [-2_isize, 2] {
+                let p = (period as isize + delta).clamp(14, 30) as usize;
+                variants.push(vec![AlternativeEntry::KeltnerReclaim {
+                    period: p,
+                    atr_mult,
+                }]);
+            }
+        }
+        AlternativeEntry::SupertrendFlip {
+            atr_period,
+            multiplier,
+        } => {
+            for delta in [-2_isize, 2] {
+                let ap = (atr_period as isize + delta).clamp(7, 21) as usize;
+                variants.push(vec![AlternativeEntry::SupertrendFlip {
+                    atr_period: ap,
+                    multiplier,
+                }]);
+            }
+        }
+        AlternativeEntry::AdxTrend { period, min_adx } => {
+            for delta in [-2_isize, 2] {
+                let p = (period as isize + delta).clamp(10, 21) as usize;
+                variants.push(vec![AlternativeEntry::AdxTrend { period: p, min_adx }]);
+            }
+        }
+        AlternativeEntry::MacdCross { fast, slow, signal } => {
+            for delta in [-1_isize, 1] {
+                let f = (fast as isize + delta).clamp(8, 14) as usize;
+                variants.push(vec![AlternativeEntry::MacdCross {
+                    fast: f,
+                    slow,
+                    signal,
+                }]);
+            }
+        }
+        AlternativeEntry::VwapReclaim { min_volume_mult } => {
+            for factor in [0.85_f64, 1.15] {
+                let m = (min_volume_mult * factor).clamp(0.8, 2.0);
+                variants.push(vec![AlternativeEntry::VwapReclaim { min_volume_mult: m }]);
+            }
+        }
+        AlternativeEntry::ObvBreakout { lookback } => {
+            for delta in [-4_isize, 4] {
+                let lb = (lookback as isize + delta).clamp(12, 48) as usize;
+                variants.push(vec![AlternativeEntry::ObvBreakout { lookback: lb }]);
+            }
+        }
         AlternativeEntry::EmaCross { .. } => {}
     }
     variants
@@ -877,6 +944,14 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
         Some(AlternativeEntry::EmaSlope { .. }) => "ema_slope",
         Some(AlternativeEntry::VolatilityExpansion { .. }) => "volatility_expansion",
         Some(AlternativeEntry::CustomExpression { .. }) => "custom_expression",
+        Some(AlternativeEntry::RsiPullback { .. }) => "rsi_pullback",
+        Some(AlternativeEntry::BollingerReclaim { .. }) => "bollinger_reclaim",
+        Some(AlternativeEntry::KeltnerReclaim { .. }) => "keltner_reclaim",
+        Some(AlternativeEntry::SupertrendFlip { .. }) => "supertrend_flip",
+        Some(AlternativeEntry::AdxTrend { .. }) => "adx_trend",
+        Some(AlternativeEntry::MacdCross { .. }) => "macd_cross",
+        Some(AlternativeEntry::VwapReclaim { .. }) => "vwap_reclaim",
+        Some(AlternativeEntry::ObvBreakout { .. }) => "obv_breakout",
         Some(AlternativeEntry::EmaCross { .. }) => "ema_cross",
         None => "empty",
     }
@@ -1014,10 +1089,15 @@ fn research_score_with_regimes(
     let campaigns = result.entry_campaign_count() as f64;
     let confidence = (campaigns / 20.0).clamp(0.0, 1.0).sqrt();
     let weak_evidence_penalty = ((20.0 - campaigns).max(0.0) / 20.0) * 2.0;
-    let drawdown_penalty = result.max_drawdown.max(0.0) * 0.75;
+    let drawdown_penalty = result.max_drawdown.max(0.0) * 1.25;
+    let calmar_bonus = if result.total_return_pct > 0.0 {
+        (result.total_return_pct / result.max_drawdown.max(1.0)).min(10.0) * 0.5
+    } else {
+        0.0
+    };
     let dispersion_bonus =
         regime_dispersion_score(&result.trades, bar_regimes, observed_regimes_count) * 1.5;
-    result.total_return_pct * confidence - drawdown_penalty - weak_evidence_penalty
+    result.total_return_pct * confidence + calmar_bonus - drawdown_penalty - weak_evidence_penalty
         + dispersion_bonus
 }
 

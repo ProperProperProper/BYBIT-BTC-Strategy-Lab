@@ -64,6 +64,26 @@ pub enum AlternativeEntry {
         atr_period: usize,
         threshold: f64,
     },
+    /// Causal RSI pullback/reclaim entry.
+    RsiPullback { period: usize, oversold: f64 },
+    /// Causal Bollinger lower-band reclaim entry.
+    BollingerReclaim { period: usize, std_mult: f64 },
+    /// Causal Keltner lower-band reclaim entry.
+    KeltnerReclaim { period: usize, atr_mult: f64 },
+    /// Causal Supertrend bullish flip entry.
+    SupertrendFlip { atr_period: usize, multiplier: f64 },
+    /// Causal ADX + DI trend continuation entry.
+    AdxTrend { period: usize, min_adx: f64 },
+    /// Causal MACD bullish signal-line cross entry.
+    MacdCross {
+        fast: usize,
+        slow: usize,
+        signal: usize,
+    },
+    /// Causal session-VWAP reclaim with volume confirmation.
+    VwapReclaim { min_volume_mult: f64 },
+    /// Causal OBV breakout over prior `lookback` bars.
+    ObvBreakout { lookback: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -537,6 +557,14 @@ impl AlternativeGridParams {
                 AlternativeEntry::EmaSlope { .. } => "ema_slope",
                 AlternativeEntry::VolatilityExpansion { .. } => "volatility_expansion",
                 AlternativeEntry::CustomExpression { .. } => "custom_expression",
+                AlternativeEntry::RsiPullback { .. } => "rsi_pullback",
+                AlternativeEntry::BollingerReclaim { .. } => "bollinger_reclaim",
+                AlternativeEntry::KeltnerReclaim { .. } => "keltner_reclaim",
+                AlternativeEntry::SupertrendFlip { .. } => "supertrend_flip",
+                AlternativeEntry::AdxTrend { .. } => "adx_trend",
+                AlternativeEntry::MacdCross { .. } => "macd_cross",
+                AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
+                AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
                 AlternativeEntry::EmaCross { .. } => "legacy_cross",
             };
             scenarios.insert(scenario);
@@ -569,6 +597,14 @@ impl AlternativeGridParams {
                     atr_period,
                     ..
                 } => fast_period.max(slow_period).max(atr_period) + 2,
+                AlternativeEntry::RsiPullback { period, .. } => period + 2,
+                AlternativeEntry::BollingerReclaim { period, .. }
+                | AlternativeEntry::KeltnerReclaim { period, .. } => period + 1,
+                AlternativeEntry::SupertrendFlip { atr_period, .. } => atr_period + 2,
+                AlternativeEntry::AdxTrend { period, .. } => period * 2 + 1,
+                AlternativeEntry::MacdCross { slow, signal, .. } => slow + signal + 2,
+                AlternativeEntry::VwapReclaim { .. } => 21,
+                AlternativeEntry::ObvBreakout { lookback } => lookback + 1,
             })
             .max()
             .unwrap_or(0);
@@ -1670,6 +1706,72 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
                 );
             }
         }
+        AlternativeEntry::RsiPullback { period, oversold } => {
+            if !(2..=64).contains(&period)
+                || !oversold.is_finite()
+                || !(5.0..=50.0).contains(&oversold)
+            {
+                return Err("RSI pullback entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::BollingerReclaim { period, std_mult } => {
+            if !(5..=128).contains(&period)
+                || !std_mult.is_finite()
+                || !(0.5..=4.0).contains(&std_mult)
+            {
+                return Err(
+                    "Bollinger reclaim entry parameters are outside bounded ranges".into(),
+                );
+            }
+        }
+        AlternativeEntry::KeltnerReclaim { period, atr_mult } => {
+            if !(5..=128).contains(&period)
+                || !atr_mult.is_finite()
+                || !(0.5..=4.0).contains(&atr_mult)
+            {
+                return Err("Keltner reclaim entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::SupertrendFlip {
+            atr_period,
+            multiplier,
+        } => {
+            if !(2..=64).contains(&atr_period)
+                || !multiplier.is_finite()
+                || !(0.5..=6.0).contains(&multiplier)
+            {
+                return Err("Supertrend flip entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::AdxTrend { period, min_adx } => {
+            if !(5..=64).contains(&period)
+                || !min_adx.is_finite()
+                || !(5.0..=60.0).contains(&min_adx)
+            {
+                return Err("ADX trend entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::MacdCross { fast, slow, signal } => {
+            if !(2..=64).contains(&fast)
+                || !(3..=128).contains(&slow)
+                || !(2..=64).contains(&signal)
+                || slow <= fast
+            {
+                return Err("MACD cross entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::VwapReclaim { min_volume_mult } => {
+            if !min_volume_mult.is_finite() || !(0.5..=5.0).contains(&min_volume_mult) {
+                return Err("VWAP reclaim entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::ObvBreakout { lookback } => {
+            if !(ALT_GRID_ENTRY_LOOKBACK_BOUNDS.0..=ALT_GRID_ENTRY_LOOKBACK_BOUNDS.1)
+                .contains(&lookback)
+            {
+                return Err("OBV breakout entry parameters are outside bounded ranges".into());
+            }
+        }
     }
     Ok(())
 }
@@ -1924,8 +2026,16 @@ fn entry_slow_period(entry: AlternativeEntry) -> Option<usize> {
         AlternativeEntry::EmaCross { slow_period, .. }
         | AlternativeEntry::CustomExpression { slow_period, .. } => Some(slow_period),
         AlternativeEntry::EmaSlope { ema_period, .. } => Some(ema_period),
-        AlternativeEntry::Breakout { .. } => None,
-        AlternativeEntry::VolatilityExpansion { .. } => None,
+        AlternativeEntry::Breakout { .. }
+        | AlternativeEntry::VolatilityExpansion { .. }
+        | AlternativeEntry::RsiPullback { .. }
+        | AlternativeEntry::BollingerReclaim { .. }
+        | AlternativeEntry::KeltnerReclaim { .. }
+        | AlternativeEntry::SupertrendFlip { .. }
+        | AlternativeEntry::AdxTrend { .. }
+        | AlternativeEntry::MacdCross { .. }
+        | AlternativeEntry::VwapReclaim { .. }
+        | AlternativeEntry::ObvBreakout { .. } => None,
     }
 }
 
@@ -1995,6 +2105,103 @@ fn entry_signal(
             };
             let atr = atrs[i];
             atr.is_finite() && atr > 0.0 && (fast[i] - slow[i]) / atr > threshold
+        }
+        AlternativeEntry::RsiPullback { period, oversold } => {
+            if i < period + 1 || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let r = tr_core::indicators::rsi(&closes, period);
+            let curr = r[i];
+            let prev = r[i - 1];
+            curr.is_finite()
+                && prev.is_finite()
+                && ((prev <= oversold && curr > oversold)
+                    || (curr <= oversold && candles[i].close > candles[i - 1].close))
+        }
+        AlternativeEntry::BollingerReclaim { period, std_mult } => {
+            if i < period || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let bands = tr_core::indicators::bollinger(&closes, period, std_mult);
+            bands.lower[i - 1].is_finite()
+                && bands.lower[i].is_finite()
+                && candles[i - 1].close <= bands.lower[i - 1]
+                && candles[i].close > bands.lower[i]
+        }
+        AlternativeEntry::KeltnerReclaim { period, atr_mult } => {
+            if i < period || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let bands = tr_core::indicators::keltner(&ohlcv, period, atr_mult, period);
+            bands.lower[i - 1].is_finite()
+                && bands.lower[i].is_finite()
+                && candles[i - 1].close <= bands.lower[i - 1]
+                && candles[i].close > bands.lower[i]
+        }
+        AlternativeEntry::SupertrendFlip {
+            atr_period,
+            multiplier,
+        } => {
+            if i < atr_period + 1 || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let st = tr_core::indicators::supertrend(&ohlcv, atr_period, multiplier);
+            st.up[i] && !st.up[i - 1]
+        }
+        AlternativeEntry::AdxTrend { period, min_adx } => {
+            if i < period * 2 || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let d = tr_core::indicators::dmi(&ohlcv, period, period);
+            d.adx[i].is_finite()
+                && d.plus[i].is_finite()
+                && d.minus[i].is_finite()
+                && d.adx[i] >= min_adx
+                && d.plus[i] > d.minus[i]
+                && candles[i].close > candles[i - 1].close
+        }
+        AlternativeEntry::MacdCross { fast, slow, signal } => {
+            if i < slow + signal || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let m = tr_core::indicators::macd(&closes, fast, slow, signal);
+            m.macd[i].is_finite()
+                && m.signal[i].is_finite()
+                && m.macd[i - 1].is_finite()
+                && m.signal[i - 1].is_finite()
+                && m.macd[i] > m.signal[i]
+                && m.macd[i - 1] <= m.signal[i - 1]
+        }
+        AlternativeEntry::VwapReclaim { min_volume_mult } => {
+            if i < 20 || i >= candles.len() {
+                return false;
+            }
+            let v = tr_core::indicators::vwap(&candles[..=i]);
+            let avg_vol = candles[i - 20..i].iter().map(|bar| bar.volume).sum::<f64>() / 20.0;
+            v[i - 1].is_finite()
+                && v[i].is_finite()
+                && avg_vol > 0.0
+                && candles[i - 1].close <= v[i - 1]
+                && candles[i].close > v[i]
+                && candles[i].volume >= min_volume_mult * avg_vol
+        }
+        AlternativeEntry::ObvBreakout { lookback } => {
+            if i < lookback || lookback == 0 || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let o = tr_core::indicators::obv(&ohlcv);
+            let max_prior = o[i - lookback..i]
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            o[i].is_finite() && max_prior.is_finite() && o[i] > max_prior
         }
     }
 }
@@ -3422,5 +3629,93 @@ mod tests {
             "SmartBreakeven exit should have positive net PnL, got {}",
             exit_trade.net_pnl
         );
+    }
+
+    #[test]
+    fn new_causal_entry_variants_validate_and_evaluate_without_panics() {
+        let new_entries = [
+            AlternativeEntry::RsiPullback {
+                period: 14,
+                oversold: 30.0,
+            },
+            AlternativeEntry::BollingerReclaim {
+                period: 20,
+                std_mult: 2.0,
+            },
+            AlternativeEntry::KeltnerReclaim {
+                period: 20,
+                atr_mult: 1.5,
+            },
+            AlternativeEntry::SupertrendFlip {
+                atr_period: 10,
+                multiplier: 3.0,
+            },
+            AlternativeEntry::AdxTrend {
+                period: 14,
+                min_adx: 20.0,
+            },
+            AlternativeEntry::MacdCross {
+                fast: 12,
+                slow: 26,
+                signal: 9,
+            },
+            AlternativeEntry::VwapReclaim {
+                min_volume_mult: 1.2,
+            },
+            AlternativeEntry::ObvBreakout { lookback: 20 },
+        ];
+
+        for entry in new_entries {
+            validate_entry(entry).expect("new entry variant should validate");
+        }
+
+        // Verify distinct scenario names in validate_for_promotion by pairing each with Breakout.
+        for entry in new_entries {
+            let mut params = AlternativeGridParams::default();
+            params.entries = vec![
+                AlternativeEntry::Breakout {
+                    lookback: 20,
+                    buffer_pct: 0.002,
+                },
+                AlternativeEntry::EmaSlope {
+                    ema_period: 20,
+                    slope_bars: 5,
+                    min_slope_pct: 0.001,
+                },
+                entry,
+            ];
+            params
+                .validate_for_promotion()
+                .expect("new entry paired with Breakout should validate for promotion");
+            assert!(params.minimum_history() >= 21);
+        }
+
+        // Build 60 synthetic bars and evaluate causally at every index without panicking.
+        let bars: Vec<Bar> = (0..60)
+            .map(|i| {
+                let wave = ((i as f64) * 0.25).sin() * 200.0;
+                let close = 50_000.0 + (i as f64) * 15.0 + wave;
+                Bar {
+                    ts: 1_700_000_000_000 + (i as i64) * 35 * 60_000,
+                    open: close - 20.0,
+                    high: close + 50.0,
+                    low: close - 50.0,
+                    close,
+                    volume: 1_000.0 + (i as f64) * 10.0,
+                }
+            })
+            .collect();
+
+        for entry in new_entries {
+            for i in 0..bars.len() {
+                let full_sig = alternative_entry_signal_at(entry, i, &bars);
+                let prefix_sig = alternative_entry_signal_at(entry, i, &bars[..=i]);
+                assert_eq!(
+                    full_sig, prefix_sig,
+                    "entry {:?} must be strictly causal at bar {}",
+                    entry, i
+                );
+            }
+        }
     }
 }

@@ -20,7 +20,31 @@ Every promotable candidate must be a **multi-entry stack of `3..=6` distinct ent
 4. **`CustomExpression`** *(scenario: `custom_expression`)*
    - Causal normalized indicator expression: `(EMA(close, fast_period) - EMA(close, slow_period)) / ATR(atr_period) > threshold`.
    - Parameters: `fast_period`, `slow_period`, `atr_period`, `threshold`.
-5. **`EmaCross`** *(legacy-readable only; rejected by `validate_for_promotion`)*
+5. **`RsiPullback`** *(scenario: `rsi_pullback`)*
+   - Pullback / mean-reversion entry when RSI recovers from oversold territory.
+   - Parameters: `period` (`7..=21`), `oversold` (`25.0..=40.0`).
+6. **`BollingerReclaim`** *(scenario: `bollinger_reclaim`)*
+   - Triggers when price reclaims the lower Bollinger Band.
+   - Parameters: `period` (`14..=30`), `std_mult` (`1.5..=2.5`).
+7. **`KeltnerReclaim`** *(scenario: `keltner_reclaim`)*
+   - Triggers when price reclaims the lower Keltner Channel.
+   - Parameters: `period` (`14..=30`), `atr_mult` (`1.2..=2.5`).
+8. **`SupertrendFlip`** *(scenario: `supertrend_flip`)*
+   - Triggers when Supertrend flips bullish.
+   - Parameters: `atr_period` (`7..=21`), `multiplier` (`1.5..=3.5`).
+9. **`AdxTrend`** *(scenario: `adx_trend`)*
+   - Trend-strength entry when ADX exceeds `min_adx` with bullish directional bias.
+   - Parameters: `period` (`10..=21`), `min_adx` (`18.0..=30.0`).
+10. **`MacdCross`** *(scenario: `macd_cross`)*
+    - Triggers on bullish MACD line / signal line crossover.
+    - Parameters: `fast` (`8..=14`), `slow` (`20..=30`), `signal` (`7..=12`).
+11. **`VwapReclaim`** *(scenario: `vwap_reclaim`)*
+    - Triggers when price reclaims VWAP with volume confirmation.
+    - Parameters: `min_volume_mult` (`0.8..=2.0`).
+12. **`ObvBreakout`** *(scenario: `obv_breakout`)*
+    - Triggers when On-Balance Volume breaks out above its prior `lookback` high.
+    - Parameters: `lookback` (`12..=48`).
+13. **`EmaCross`** *(legacy-readable only; rejected by `validate_for_promotion`)*
 
 ---
 

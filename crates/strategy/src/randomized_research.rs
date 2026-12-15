@@ -620,6 +620,16 @@ fn sample_candidate(
             crate::alternative_grid::AlternativeEntry::CustomExpression { .. } => {
                 "custom_expression"
             }
+            crate::alternative_grid::AlternativeEntry::RsiPullback { .. } => "rsi_pullback",
+            crate::alternative_grid::AlternativeEntry::BollingerReclaim { .. } => {
+                "bollinger_reclaim"
+            }
+            crate::alternative_grid::AlternativeEntry::KeltnerReclaim { .. } => "keltner_reclaim",
+            crate::alternative_grid::AlternativeEntry::SupertrendFlip { .. } => "supertrend_flip",
+            crate::alternative_grid::AlternativeEntry::AdxTrend { .. } => "adx_trend",
+            crate::alternative_grid::AlternativeEntry::MacdCross { .. } => "macd_cross",
+            crate::alternative_grid::AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
+            crate::alternative_grid::AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
             crate::alternative_grid::AlternativeEntry::EmaCross { .. } => "legacy_cross",
         };
         if entries.len() + 1 == entry_count && scenarios.len() < 2 && scenarios.contains(scenario) {
@@ -735,7 +745,7 @@ fn sample_non_cross_entry(
     rng: &mut SplitMix64,
     bounds: RandomizedResearchBounds,
 ) -> AlternativeEntry {
-    match rng.usize(0, 3) {
+    match rng.usize(0, 11) {
         0 => AlternativeEntry::Breakout {
             lookback: rng.usize(bounds.breakout_lookback.0, bounds.breakout_lookback.1),
             buffer_pct: rng.f64(bounds.breakout_buffer_pct.0, bounds.breakout_buffer_pct.1),
@@ -750,7 +760,7 @@ fn sample_non_cross_entry(
             min_range_atr: rng.f64(1.0, 3.0),
             min_close_change_pct: rng.f64(0.0, 0.01),
         },
-        _ => {
+        3 => {
             let fast_period = rng.usize(3, 12);
             AlternativeEntry::CustomExpression {
                 fast_period,
@@ -759,6 +769,37 @@ fn sample_non_cross_entry(
                 threshold: rng.f64(0.25, 2.0),
             }
         }
+        4 => AlternativeEntry::RsiPullback {
+            period: rng.usize(7, 21),
+            oversold: rng.f64(25.0, 40.0),
+        },
+        5 => AlternativeEntry::BollingerReclaim {
+            period: rng.usize(14, 30),
+            std_mult: rng.f64(1.5, 2.5),
+        },
+        6 => AlternativeEntry::KeltnerReclaim {
+            period: rng.usize(14, 30),
+            atr_mult: rng.f64(1.2, 2.5),
+        },
+        7 => AlternativeEntry::SupertrendFlip {
+            atr_period: rng.usize(7, 21),
+            multiplier: rng.f64(1.5, 3.5),
+        },
+        8 => AlternativeEntry::AdxTrend {
+            period: rng.usize(10, 21),
+            min_adx: rng.f64(18.0, 30.0),
+        },
+        9 => AlternativeEntry::MacdCross {
+            fast: rng.usize(8, 14),
+            slow: rng.usize(20, 30),
+            signal: rng.usize(7, 12),
+        },
+        10 => AlternativeEntry::VwapReclaim {
+            min_volume_mult: rng.f64(0.8, 2.0),
+        },
+        _ => AlternativeEntry::ObvBreakout {
+            lookback: rng.usize(12, 48),
+        },
     }
 }
 
@@ -822,6 +863,14 @@ fn entry_family(entries: &[AlternativeEntry]) -> String {
             AlternativeEntry::EmaSlope { .. } => "ema_slope",
             AlternativeEntry::VolatilityExpansion { .. } => "volatility_expansion",
             AlternativeEntry::CustomExpression { .. } => "custom_expression",
+            AlternativeEntry::RsiPullback { .. } => "rsi_pullback",
+            AlternativeEntry::BollingerReclaim { .. } => "bollinger_reclaim",
+            AlternativeEntry::KeltnerReclaim { .. } => "keltner_reclaim",
+            AlternativeEntry::SupertrendFlip { .. } => "supertrend_flip",
+            AlternativeEntry::AdxTrend { .. } => "adx_trend",
+            AlternativeEntry::MacdCross { .. } => "macd_cross",
+            AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
+            AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
         })
         .collect::<Vec<_>>()
         .join("+")
