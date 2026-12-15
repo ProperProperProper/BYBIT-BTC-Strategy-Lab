@@ -398,7 +398,7 @@ fn registered_hypotheses_require_trade_count_and_improvement() {
         select_validated_hypothesis(&[(hs[0], improved.clone())], &baseline),
         Some(hs[0])
     );
-    improved.total_trades = 19;
+    improved.total_trades = 3;
     assert_eq!(
         select_validated_hypothesis(&[(hs[0], improved)], &baseline),
         None

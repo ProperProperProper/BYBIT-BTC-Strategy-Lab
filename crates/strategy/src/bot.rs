@@ -3133,8 +3133,8 @@ impl PaperTradingBot {
     }
 
     /// Runs backtesting and optimization using the canonical hard promotion
-    /// rule: at least four completed campaigns, positive net return, PF >= 1,
-    /// and maximum drawdown <= 4%.
+    /// rule: at least four completed campaigns, positive net return, and PF >=
+    /// 1. Drawdown remains telemetry rather than a hard rejection.
     /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(

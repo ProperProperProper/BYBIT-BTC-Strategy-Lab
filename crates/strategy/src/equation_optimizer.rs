@@ -147,8 +147,9 @@ pub fn rank_equation_rewrites(
         .iter()
         .map(|(rewrite, result)| {
             let gate = evaluate_equation_promotion_gate(result, baseline, evidence);
-            // Once the hard drawdown gate is applied, return is the primary
-            // objective; the existing tie-breakers remain deterministic.
+            // Once the evidence gates are applied, return is the primary
+            // objective; drawdown remains telemetry and tie-breakers remain
+            // deterministic.
             let score = result.total_return_pct;
             EquationCandidateEvaluation {
                 rewrite: rewrite.clone(),

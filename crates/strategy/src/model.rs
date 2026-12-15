@@ -522,7 +522,7 @@ pub struct TradeStrategySnapshot {
 }
 
 /// Hard promotion rule: at least four completed campaigns (>3), positive
-/// return, PF >= 1, and DD <= 4%. Partial fills are not campaigns.
+/// return, and PF >= 1. Drawdown is reported/ranked but is not a hard gate.
 pub const MIN_BACKTEST_TRADES: usize = 4;
 /// Compatibility constant retained for persisted callers. Drawdown is
 /// reported and ranked, but is not a hard promotion gate.
