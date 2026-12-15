@@ -30,7 +30,7 @@ pub const MAX_RISK_REFINEMENT_OFFSPRING: usize =
     MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT;
 /// Risk refinement is intentionally not capped by drawdown. Positive-profit
 /// candidates remain eligible so the refinement pass can attempt to reduce
-/// their risk; promotion gates still enforce their own drawdown requirements.
+/// their risk; drawdown remains telemetry and has no hard upper promotion gate.
 
 /// Fresh, auditable seed for each persisted research cycle. A given cycle is
 /// reproducible after restart; the next hourly cycle explores a new population.

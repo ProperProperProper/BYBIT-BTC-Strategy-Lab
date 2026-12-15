@@ -50,6 +50,7 @@ pub enum StagedResearchOutcome {
     NoData,
     NoTrades,
     WeakEvidence,
+    /// Legacy persisted label; current promotion never applies a DD ceiling.
     DrawdownRejected,
     CandidateExhaustion,
     ImplementationFailure,
