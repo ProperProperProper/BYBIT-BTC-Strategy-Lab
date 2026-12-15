@@ -85,9 +85,13 @@ pub fn select_validated_hypothesis(
     results
         .iter()
         .filter(|(_, r)| {
-            r.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+            let (campaigns, _, campaign_profit_factor) = r.campaign_metrics();
+            !r.trades.is_empty()
+                && campaigns >= crate::model::MIN_BACKTEST_TRADES
                 && r.max_drawdown.is_finite()
                 && r.max_drawdown >= 0.0
+                && campaign_profit_factor.is_finite()
+                && campaign_profit_factor >= 1.0
                 && r.total_return_pct > baseline.total_return_pct
         })
         .max_by(|(_, a), (_, b)| {

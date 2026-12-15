@@ -89,7 +89,7 @@ pub fn evaluate_equation_promotion_gate(
     baseline: &BacktestResult,
     evidence: &EquationSearchEvidence,
 ) -> PromotionGate {
-    let campaigns = candidate.entry_campaign_count();
+    let (campaigns, _, campaign_profit_factor) = candidate.campaign_metrics();
     let beats_baseline = candidate.total_return_pct > baseline.total_return_pct;
     let mut failures = Vec::new();
 
@@ -100,6 +100,9 @@ pub fn evaluate_equation_promotion_gate(
         failures.push(format!(
             "full-window campaign count {campaigns} is below {MIN_FULL_WINDOW_CAMPAIGNS}"
         ));
+    }
+    if candidate.trades.is_empty() {
+        failures.push("full-window completed campaign ledger is empty".to_string());
     }
     if !candidate.total_return_pct.is_finite() || candidate.total_return_pct <= 0.0 {
         failures.push("candidate net return is not positive".to_string());
@@ -112,7 +115,7 @@ pub fn evaluate_equation_promotion_gate(
             candidate.max_drawdown
         ));
     }
-    if !candidate.profit_factor.is_finite() || candidate.profit_factor < 1.0 {
+    if !campaign_profit_factor.is_finite() || campaign_profit_factor < 1.0 {
         failures.push("full-window profit factor is below 1.0".to_string());
     }
 
