@@ -374,7 +374,8 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
 
 /// Replays every supplied candidate independently. No candidate is selected
 /// or promoted here; callers must rank results on the canonical full window
-/// and apply the shared campaign, return, PF, drawdown, and parity gates.
+/// and apply the shared campaign, return, profit-factor, and parity rules;
+/// drawdown is reported but has no hard upper gate.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_alternative_grid_candidates(
     symbol: &str,

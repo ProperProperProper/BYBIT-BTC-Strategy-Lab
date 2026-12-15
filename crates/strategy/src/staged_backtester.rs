@@ -30,10 +30,11 @@ pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = f64::INFINITY;
 /// Candles retained for indicator warm-up but excluded from all scored replay.
 /// This matches the four-stage JEPA research contract.
 pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
-/// Quantitative staged eligibility. Campaign count and profit factor are
-/// deliberately excluded: they are evidence telemetry, not staged gates.
+/// Quantitative staged eligibility. Profit factor remains telemetry, while the
+/// shared four-campaign minimum is a hard promotion requirement.
 pub fn staged_result_is_quantitatively_eligible(result: &BacktestResult) -> bool {
-    result.total_return_pct.is_finite()
+    result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+        && result.total_return_pct.is_finite()
         && result.total_return_pct > 0.0
         && result.max_drawdown.is_finite()
         && result.max_drawdown >= 0.0
@@ -781,8 +782,14 @@ pub fn evaluate_staged_promotion_gate(
                 .to_string(),
         );
     }
-    // Staged promotion deliberately does not reject on campaign count or
-    // profit factor. Drawdown remains a hard risk gate.
+    if candidate.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
+        failures.push(format!(
+            "staged eligibility requires at least {} completed campaigns (got {})",
+            crate::model::MIN_BACKTEST_TRADES,
+            candidate.entry_campaign_count()
+        ));
+    }
+    // Profit factor and drawdown remain telemetry; drawdown has no upper gate.
     if !candidate.max_drawdown.is_finite()
         || candidate.max_drawdown < 0.0
         || !candidate.total_return_pct.is_finite()
@@ -1432,6 +1439,7 @@ mod tests {
             .full_window
             .result;
         result.total_return_pct = 1.0;
+        result.total_trades = crate::model::MIN_BACKTEST_TRADES;
         result.max_drawdown = 14.999_999;
         assert!(staged_result_is_quantitatively_eligible(&result));
         result.max_drawdown = 15.0;
@@ -1651,7 +1659,7 @@ mod tests {
             win_rate: 0.0,
             profit_factor: 0.0,
             max_drawdown: dd,
-            total_trades: 1,
+            total_trades: crate::model::MIN_BACKTEST_TRADES,
             sharpe: 0.0,
             ending_equity: 100.0,
             funding_pnl: 0.0,
