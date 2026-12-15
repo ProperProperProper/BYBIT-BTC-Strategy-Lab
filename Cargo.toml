@@ -1,14 +1,28 @@
-[package]
-name = "bybit-btc-strategy-lab"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/data", "crates/proto", "crates/strategy", "lab"]
 
-[dependencies]
-tr-core = { path = "../BYBIT-BTC-Unified-Grid-Trader/crates/core" }
-tr-strategy = { path = "../BYBIT-BTC-Unified-Grid-Trader/crates/strategy" }
-rusqlite = "0.41"
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "local://BYBIT-BTC-Strategy-Lab"
+keywords = ["bitcoin", "trading", "backtesting"]
+categories = ["finance", "science"]
+
+[workspace.dependencies]
+tr-core = { path = "crates/core" }
+tr-data = { path = "crates/data" }
+tr-proto = { path = "crates/proto" }
+tr-strategy = { path = "crates/strategy" }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[profile.release]
-debug = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "json", "gzip", "form", "query"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+tracing = "0.1"
+toml = "0.9"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+criterion = "0.8"

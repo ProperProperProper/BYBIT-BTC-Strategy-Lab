@@ -1,0 +1,23 @@
+[package]
+name = "tr-strategy"
+description = "Bybit BTCUSDT long-only causal breakout engine, backtester, and paper trading bot"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+keywords = ["algorithmic-trading", "backtesting", "strategy-optimization", "quantitative-finance"]
+categories = ["finance", "science"]
+
+[dependencies]
+tr-core = { path = "../core" }
+tr-data = { path = "../data" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+anyhow = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "blocking"] }
+rusqlite.workspace = true
+libc = "0.2"
