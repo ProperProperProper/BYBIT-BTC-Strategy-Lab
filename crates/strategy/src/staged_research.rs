@@ -716,8 +716,9 @@ fn rank(left: &StagedCandidateReport, right: &StagedCandidateReport) -> std::cmp
 
 /// Ranking-only score. Promotion remains governed by the hard gates in the
 /// staged backtester; this score only prefers evidence that is less fragile.
-/// Campaigns below twenty are explicitly treated as weak evidence, while
-/// drawdown is penalised continuously rather than only at the gate.
+/// Fewer than four campaigns is below the hard evidence minimum; the score
+/// still rewards additional evidence up to twenty campaigns, while drawdown
+/// is penalised continuously and never hard-gated.
 fn research_score(result: &BacktestResult) -> f64 {
     if !result.total_return_pct.is_finite() || !result.max_drawdown.is_finite() {
         return f64::NEG_INFINITY;

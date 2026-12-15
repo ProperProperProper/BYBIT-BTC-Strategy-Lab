@@ -153,8 +153,8 @@ pub struct StagedMetrics {
     pub campaign_count: usize,
     pub fill_count: usize,
     pub ending_equity: f64,
-    /// Fewer than four campaigns is weak evidence telemetry; one completed
-    /// campaign may still pass this workflow's other promotion gates.
+    /// Fewer than four campaigns is weak evidence telemetry and cannot pass
+    /// the final promotion gate.
     pub weak_evidence: bool,
 }
 
