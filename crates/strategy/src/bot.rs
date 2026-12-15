@@ -2110,7 +2110,7 @@ impl PaperTradingBot {
             );
             let staged_config = crate::staged_research::StagedResearchConfig {
                 seed: fresh_run_seed.wrapping_add(attempt as u64).rotate_left(17),
-                candidates_per_stage,
+                candidates_per_stage: 32.max(candidates_per_stage),
                 finalists_per_stage,
                 capital: self.total_super_balance.max(DEFAULT_TESTING_BALANCE),
                 allocation: tr_data::EXECUTION_ALLOCATION,
