@@ -376,10 +376,11 @@ pub fn run_staged_research(
         window.len(),
         true,
     )?;
-    // A high-return combination that misses the DD gate is valuable evidence,
-    // not a dead end.  Run one deterministic, finite risk-directed mutation
+    // A high-return combination with elevated drawdown is valuable evidence,
+    // not a dead end. Run one deterministic, finite risk-directed mutation
     // pass on the same complete window, then let the ordinary finalist and
-    // promotion gates decide.  Offspring are never fed back into this pass.
+    // promotion gates decide. Offspring are never fed back into this pass;
+    // drawdown is telemetry, not a hard promotion gate.
     let refinements = risk_refinements(symbol, &window, config, &stage3)?;
     let mut stage3 = stage3;
     stage3.candidates.extend(refinements);

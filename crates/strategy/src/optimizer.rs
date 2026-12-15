@@ -477,9 +477,10 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         symbol: res.symbol.clone(),
         qualified: true,
         reason: format!(
-            "Qualified: Return {:+.2}%, Max DD {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
+            "Qualified: Return {:+.2}%, Max DD {:.2}%, Campaigns: {}, Fills: {}, Win Rate {:.1}%, PF: {:.2}",
             res.total_return_pct,
             res.max_drawdown,
+            res.entry_campaign_count(),
             res.total_trades,
             res.win_rate,
             res.profit_factor
@@ -525,8 +526,9 @@ pub fn evaluate_promotion_gate(
     PromotionGate {
         allowed: true,
         reason: format!(
-            "meets return/drawdown checks: {} sessions, {} trades, +{:.2}% return (beats baseline {:.2}%)",
+            "meets return/campaign checks: {} sessions, {} campaigns ({} fills), +{:.2}% return (beats baseline {:.2}%)",
             completed_sessions,
+            candidate.entry_campaign_count(),
             candidate.total_trades,
             candidate.total_return_pct,
             baseline.total_return_pct
