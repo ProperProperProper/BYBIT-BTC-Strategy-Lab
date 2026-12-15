@@ -2,6 +2,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::{env, fs, path::PathBuf};
 use tr_core::Bar;
+use tr_strategy::alternative_grid::canonical_exit_stack;
 use tr_strategy::{
     AlternativeGridParams, GridExitFamily, RandomizedResearchBounds, RandomizedResearchConfig,
     StrategyParams, hypotheses::FIVE_ENTRY_ROUTER_FAMILIES, run_alternative_grid_backtest_range,
@@ -23,6 +24,7 @@ struct ResultRow {
     train_eligible: bool,
     validation_eligible: bool,
     test_eligible: bool,
+    selected: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,6 +43,7 @@ struct ExitResultRow {
     test: WindowResult,
     train_eligible: bool,
     validation_eligible: bool,
+    selected: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -83,8 +86,23 @@ fn eligible(r: &WindowResult) -> bool {
         && r.drawdown_pct < MAX_DRAWDOWN_PCT
 }
 
+fn selection_eligible(train: &WindowResult, validation: &WindowResult) -> bool {
+    eligible(train) && eligible(validation)
+}
+
 fn exit_labels(exits: &[GridExitFamily]) -> Vec<String> {
     exits.iter().map(|exit| format!("{exit:?}")).collect()
+}
+
+fn valid_multi_exit_candidate(params: &AlternativeGridParams) -> bool {
+    params.validate().is_ok()
+        && params.entries.len() == 1
+        && params.exits == canonical_exit_stack(&params.exits)
+        && matches!(
+            params.exits.last(),
+            Some(GridExitFamily::CrossDownFull { .. })
+        )
+        && validate_safety_ema(params.safety_ema_fast, params.safety_ema_slow)
 }
 
 fn run_exit_window(
@@ -131,6 +149,7 @@ fn optimize_multi_exit_candidates(
     .expect("bounded multi-exit sampling must succeed");
     let mut rows = candidates
         .into_iter()
+        .filter(valid_multi_exit_candidate)
         .map(|params| {
             let train = run_exit_window(bars, &params, WARMUP_THIRTY_FIVE_MINUTE_BARS, train_end);
             let validation = run_exit_window(bars, &params, train_end, validation_end);
@@ -141,6 +160,7 @@ fn optimize_multi_exit_candidates(
                 safety_ema_slow: params.safety_ema_slow,
                 train_eligible: eligible(&train),
                 validation_eligible: eligible(&validation),
+                selected: false,
                 train,
                 validation,
                 test,
@@ -158,6 +178,12 @@ fn optimize_multi_exit_candidates(
                     .total_cmp(&b.validation.drawdown_pct)
             })
     });
+    if let Some(best) = rows
+        .iter_mut()
+        .find(|row| selection_eligible(&row.train, &row.validation))
+    {
+        best.selected = true;
+    }
     rows
 }
 
@@ -197,6 +223,10 @@ fn main() {
         bars.windows(2)
             .all(|pair| pair[1].ts - pair[0].ts == 35 * 60),
         "35m candle window contains a gap"
+    );
+    assert!(
+        bars.iter().all(|bar| bar.ts.rem_euclid(35 * 60) == 0),
+        "35m candle window is not aligned to the UTC 35-minute clock"
     );
     let scored = &bars[WARMUP_THIRTY_FIVE_MINUTE_BARS..];
     assert_eq!(scored.len(), CAMPAIGN_THIRTY_FIVE_MINUTE_BARS);
@@ -285,6 +315,7 @@ fn main() {
                                 train_eligible: eligible(&train),
                                 validation_eligible: eligible(&validation),
                                 test_eligible: eligible(&test),
+                                selected: false,
                                 train,
                                 validation,
                                 test,
@@ -307,6 +338,12 @@ fn main() {
             })
             .then_with(|| b.validation.trades.cmp(&a.validation.trades))
     });
+    if let Some(best) = rows
+        .iter_mut()
+        .find(|row| selection_eligible(&row.train, &row.validation))
+    {
+        best.selected = true;
+    }
     let multi_exit = optimize_multi_exit_candidates(&bars, train_end, validation_end);
     if let Some(parent) = out.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent).unwrap();
@@ -322,7 +359,8 @@ fn main() {
     .unwrap();
     for row in rows.iter().take(10) {
         println!(
-            "validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} families={:?}",
+            "selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} families={:?}",
+            row.selected,
             row.validation.return_pct,
             row.validation.drawdown_pct,
             row.validation.trades,
@@ -334,7 +372,8 @@ fn main() {
     }
     for row in multi_exit.iter().take(5) {
         println!(
-            "multi-exit validation={:+.2}% dd={:.2}% trades={} test={:+.2}% exits={:?} safety_ema={}/{}",
+            "multi-exit selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% exits={:?} safety_ema={}/{}",
+            row.selected,
             row.validation.return_pct,
             row.validation.drawdown_pct,
             row.validation.trades,
@@ -394,6 +433,7 @@ mod tests {
                 train_eligible: true,
                 validation_eligible: false,
                 test_eligible: false,
+                selected: false,
             },
             ResultRow {
                 families: vec!["validated".into()],
@@ -408,6 +448,7 @@ mod tests {
                 train_eligible: true,
                 validation_eligible: true,
                 test_eligible: true,
+                selected: false,
             },
         ];
         rows.sort_by(|a, b| {
@@ -437,19 +478,16 @@ mod tests {
         )
         .unwrap();
         assert!(!candidates.is_empty());
-        assert!(candidates.iter().all(|candidate| {
-            candidate.safety_ema_fast >= SAFETY_EMA_FAST_BOUNDS.0
-                && candidate.safety_ema_fast <= SAFETY_EMA_FAST_BOUNDS.1
-                && candidate.safety_ema_slow >= SAFETY_EMA_SLOW_BOUNDS.0
-                && candidate.safety_ema_slow <= SAFETY_EMA_SLOW_BOUNDS.1
-                && candidate.exits == canonical_exit_stack(&candidate.exits)
-                && matches!(
-                    candidate.exits.last(),
-                    Some(GridExitFamily::CrossDownFull { .. })
-                )
-                && candidate.entries.len() == 1
-                && candidate.validate().is_ok()
-        }));
+        assert!(candidates.iter().all(valid_multi_exit_candidate));
+    }
+
+    #[test]
+    fn selection_requires_train_and_validation_gates() {
+        let train = metrics(20, 1.0, 10.0);
+        let validation = metrics(20, 1.0, 10.0);
+        let failed_train = metrics(19, 100.0, 1.0);
+        assert!(selection_eligible(&train, &validation));
+        assert!(!selection_eligible(&failed_train, &validation));
     }
 
     #[test]
