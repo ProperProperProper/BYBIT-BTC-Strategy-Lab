@@ -153,6 +153,19 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 
   <div class="card" style="margin-bottom:16px">
+    <div class="label">Active Strategy In Use (paper.json)</div>
+    <div id="active-strat" class="sub" style="color:var(--text)">Loading...</div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="label">Top Research Candidates (Latest Staged Report)</div>
+    <table>
+      <thead><tr><th>#</th><th>Return</th><th>Max DD</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Entries</th><th>Exits</th></tr></thead>
+      <tbody id="candidates-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
     <div class="label">Recent Paper Trades</div>
     <table>
       <thead><tr><th>Entry</th><th>Exit</th><th>Qty</th><th>Entry $</th><th>Exit $</th><th>Net PnL</th><th>Reason</th></tr></thead>
@@ -208,6 +221,19 @@ async function refresh() {
         return `<tr><td>${t.entry_time}</td><td>${t.exit_time}</td><td>${t.qty.toFixed(4)}</td><td>$${t.entry_price.toFixed(2)}</td><td>$${t.exit_price.toFixed(2)}</td><td class="${cls}">${t.net_pnl >= 0 ? '+' : ''}$${t.net_pnl.toFixed(2)}</td><td>${t.reason}</td></tr>`;
       }).join('');
     }
+    if (s.active_strategy) {
+      document.getElementById('active-strat').textContent = s.active_strategy;
+    }
+    const cbody = document.getElementById('candidates-body');
+    const cands = s.top_candidates || [];
+    if (cands.length > 0) {
+      cbody.innerHTML = cands.map((c, idx) => {
+        const cls = c.return_pct >= 0 ? 'pos' : 'neg';
+        return `<tr><td>${idx+1}</td><td class="${cls}">${c.return_pct >= 0 ? '+' : ''}${c.return_pct.toFixed(2)}%</td><td>${c.drawdown_pct.toFixed(2)}%</td><td>${c.profit_factor.toFixed(2)}</td><td>${c.win_rate_pct.toFixed(1)}%</td><td>${c.campaigns}</td><td>${c.entries}</td><td>${c.exits}</td></tr>`;
+      }).join('');
+    } else {
+      cbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No candidates yet</td></tr>';
+    }
   } catch (e) {}
 }
 refresh();
@@ -217,7 +243,92 @@ setInterval(refresh, 2000);
 </html>
 "#;
 
-async fn spawn_web_gui(runner: PaperTradingRunner, port: u16) {
+fn summarize_variants(items: &[serde_json::Value]) -> String {
+    items
+        .iter()
+        .map(|v| {
+            v.as_object()
+                .and_then(|o| o.keys().next().cloned())
+                .or_else(|| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "?".into())
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec<serde_json::Value>) {
+    let paper_path = config_root.join("strategies").join("US-BTCUSDT").join("paper.json");
+    let active_strategy = std::fs::read_to_string(&paper_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            let alt = v.get("alternative_params")?;
+            let entries = summarize_variants(alt.get("entries")?.as_array()?);
+            let exits = summarize_variants(alt.get("exits")?.as_array()?);
+            let fast = alt.get("safety_ema_fast").and_then(|x| x.as_u64()).unwrap_or(0);
+            let slow = alt.get("safety_ema_slow").and_then(|x| x.as_u64()).unwrap_or(0);
+            Some(format!("Entries: [{entries}] · Exits: [{exits}] · Safety EMA: {fast}/{slow}"))
+        })
+        .unwrap_or_else(|| "No active alternative_params in paper.json".into());
+
+    let research_dir = config_root.join("research");
+    let mut latest: Option<(std::time::SystemTime, PathBuf)> = None;
+    if let Ok(entries) = std::fs::read_dir(&research_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if name.starts_with("staged-backtest-BTCUSDT-") && name.ends_with(".json") {
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(mtime) = meta.modified() {
+                        if latest.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                            latest = Some((mtime, path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut top_candidates = Vec::new();
+    if let Some((_, path)) = latest {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(arr) = v.get("combination_search").and_then(|x| x.as_array()) {
+                    let mut list: Vec<(f64, serde_json::Value)> = arr
+                        .iter()
+                        .filter_map(|c| {
+                            let m = c.get("metrics")?;
+                            let ret = m.get("total_return_pct")?.as_f64()?;
+                            let dd = m.get("max_drawdown_pct")?.as_f64()?;
+                            let pf = m.get("profit_factor")?.as_f64()?;
+                            let wr = m.get("win_rate_pct")?.as_f64()?;
+                            let camp = m.get("campaign_count")?.as_u64()?;
+                            let p = c.get("params")?;
+                            let entries = summarize_variants(p.get("entries")?.as_array()?);
+                            let exits = summarize_variants(p.get("exits")?.as_array()?);
+                            Some((
+                                ret,
+                                serde_json::json!({
+                                    "return_pct": ret,
+                                    "drawdown_pct": dd,
+                                    "profit_factor": pf,
+                                    "win_rate_pct": wr,
+                                    "campaigns": camp,
+                                    "entries": entries,
+                                    "exits": exits,
+                                }),
+                            ))
+                        })
+                        .collect();
+                    list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                    top_candidates = list.into_iter().take(6).map(|(_, row)| row).collect();
+                }
+            }
+        }
+    }
+    (active_strategy, top_candidates)
+}
+
+async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u16) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let addr = format!("127.0.0.1:{port}");
     let Ok(listener) = tokio::net::TcpListener::bind(&addr).await else {
@@ -231,6 +342,7 @@ async fn spawn_web_gui(runner: PaperTradingRunner, port: u16) {
                 continue;
             };
             let runner = runner.clone();
+            let config_root = config_root.clone();
             tokio::spawn(async move {
                 let mut buf = [0_u8; 1024];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
@@ -243,7 +355,14 @@ async fn spawn_web_gui(runner: PaperTradingRunner, port: u16) {
                     ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
                 } else if req.starts_with("GET /api/snapshot") {
                     let snap = runner.get_snapshot();
-                    let json = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
+                    let (active_strategy, top_candidates) =
+                        load_active_and_top_candidates(&config_root);
+                    let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| serde_json::json!({}));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("active_strategy".into(), serde_json::json!(active_strategy));
+                        obj.insert("top_candidates".into(), serde_json::json!(top_candidates));
+                    }
+                    let json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
                     ("200 OK", "application/json", json)
                 } else {
                     ("200 OK", "text/html; charset=utf-8", DASHBOARD_HTML.to_string())
@@ -272,7 +391,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tr_data::PAPER_ONLY
     );
 
-    let runner = PaperTradingRunner::spawn(cfg.config_root, cfg.tick_secs);
+    let runner = PaperTradingRunner::spawn(cfg.config_root.clone(), cfg.tick_secs);
     let initial = runner.get_snapshot();
     print_snapshot(&initial);
 
@@ -285,7 +404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    spawn_web_gui(runner.clone(), cfg.port).await;
+    spawn_web_gui(runner.clone(), cfg.config_root, cfg.port).await;
 
     let mut last_tick_count = initial.tick_count;
     let mut last_status = initial.status_message;
