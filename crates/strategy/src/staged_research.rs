@@ -486,6 +486,46 @@ pub fn run_staged_research_with_seed_winner(
         true,
         Some(&affinity),
     )?;
+    let mut stage4 = stage4;
+    if let Some(winner_id) = stage4.finalist_ids.first().cloned() {
+        let mut non_winning_stage4 = stage4.clone();
+        non_winning_stage4
+            .candidates
+            .retain(|candidate| candidate.candidate_id != winner_id);
+        if !non_winning_stage4.candidates.is_empty() {
+            let stage4_refinements =
+                risk_refinements(symbol, &window, config, &non_winning_stage4)?;
+            if !stage4_refinements.is_empty() {
+                stage4.candidates.extend(stage4_refinements);
+                stage4
+                    .candidates
+                    .iter_mut()
+                    .for_each(|candidate| candidate.selected_as_finalist = false);
+                stage4.candidates_generated = stage4.candidates.len();
+                stage4.candidates_evaluated = stage4.candidates.len();
+                stage4.unique_candidates = stage4
+                    .candidates
+                    .iter()
+                    .map(|candidate| {
+                        serde_json::to_string(&candidate.params).expect("params are serializable")
+                    })
+                    .collect::<HashSet<_>>()
+                    .len();
+                stage4.attempt_limit = stage4.candidates.len();
+                let (stage4_bar_regimes, stage4_observed_regimes) =
+                    compute_window_bar_regimes(candles, stage4.score_start, stage4.score_end);
+                stage4.finalist_ids = select_stage_finalists_with_regimes_and_affinity(
+                    ResearchStageKind::FullWindowSelection,
+                    &mut stage4.candidates,
+                    config.finalists_per_stage,
+                    &stage4_bar_regimes,
+                    stage4_observed_regimes,
+                    current_regime,
+                    Some(&affinity),
+                );
+            }
+        }
+    }
 
     for candidate in stage4.candidates.iter().filter(|c| qualifies(c)) {
         let family = entry_scenario_family(&candidate.params);
@@ -1317,9 +1357,31 @@ fn research_score_with_regimes(
     } else {
         0.0
     };
+    let win_rate_frac = if result.win_rate.is_finite() {
+        result.win_rate.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let win_rate_bonus = if result.total_return_pct > 0.0 {
+        result.total_return_pct * win_rate_frac * 0.25 + win_rate_frac * 5.0 * confidence
+    } else {
+        win_rate_frac * 2.0 * confidence
+    };
     let dispersion_bonus =
         regime_dispersion_score(&result.trades, bar_regimes, observed_regimes_count) * 1.5;
-    result.total_return_pct * confidence + calmar_bonus - drawdown_penalty - weak_evidence_penalty
+    // Soft goal (not a hard gate): reward crossing >= 50% return while still
+    // allowing < 50% candidates to promote when they are the best available.
+    let profit_target_bonus = if result.total_return_pct >= 50.0 {
+        15.0 * confidence + ((result.total_return_pct - 50.0).min(50.0) * 0.25)
+    } else {
+        0.0
+    };
+    result.total_return_pct * confidence
+        + win_rate_bonus
+        + profit_target_bonus
+        + calmar_bonus
+        - drawdown_penalty
+        - weak_evidence_penalty
         + dispersion_bonus
 }
 
@@ -2017,11 +2079,21 @@ mod tests {
             assert!(winner.result.total_return_pct >= best.result.total_return_pct);
         }
         for candidate in &report.stages[3].candidates {
-            let parent = finalist_candidates(stage3)
+            if let Some(parent) = finalist_candidates(stage3)
                 .into_iter()
                 .find(|p| candidate.parent_candidate_ids == [p.candidate_id.clone()])
-                .unwrap();
-            assert_eq!(candidate.params, parent.params);
+            {
+                assert_eq!(candidate.params, parent.params);
+            } else {
+                assert!(
+                    report.stages[3]
+                        .candidates
+                        .iter()
+                        .any(|p| candidate.parent_candidate_ids == [p.candidate_id.clone()]),
+                    "stage4 candidate {} must descend from a stage3 finalist or stage4 non-winning finalist",
+                    candidate.candidate_id
+                );
+            }
         }
         for candidate in stage3
             .candidates
