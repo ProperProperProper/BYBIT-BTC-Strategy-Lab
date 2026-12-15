@@ -123,7 +123,10 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       <h2 style="margin:0">BYBIT-BTC-Strategy-Lab</h2>
       <div class="sub" id="status">Connecting...</div>
     </div>
-    <span class="badge" id="run-badge">...</span>
+    <div style="display:flex; gap:8px; align-items:center">
+      <button id="toggle-btn" onclick="toggleBot()" style="padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:#1e293b;color:var(--text);cursor:pointer;font-weight:600">...</button>
+      <span class="badge" id="run-badge">...</span>
+    </div>
   </div>
 
   <div class="grid">
@@ -158,10 +161,18 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 </div>
 <script>
+let isRunning = false;
+async function toggleBot() {
+  await fetch(isRunning ? '/api/stop' : '/api/start', { method: 'POST' });
+  setTimeout(refresh, 250);
+}
 async function refresh() {
   try {
     const r = await fetch('/api/snapshot');
     const s = await r.json();
+    isRunning = !!s.running;
+    const btn = document.getElementById('toggle-btn');
+    btn.textContent = isRunning ? 'Stop Bot' : 'Start Bot';
     const badge = document.getElementById('run-badge');
     badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
     badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
@@ -224,7 +235,13 @@ async fn spawn_web_gui(runner: PaperTradingRunner, port: u16) {
                 let mut buf = [0_u8; 1024];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
-                let (status, ctype, body) = if req.starts_with("GET /api/snapshot") {
+                let (status, ctype, body) = if req.starts_with("POST /api/start") {
+                    runner.start();
+                    ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                } else if req.starts_with("POST /api/stop") {
+                    runner.stop();
+                    ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                } else if req.starts_with("GET /api/snapshot") {
                     let snap = runner.get_snapshot();
                     let json = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
                     ("200 OK", "application/json", json)
