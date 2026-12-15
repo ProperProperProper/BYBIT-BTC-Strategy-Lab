@@ -7,13 +7,14 @@
 
 use crate::alternative_grid::{AlternativeEntry, AlternativeGridParams};
 use crate::ema_grid_optimizer::{RESEARCH_WINDOW_35M_CANDLE_COUNT, exact_trailing_five_day_35m};
+use crate::jepa::{JepaRegime, features_at};
 use crate::model::BacktestResult;
 use crate::randomized_research::{
     RandomizedResearchBounds, RandomizedResearchConfig, sample_randomized_candidates,
     sample_randomized_exit_candidates,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use tr_core::Bar;
@@ -365,18 +366,17 @@ pub fn run_staged_research(
             ],
         ));
     }
-    let window_start_ts = window
-        .get(stage1.score_start)
-        .map(|candle| candle.ts)
-        .unwrap_or(0);
-    let window_end_ts = window.last().map(|candle| candle.ts).unwrap_or(0);
+    let (window_bar_regimes, window_observed_regimes) =
+        compute_window_bar_regimes(&window, stage1.score_start, window.len());
     // Replay the strongest complete configuration exactly, including its grid.
     if let Some(best) = stage1
         .candidates
         .iter()
         .chain(&stage2.candidates)
         .filter(|candidate| qualifies(candidate))
-        .min_by(|left, right| rank_with_window(left, right, window_start_ts, window_end_ts))
+        .min_by(|left, right| {
+            rank_with_regimes(left, right, &window_bar_regimes, window_observed_regimes)
+        })
     {
         // Index zero also gives the incumbent precedence on an exact metrics tie.
         stage3_pool.insert(0, (best.params.clone(), vec![best.candidate_id.clone()]));
@@ -415,12 +415,14 @@ pub fn run_staged_research(
         .collect::<HashSet<_>>()
         .len();
     stage3.attempt_limit = stage3.candidates.len();
-    stage3.finalist_ids = select_stage_finalists_with_window(
+    let (stage3_bar_regimes, stage3_observed_regimes) =
+        compute_window_bar_regimes(candles, stage3.score_start, stage3.score_end);
+    stage3.finalist_ids = select_stage_finalists_with_regimes(
         ResearchStageKind::EntryExitGridCombinations,
         &mut stage3.candidates,
         config.finalists_per_stage,
-        window_start_ts,
-        window_end_ts,
+        &stage3_bar_regimes,
+        stage3_observed_regimes,
     );
     let combination_finalists = finalist_candidates(&stage3);
 
@@ -621,22 +623,15 @@ fn evaluate_stage_with_parents(
             },
         });
     }
-    let window_start_ts = candles
-        .get(score_start)
-        .map(|candle| candle.ts)
-        .unwrap_or(0);
-    let window_end_ts = score_end
-        .checked_sub(1)
-        .and_then(|idx| candles.get(idx))
-        .map(|candle| candle.ts)
-        .unwrap_or(0);
     let finalist_ids = if select_finalists {
-        select_stage_finalists_with_window(
+        let (bar_regimes, observed_regimes_count) =
+            compute_window_bar_regimes(candles, score_start, score_end);
+        select_stage_finalists_with_regimes(
             stage,
             &mut evaluated,
             config.finalists_per_stage,
-            window_start_ts,
-            window_end_ts,
+            &bar_regimes,
+            observed_regimes_count,
         )
     } else {
         Vec::new()
@@ -675,15 +670,15 @@ fn select_stage_finalists(
     evaluated: &mut [StagedCandidateReport],
     limit: usize,
 ) -> Vec<String> {
-    select_stage_finalists_with_window(stage, evaluated, limit, 0, 0)
+    select_stage_finalists_with_regimes(stage, evaluated, limit, &HashMap::new(), 0)
 }
 
-fn select_stage_finalists_with_window(
+fn select_stage_finalists_with_regimes(
     stage: ResearchStageKind,
     evaluated: &mut [StagedCandidateReport],
     limit: usize,
-    window_start_ts: i64,
-    window_end_ts: i64,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
 ) -> Vec<String> {
     let exploratory = matches!(
         stage,
@@ -691,11 +686,11 @@ fn select_stage_finalists_with_window(
     );
     evaluated.sort_by(|left, right| {
         if exploratory {
-            rank_with_window(left, right, window_start_ts, window_end_ts)
+            rank_with_regimes(left, right, bar_regimes, observed_regimes_count)
         } else {
             qualifies(right)
                 .cmp(&qualifies(left))
-                .then_with(|| rank_with_window(left, right, window_start_ts, window_end_ts))
+                .then_with(|| rank_with_regimes(left, right, bar_regimes, observed_regimes_count))
         }
     });
     let mut selected = Vec::with_capacity(limit);
@@ -739,22 +734,21 @@ fn qualifies(candidate: &StagedCandidateReport) -> bool {
     candidate.result.max_drawdown.is_finite() && candidate.result.max_drawdown >= 0.0
 }
 
-fn rank(left: &StagedCandidateReport, right: &StagedCandidateReport) -> std::cmp::Ordering {
-    rank_with_window(left, right, 0, 0)
-}
-
-fn rank_with_window(
+fn rank_with_regimes(
     left: &StagedCandidateReport,
     right: &StagedCandidateReport,
-    window_start_ts: i64,
-    window_end_ts: i64,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
 ) -> std::cmp::Ordering {
     qualifies(right)
         .cmp(&qualifies(left))
         .then_with(|| {
-            research_score_with_window(&right.result, window_start_ts, window_end_ts).total_cmp(
-                &research_score_with_window(&left.result, window_start_ts, window_end_ts),
-            )
+            research_score_with_regimes(&right.result, bar_regimes, observed_regimes_count)
+                .total_cmp(&research_score_with_regimes(
+                    &left.result,
+                    bar_regimes,
+                    observed_regimes_count,
+                ))
         })
         .then_with(|| {
             right
@@ -786,24 +780,46 @@ fn parse_trade_timestamp(raw: &str) -> Option<i64> {
         .map(|dt| dt.timestamp())
 }
 
-/// Score how evenly a candidate's entry campaigns are distributed across
-/// the scored window, in `[0.0, 1.0]`.
+/// Precompute causal JEPA regimes for each bar in `candles[score_start..score_end]`.
+///
+/// Returns `(bar_regimes, observed_regimes_count)` where `Unknown` regimes are
+/// excluded from both the map and the observed-regime count.
+fn compute_window_bar_regimes(
+    candles: &[Bar],
+    score_start: usize,
+    score_end: usize,
+) -> (HashMap<i64, JepaRegime>, usize) {
+    let end = score_end.min(candles.len());
+    let mut bar_regimes = HashMap::new();
+    let mut observed_regimes = HashSet::new();
+    for idx in score_start..end {
+        if let Some(features) = features_at(candles, idx) {
+            if features.regime != JepaRegime::Unknown {
+                bar_regimes.insert(candles[idx].ts, features.regime);
+                observed_regimes.insert(features.regime);
+            }
+        }
+    }
+    (bar_regimes, observed_regimes.len())
+}
+
+/// Score how broadly a candidate's entry campaigns span the observed JEPA
+/// regimes in the scored window, in `[0.0, 1.0]`.
 ///
 /// Deduplicates campaign entries by `(entry_time, entry_price.to_bits())`,
-/// splits `[window_start_ts, window_end_ts]` into 4 equal quarters, and
-/// returns `active_buckets as f64 / 4.0`. Returns `0.0` if `trades` is
-/// empty or `window_end_ts <= window_start_ts`.
-fn temporal_dispersion_score(
+/// looks up each entry's `JepaRegime` in `bar_regimes` (ignoring `Unknown`),
+/// and returns `traded_regimes.len() as f64 / observed_regimes_count as f64`.
+/// Returns `0.0` if `trades` is empty or `observed_regimes_count == 0`.
+fn regime_dispersion_score(
     trades: &[crate::model::Trade],
-    window_start_ts: i64,
-    window_end_ts: i64,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
 ) -> f64 {
-    if trades.is_empty() || window_end_ts <= window_start_ts {
+    if trades.is_empty() || observed_regimes_count == 0 {
         return 0.0;
     }
-    let span = window_end_ts - window_start_ts;
     let mut seen_campaigns: Vec<(&str, u64)> = Vec::new();
-    let mut buckets = [false; 4];
+    let mut traded_regimes = HashSet::new();
 
     for trade in trades {
         let key = (trade.entry_time.as_str(), trade.entry_price.to_bits());
@@ -815,16 +831,14 @@ fn temporal_dispersion_score(
         let Some(ts) = parse_trade_timestamp(&trade.entry_time) else {
             continue;
         };
-        if ts < window_start_ts || ts > window_end_ts {
-            continue;
+        if let Some(&regime) = bar_regimes.get(&ts) {
+            if regime != JepaRegime::Unknown {
+                traded_regimes.insert(regime);
+            }
         }
-        let offset = (ts - window_start_ts) as u128;
-        let bucket = ((offset * 4) / (span as u128)).min(3) as usize;
-        buckets[bucket] = true;
     }
 
-    let active = buckets.iter().filter(|&&b| b).count();
-    active as f64 / 4.0
+    traded_regimes.len() as f64 / observed_regimes_count as f64
 }
 
 /// Ranking-only score. Promotion remains governed by the hard gates in the
@@ -834,13 +848,13 @@ fn temporal_dispersion_score(
 /// is penalised continuously and never hard-gated.
 #[cfg_attr(not(test), allow(dead_code))]
 fn research_score(result: &BacktestResult) -> f64 {
-    research_score_with_window(result, 0, 0)
+    research_score_with_regimes(result, &HashMap::new(), 0)
 }
 
-fn research_score_with_window(
+fn research_score_with_regimes(
     result: &BacktestResult,
-    window_start_ts: i64,
-    window_end_ts: i64,
+    bar_regimes: &HashMap<i64, JepaRegime>,
+    observed_regimes_count: usize,
 ) -> f64 {
     if !result.total_return_pct.is_finite() || !result.max_drawdown.is_finite() {
         return f64::NEG_INFINITY;
@@ -850,7 +864,7 @@ fn research_score_with_window(
     let weak_evidence_penalty = ((20.0 - campaigns).max(0.0) / 20.0) * 2.0;
     let drawdown_penalty = result.max_drawdown.max(0.0) * 0.75;
     let dispersion_bonus =
-        temporal_dispersion_score(&result.trades, window_start_ts, window_end_ts) * 1.5;
+        regime_dispersion_score(&result.trades, bar_regimes, observed_regimes_count) * 1.5;
     result.total_return_pct * confidence - drawdown_penalty - weak_evidence_penalty
         + dispersion_bonus
 }
@@ -1535,7 +1549,7 @@ mod tests {
             .iter()
             .chain(&stage2.candidates)
             .filter(|c| qualifies(c))
-            .min_by(|a, b| rank(a, b))
+            .min_by(|a, b| rank_with_regimes(a, b, &HashMap::new(), 0))
             .unwrap();
         let carried = stage3
             .candidates
@@ -1980,8 +1994,14 @@ mod tests {
     }
 
     #[test]
-    fn temporal_dispersion_score_handles_empty_invalid_and_mixed_timestamp_formats() {
-        assert_eq!(temporal_dispersion_score(&[], 0, 100), 0.0);
+    fn regime_dispersion_score_handles_empty_duplicate_campaigns_and_unknown_regimes() {
+        let mut bar_regimes = HashMap::new();
+        bar_regimes.insert(10, JepaRegime::Trend);
+        bar_regimes.insert(20, JepaRegime::Unknown);
+        bar_regimes.insert(150, JepaRegime::Expansion);
+        bar_regimes.insert(350, JepaRegime::Compression);
+
+        assert_eq!(regime_dispersion_score(&[], &bar_regimes, 3), 0.0);
         let dummy_trade = crate::model::Trade {
             entry_time: "10".to_string(),
             exit_time: "20".to_string(),
@@ -1995,32 +2015,40 @@ mod tests {
             reason: "tp".to_string(),
             strategy_snapshot: None,
         };
-        assert_eq!(temporal_dispersion_score(&[dummy_trade.clone()], 100, 100), 0.0);
-        assert_eq!(temporal_dispersion_score(&[dummy_trade.clone()], 200, 100), 0.0);
+        assert_eq!(
+            regime_dispersion_score(&[dummy_trade.clone()], &bar_regimes, 0),
+            0.0
+        );
 
         // Two fills in the same campaign (same entry_time and entry_price) count once.
         let mut duplicate_fill = dummy_trade.clone();
         duplicate_fill.exit_time = "30".to_string();
         assert_eq!(
-            temporal_dispersion_score(&[dummy_trade.clone(), duplicate_fill], 0, 400),
-            0.25
+            regime_dispersion_score(&[dummy_trade.clone(), duplicate_fill], &bar_regimes, 3),
+            1.0 / 3.0
         );
 
-        // Mix of integer-second strings and RFC3339 timestamps across 3 quarters.
-        let mut t_q2 = dummy_trade.clone();
-        t_q2.entry_time = "1970-01-01T00:02:30Z".to_string(); // 150s -> Q2 of [0, 400]
-        let mut t_q4 = dummy_trade.clone();
-        t_q4.entry_time = "350".to_string(); // 350s -> Q4 of [0, 400]
+        // Unknown regime entries are ignored; integer-second and RFC3339 timestamps both resolve.
+        let mut t_unknown = dummy_trade.clone();
+        t_unknown.entry_time = "20".to_string();
+        let mut t_expansion = dummy_trade.clone();
+        t_expansion.entry_time = "1970-01-01T00:02:30Z".to_string(); // 150s -> Expansion
+        let mut t_compression = dummy_trade.clone();
+        t_compression.entry_time = "350".to_string(); // 350s -> Compression
         assert_eq!(
-            temporal_dispersion_score(&[dummy_trade, t_q2, t_q4], 0, 400),
-            0.75
+            regime_dispersion_score(
+                &[dummy_trade, t_unknown, t_expansion, t_compression],
+                &bar_regimes,
+                3
+            ),
+            1.0
         );
     }
 
     #[test]
-    fn ranking_prefers_temporally_dispersed_candidate_over_concentrated_burst() {
-        let mut dispersed = StagedCandidateReport {
-            candidate_id: "dispersed".to_string(),
+    fn ranking_prefers_multi_regime_candidate_over_single_regime_concentration() {
+        let mut multi_regime = StagedCandidateReport {
+            candidate_id: "multi_regime".to_string(),
             generation_seed: 1,
             strategy_spec_hash: "a".to_string(),
             parent_candidate_ids: Vec::new(),
@@ -2045,8 +2073,8 @@ mod tests {
             jepa_risk_directive: None,
             family: CandidateFamily::Custom,
         };
-        let mut concentrated = dispersed.clone();
-        concentrated.candidate_id = "concentrated".to_string();
+        let mut single_regime = multi_regime.clone();
+        single_regime.candidate_id = "single_regime".to_string();
 
         let make_trade = |ts: i64| crate::model::Trade {
             entry_time: ts.to_string(),
@@ -2062,32 +2090,47 @@ mod tests {
             strategy_snapshot: None,
         };
 
-        // Window [0, 400]: dispersed has 1 campaign in each of the 4 quarters.
-        dispersed.result.trades = vec![
+        let mut bar_regimes = HashMap::new();
+        bar_regimes.insert(10, JepaRegime::Trend);
+        bar_regimes.insert(20, JepaRegime::Trend);
+        bar_regimes.insert(30, JepaRegime::Trend);
+        bar_regimes.insert(40, JepaRegime::Trend);
+        bar_regimes.insert(110, JepaRegime::Expansion);
+        bar_regimes.insert(210, JepaRegime::Compression);
+        bar_regimes.insert(310, JepaRegime::Chop);
+
+        // Multi-regime trades across all 4 observed JEPA regimes.
+        multi_regime.result.trades = vec![
             make_trade(10),
             make_trade(110),
             make_trade(210),
             make_trade(310),
         ];
-        // Concentrated has all 4 campaigns in Q1.
-        concentrated.result.trades = vec![
+        // Single-regime trades all in Trend.
+        single_regime.result.trades = vec![
             make_trade(10),
             make_trade(20),
             make_trade(30),
             make_trade(40),
         ];
 
-        assert_eq!(dispersed.result.entry_campaign_count(), 4);
-        assert_eq!(concentrated.result.entry_campaign_count(), 4);
-        assert_eq!(temporal_dispersion_score(&dispersed.result.trades, 0, 400), 1.0);
-        assert_eq!(temporal_dispersion_score(&concentrated.result.trades, 0, 400), 0.25);
-
-        assert!(
-            research_score_with_window(&dispersed.result, 0, 400)
-                > research_score_with_window(&concentrated.result, 0, 400)
+        assert_eq!(multi_regime.result.entry_campaign_count(), 4);
+        assert_eq!(single_regime.result.entry_campaign_count(), 4);
+        assert_eq!(
+            regime_dispersion_score(&multi_regime.result.trades, &bar_regimes, 4),
+            1.0
         );
         assert_eq!(
-            rank_with_window(&dispersed, &concentrated, 0, 400),
+            regime_dispersion_score(&single_regime.result.trades, &bar_regimes, 4),
+            0.25
+        );
+
+        assert!(
+            research_score_with_regimes(&multi_regime.result, &bar_regimes, 4)
+                > research_score_with_regimes(&single_regime.result, &bar_regimes, 4)
+        );
+        assert_eq!(
+            rank_with_regimes(&multi_regime, &single_regime, &bar_regimes, 4),
             std::cmp::Ordering::Less
         );
     }

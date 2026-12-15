@@ -24,7 +24,7 @@ const EMA_SLOW: usize = 21;
 const EPSILON: f64 = 1.0e-12;
 
 /// A coarse state classification used for telemetry and bounded forecasts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default)]
 pub enum JepaRegime {
     #[default]
     Unknown,
