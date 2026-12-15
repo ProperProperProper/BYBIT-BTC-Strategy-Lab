@@ -5398,12 +5398,12 @@ mod tests {
     #[allow(clippy::assertions_on_constants)]
     fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
         let (mut bot, root) = seed_staged_scheduler_bot();
-        tokio::runtime::Builder::new_current_thread()
+        let outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(bot.run_backtest_scheduler(true))
-            .unwrap();
+            .block_on(bot.run_backtest_scheduler(true));
+        assert!(outcome.is_err(), "weak synthetic evidence must not promote");
 
         let report_dir = root.join("research");
         let mut report_names = std::fs::read_dir(&report_dir)
@@ -5485,7 +5485,7 @@ mod tests {
             report.full_window.scored_candle_end_exclusive,
             crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT
         );
-        assert_ne!(
+        assert_eq!(
             bot.staged_research.phase,
             crate::staged_telemetry::StagedResearchPhase::Failed
         );
@@ -5514,7 +5514,7 @@ mod tests {
                 .as_ref()
                 .is_some_and(|path| path.contains("staged-backtest-BTCUSDT-"))
         );
-        assert!(bot.staged_research.error.is_none());
+        assert!(bot.staged_research.error.is_some());
         assert!(tr_data::PAPER_ONLY);
         assert!(!tr_data::LIVE_MIRROR_ENABLED);
 
@@ -5522,21 +5522,21 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_applies_legitimate_staged_promotion() {
+    fn scheduler_rejects_staged_promotion_without_four_campaigns() {
         let (mut bot, root) = seed_staged_scheduler_bot();
-        tokio::runtime::Builder::new_current_thread()
+        let outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(bot.run_backtest_scheduler(true))
-            .unwrap();
+            .block_on(bot.run_backtest_scheduler(true));
 
-        assert!(bot.last_strategy_promotion_ts.is_some());
-        assert_eq!(
+        assert!(outcome.is_err());
+        assert!(bot.last_strategy_promotion_ts.is_none());
+        assert_ne!(
             bot.staged_research.promotion_status,
             crate::staged_telemetry::StagedPromotionStatus::Promoted
         );
-        assert!(crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
+        assert!(!crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
 
         let _ = std::fs::remove_dir_all(root);
     }

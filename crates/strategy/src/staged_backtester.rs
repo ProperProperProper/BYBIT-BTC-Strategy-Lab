@@ -30,11 +30,11 @@ pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = f64::INFINITY;
 /// Candles retained for indicator warm-up but excluded from all scored replay.
 /// This matches the four-stage JEPA research contract.
 pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
-/// Quantitative staged eligibility. Profit factor remains telemetry, while the
-/// shared four-campaign minimum is a hard promotion requirement.
+/// Quantitative staged eligibility for research ranking. The shared
+/// four-campaign minimum is enforced by the final promotion gate, not by
+/// exploratory stage advancement.
 pub fn staged_result_is_quantitatively_eligible(result: &BacktestResult) -> bool {
-    result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-        && result.total_return_pct.is_finite()
+    result.total_return_pct.is_finite()
         && result.total_return_pct > 0.0
         && result.max_drawdown.is_finite()
         && result.max_drawdown >= 0.0
