@@ -1259,7 +1259,7 @@ impl BybitClient {
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Some((ts, price)) = *self.latest_rest_quote.read().await
-            && now_ms - ts < 5_000
+            && (0..5_000).contains(&now_ms.saturating_sub(ts))
         {
             return Ok(price);
         }
@@ -1267,7 +1267,7 @@ impl BybitClient {
             let last_attempt = *self.last_rest_quote_attempt.read().await;
             if last_attempt.is_some_and(|ts| now_ms - ts < 5_000) {
                 if let Some((ts, price)) = *self.latest_rest_quote.read().await
-                    && now_ms - ts < 30_000
+                    && (0..30_000).contains(&now_ms.saturating_sub(ts))
                 {
                     return Ok(price);
                 }

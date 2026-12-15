@@ -13,6 +13,16 @@ fn main() {
         .map(|value| value.trim().to_owned())
         .filter(|value| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .unwrap_or_else(|| "unknown".to_owned());
+    let dirty = Command::new("git")
+        .args(["diff", "--quiet"])
+        .status()
+        .map(|status| !status.success())
+        .unwrap_or(true);
+    let provenance = if dirty {
+        format!("{commit}-dirty")
+    } else {
+        commit
+    };
 
-    println!("cargo:rustc-env=GIT_COMMIT_HASH={commit}");
+    println!("cargo:rustc-env=GIT_COMMIT_HASH={provenance}");
 }
