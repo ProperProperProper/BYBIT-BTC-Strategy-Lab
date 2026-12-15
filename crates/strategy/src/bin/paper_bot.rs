@@ -451,7 +451,11 @@ fn maybe_update_24h_strategy(
     let dst = config_root_24h.join("strategies").join("US-BTCUSDT").join("paper.json");
     let now = now_epoch_secs();
     let last = last_update_24h.load(Ordering::Relaxed);
-    let has_active = dst.exists();
+    let has_active = dst.exists()
+        && !snap_24h.status_message.contains("waiting for a qualified");
+    if !has_active {
+        last_update_24h.store(0, Ordering::Relaxed);
+    }
     if has_active && last > 0 && now.saturating_sub(last) < STRATEGY_UPDATE_INTERVAL_SECS {
         return;
     }
