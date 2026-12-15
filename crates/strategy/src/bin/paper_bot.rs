@@ -1,6 +1,10 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tr_strategy::PaperTradingRunner;
+
+const STRATEGY_UPDATE_INTERVAL_SECS: u64 = 86_400;
 
 struct Config {
     config_root: PathBuf,
@@ -158,6 +162,35 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 
   <div class="card" style="margin-bottom:16px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div class="label" style="margin:0">24h Paper Trader</div>
+      <span class="badge" id="t24-badge">...</span>
+    </div>
+    <div class="grid" style="margin-bottom:10px">
+      <div>
+        <div class="label">Wallet Balance</div>
+        <div class="val" id="t24-balance">$--</div>
+      </div>
+      <div>
+        <div class="label">Realized PnL</div>
+        <div class="val" id="t24-pnl">$--</div>
+      </div>
+      <div>
+        <div class="label">Open Position</div>
+        <div class="val" id="t24-pos">Flat</div>
+        <div class="sub" id="t24-pos-detail">No open position</div>
+      </div>
+      <div>
+        <div class="label">Next 24h Update</div>
+        <div class="val" id="t24-next">--</div>
+        <div class="sub" id="t24-status">...</div>
+      </div>
+    </div>
+    <div class="label">Active 24h Strategy</div>
+    <div id="t24-strat" class="sub" style="color:var(--text)">Loading...</div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
     <div class="label">Top Research Candidates (Latest Staged Report)</div>
     <table>
       <thead><tr><th>#</th><th>Return</th><th>Max DD</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Entries</th><th>Exits</th></tr></thead>
@@ -181,7 +214,7 @@ async function toggleBot() {
 }
 async function refresh() {
   try {
-    const r = await fetch('/api/snapshot');
+    const r = await fetch('/api/status');
     const s = await r.json();
     isRunning = !!s.running;
     const btn = document.getElementById('toggle-btn');
@@ -233,6 +266,30 @@ async function refresh() {
       }).join('');
     } else {
       cbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No candidates yet</td></tr>';
+    }
+    if (s.trader_24h) {
+      const t = s.trader_24h;
+      const tBadge = document.getElementById('t24-badge');
+      tBadge.textContent = t.running ? 'RUNNING' : 'STOPPED';
+      tBadge.className = 'badge ' + (t.running ? 'ok' : 'warn');
+      document.getElementById('t24-balance').textContent = `$${t.wallet_balance.toFixed(2)}`;
+      const tPnl = document.getElementById('t24-pnl');
+      tPnl.textContent = `${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)} (${t.pnl_pct >= 0 ? '+' : ''}${t.pnl_pct.toFixed(2)}%)`;
+      tPnl.className = 'val ' + (t.pnl >= 0 ? 'pos' : 'neg');
+      if (t.position_open) {
+        document.getElementById('t24-pos').textContent = `${t.position_qty.toFixed(4)} BTC`;
+        document.getElementById('t24-pos-detail').textContent = `${t.position_side || 'LONG'} · Entry $${t.position_entry_price.toFixed(2)}`;
+      } else {
+        document.getElementById('t24-pos').textContent = 'Flat';
+        document.getElementById('t24-pos-detail').textContent = 'No open position';
+      }
+      const secs = t.next_update_secs || 0;
+      const hrs = Math.floor(secs / 3600);
+      const mins = Math.floor((secs % 3600) / 60);
+      const rem = secs % 60;
+      document.getElementById('t24-next').textContent = secs === 0 ? 'Ready' : `${hrs}h ${mins}m ${rem}s`;
+      document.getElementById('t24-status').textContent = t.status_message || '';
+      document.getElementById('t24-strat').textContent = t.active_strategy || 'None';
     }
   } catch (e) {}
 }
@@ -328,7 +385,89 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
     (active_strategy, top_candidates)
 }
 
-async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u16) {
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn has_open_position(snap: &tr_strategy::BotSnapshot) -> bool {
+    snap.position_qty > 0.0 || snap.positions.values().any(|p| p.qty > 0.0)
+}
+
+fn maybe_update_24h_strategy(
+    config_root: &std::path::Path,
+    config_root_24h: &std::path::Path,
+    snap_24h: &tr_strategy::BotSnapshot,
+    last_update_24h: &AtomicU64,
+) {
+    if has_open_position(snap_24h) {
+        return;
+    }
+    let src = config_root.join("strategies").join("US-BTCUSDT").join("paper.json");
+    if !src.exists() {
+        return;
+    }
+    let dst = config_root_24h.join("strategies").join("US-BTCUSDT").join("paper.json");
+    let now = now_epoch_secs();
+    let last = last_update_24h.load(Ordering::Relaxed);
+    let has_active = dst.exists();
+    if has_active && last > 0 && now.saturating_sub(last) < STRATEGY_UPDATE_INTERVAL_SECS {
+        return;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::copy(&src, &dst).is_ok() {
+        last_update_24h.store(now, Ordering::Relaxed);
+    }
+}
+
+fn build_trader_24h_status(
+    snap_24h: &tr_strategy::BotSnapshot,
+    config_root_24h: &std::path::Path,
+    last_update_24h: &AtomicU64,
+) -> serde_json::Value {
+    let pnl: f64 = snap_24h.trade_history.iter().map(|t| t.net_pnl).sum();
+    let base_balance = (snap_24h.paper_balance - pnl).max(1.0);
+    let pnl_pct = (pnl / base_balance) * 100.0;
+    let open_pos = snap_24h.positions.values().find(|p| p.qty > 0.0);
+    let position_open = open_pos.is_some() || snap_24h.position_qty > 0.0;
+    let position_side = if position_open { Some("LONG") } else { None };
+    let position_qty = open_pos.map(|p| p.qty).unwrap_or(snap_24h.position_qty);
+    let position_entry_price = open_pos.map(|p| p.entry_price).unwrap_or(0.0);
+    let (active_strategy, _) = load_active_and_top_candidates(config_root_24h);
+    let last = last_update_24h.load(Ordering::Relaxed);
+    let next_update_secs = if last == 0 {
+        0
+    } else {
+        STRATEGY_UPDATE_INTERVAL_SECS.saturating_sub(now_epoch_secs().saturating_sub(last))
+    };
+
+    serde_json::json!({
+        "running": snap_24h.running,
+        "wallet_balance": snap_24h.paper_balance,
+        "pnl": pnl,
+        "pnl_pct": pnl_pct,
+        "position_open": position_open,
+        "position_side": position_side,
+        "position_qty": position_qty,
+        "position_entry_price": position_entry_price,
+        "active_strategy": active_strategy,
+        "next_update_secs": next_update_secs,
+        "status_message": snap_24h.status_message,
+    })
+}
+
+async fn spawn_web_gui(
+    runner: PaperTradingRunner,
+    runner_24h: PaperTradingRunner,
+    config_root: PathBuf,
+    config_root_24h: PathBuf,
+    last_update_24h: Arc<AtomicU64>,
+    port: u16,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let addr = format!("127.0.0.1:{port}");
     let Ok(listener) = tokio::net::TcpListener::bind(&addr).await else {
@@ -342,25 +481,34 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
                 continue;
             };
             let runner = runner.clone();
+            let runner_24h = runner_24h.clone();
             let config_root = config_root.clone();
+            let config_root_24h = config_root_24h.clone();
+            let last_update_24h = last_update_24h.clone();
             tokio::spawn(async move {
                 let mut buf = [0_u8; 1024];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let (status, ctype, body) = if req.starts_with("POST /api/start") {
                     runner.start();
+                    runner_24h.start();
                     ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
                 } else if req.starts_with("POST /api/stop") {
                     runner.stop();
+                    runner_24h.stop();
                     ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
-                } else if req.starts_with("GET /api/snapshot") {
+                } else if req.starts_with("GET /api/snapshot") || req.starts_with("GET /api/status") {
                     let snap = runner.get_snapshot();
+                    let snap_24h = runner_24h.get_snapshot();
                     let (active_strategy, top_candidates) =
                         load_active_and_top_candidates(&config_root);
+                    let trader_24h =
+                        build_trader_24h_status(&snap_24h, &config_root_24h, &last_update_24h);
                     let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| serde_json::json!({}));
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("active_strategy".into(), serde_json::json!(active_strategy));
                         obj.insert("top_candidates".into(), serde_json::json!(top_candidates));
+                        obj.insert("trader_24h".into(), trader_24h);
                     }
                     let json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
                     ("200 OK", "application/json", json)
@@ -384,6 +532,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     std::fs::create_dir_all(&cfg.config_root)?;
+    let config_root_24h = cfg.config_root.join("paper_24h");
+    std::fs::create_dir_all(&config_root_24h)?;
     println!(
         "starting Bybit BTCUSDT paper bot (config_root={}, tick_secs={}, paper_only={})",
         cfg.config_root.display(),
@@ -392,28 +542,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let runner = PaperTradingRunner::spawn(cfg.config_root.clone(), cfg.tick_secs);
+    let runner_24h = PaperTradingRunner::spawn(config_root_24h.clone(), cfg.tick_secs);
+    let last_update_24h = Arc::new(AtomicU64::new(0));
     let initial = runner.get_snapshot();
     print_snapshot(&initial);
 
     if cfg.once {
         runner.force_tick();
+        runner_24h.force_tick();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let snap = runner.get_snapshot();
+        let snap_24h = runner_24h.get_snapshot();
+        maybe_update_24h_strategy(&cfg.config_root, &config_root_24h, &snap_24h, &last_update_24h);
         print_snapshot(&snap);
         runner.stop();
+        runner_24h.stop();
         return Ok(());
     }
 
-    spawn_web_gui(runner.clone(), cfg.config_root, cfg.port).await;
+    spawn_web_gui(
+        runner.clone(),
+        runner_24h.clone(),
+        cfg.config_root.clone(),
+        config_root_24h.clone(),
+        last_update_24h.clone(),
+        cfg.port,
+    )
+    .await;
 
     let mut last_tick_count = initial.tick_count;
     let mut last_status = initial.status_message;
+    let mut last_tick_24h = runner_24h.get_snapshot().tick_count;
     let mut poll = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 println!("shutdown requested; stopping paper bot");
                 runner.stop();
+                runner_24h.stop();
                 break;
             }
             _ = poll.tick() => {
@@ -422,6 +588,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     print_snapshot(&snap);
                     last_tick_count = snap.tick_count;
                     last_status = snap.status_message;
+                }
+                let snap_24h = runner_24h.get_snapshot();
+                if snap_24h.running && snap_24h.tick_count != last_tick_24h {
+                    last_tick_24h = snap_24h.tick_count;
+                    maybe_update_24h_strategy(
+                        &cfg.config_root,
+                        &config_root_24h,
+                        &snap_24h,
+                        &last_update_24h,
+                    );
                 }
             }
         }

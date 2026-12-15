@@ -204,11 +204,11 @@ entries × exits × filters × risk policies
 Use staged selection to control multiple testing:
 
 1. Build a fixed, versioned registry of entry and exit modules.
-2. Run broad cheap screening on the five-day window with realistic costs.
+2. Run broad cheap screening on the `1,800`-bar 35m scored window (43.75 days, after `256` warm-up bars = `2,056` total) with realistic costs.
 3. Re-run the top families with full replay, BBO, funding, and parity checks.
 4. Require stability under parameter perturbations and record the result.
 5. Treat campaign count, profit factor, and trade count as evidence telemetry
-   for staged JEPA promotion; one completed campaign is acceptable. The active
+   for staged JEPA promotion; at least 3 completed campaigns (`MIN_BACKTEST_TRADES = 3`) are required. The active
    staged gate is strictly positive net return, with drawdown reported for
    evaluation, plus structural, data-integrity, exact-candidate-provenance, and
    paper-compatibility checks. Drawdown is reported for risk awareness and is not
@@ -531,7 +531,7 @@ Data: completed OHLCV, ATR, prior highs, and causal BBO/trade data for any
       intrabar trigger.
 Parameters: entry lookback/confirmation/buffer are independent from exit
             ATR period/activation/trail/hard-stop parameters.
-Validation: next-candle fill, fees, slippage, funding, five-day score boundary,
+Validation: next-candle fill, fees, slippage, funding, `1,800`-bar 35m scored window (43.75 days, after `256` warm-up bars = `2,056` total),
             exact candidate provenance, and paper/backtest parity. Canonical
             full-window campaign gates remain separate from staged telemetry.
 ```
@@ -590,7 +590,7 @@ JEPA salience explains why a module is relevant now—for example, rising
 range/ATR and efficiency can increase breakout-feature salience. The equation
 agent may now propose a rewritten entry or exit expression through the bounded
 `EquationExpr` AST, but the expression must validate, compile into the replay
-adapter, and pass the exact five-day causal replay before it can be considered
+adapter, and pass the exact `1,800`-bar 35m causal replay (43.75 days, after `256` warm-up bars = `2,056` total) before it can be considered
 for paper use. Parameter changes stay in their own namespace; every claim is
 tied to the exact replay manifest.
 
@@ -599,7 +599,7 @@ tied to the exact replay manifest.
 ```text
 registry -> render entry explanation -> render exit explanation
          -> combine strategy explanation -> attach regime/data/math contract
-         -> causal five-day replay -> evaluate costs/campaigns/drawdown/parity
+         -> causal `1,800`-bar 35m replay (43.75 days, after `256` warm-up bars = `2,056` total) -> evaluate costs/campaigns/drawdown/parity
          -> update evidence status and next agent action
 ```
 

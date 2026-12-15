@@ -264,6 +264,7 @@ pub fn run_staged_research_with_seed_winner(
         ));
     }
     let stage_bounds = bounds;
+    let mut affinity = load_regime_affinity(Path::new("config"));
     // The generator identity is a pure function of the complete input window,
     // search specification, implementation version, and campaign label.  A
     // wall-clock seed would make promotion evidence irreproducible.
@@ -285,6 +286,7 @@ pub fn run_staged_research_with_seed_winner(
         stage1_pool,
         config.warmup_start,
         window.len(),
+        Some(&affinity),
     )?;
     let entry_finalists = finalist_candidates(&stage1);
 
@@ -324,6 +326,7 @@ pub fn run_staged_research_with_seed_winner(
         config.warmup_start,
         window.len(),
         true,
+        Some(&affinity),
     )?;
     let exit_finalists = finalist_candidates(&stage2);
     if entry_finalists.is_empty() || exit_finalists.is_empty() {
@@ -387,6 +390,9 @@ pub fn run_staged_research_with_seed_winner(
     }
     let (window_bar_regimes, window_observed_regimes) =
         compute_window_bar_regimes(&window, stage1.score_start, window.len());
+    let current_regime = jepa_risk_profile(&window, None)
+        .map(|(_, regime, _)| regime)
+        .unwrap_or(JepaRegime::Unknown);
     // Replay the strongest complete configuration exactly, including its grid.
     if let Some(best) = stage1
         .candidates
@@ -394,7 +400,14 @@ pub fn run_staged_research_with_seed_winner(
         .chain(&stage2.candidates)
         .filter(|candidate| qualifies(candidate))
         .min_by(|left, right| {
-            rank_with_regimes(left, right, &window_bar_regimes, window_observed_regimes)
+            rank_with_regimes_and_affinity(
+                left,
+                right,
+                &window_bar_regimes,
+                window_observed_regimes,
+                current_regime,
+                Some(&affinity),
+            )
         })
     {
         // Index zero also gives the incumbent precedence on an exact metrics tie.
@@ -412,6 +425,7 @@ pub fn run_staged_research_with_seed_winner(
         config.warmup_start,
         window.len(),
         true,
+        Some(&affinity),
     )?;
     // A high-return combination with elevated drawdown is valuable evidence,
     // not a dead end. Run one deterministic, finite risk-directed mutation
@@ -436,12 +450,14 @@ pub fn run_staged_research_with_seed_winner(
     stage3.attempt_limit = stage3.candidates.len();
     let (stage3_bar_regimes, stage3_observed_regimes) =
         compute_window_bar_regimes(candles, stage3.score_start, stage3.score_end);
-    stage3.finalist_ids = select_stage_finalists_with_regimes(
+    stage3.finalist_ids = select_stage_finalists_with_regimes_and_affinity(
         ResearchStageKind::EntryExitGridCombinations,
         &mut stage3.candidates,
         config.finalists_per_stage,
         &stage3_bar_regimes,
         stage3_observed_regimes,
+        current_regime,
+        Some(&affinity),
     );
     let combination_finalists = finalist_candidates(&stage3);
 
@@ -468,7 +484,14 @@ pub fn run_staged_research_with_seed_winner(
         config.warmup_start,
         window.len(),
         true,
+        Some(&affinity),
     )?;
+
+    for candidate in stage4.candidates.iter().filter(|c| qualifies(c)) {
+        let family = entry_scenario_family(&candidate.params);
+        affinity.record(current_regime, family, candidate.result.total_return_pct);
+    }
+    save_regime_affinity(Path::new("config"), &affinity);
 
     let start_ts = window[0].ts;
     let end_ts = window[window.len() - 1].ts;
@@ -852,6 +875,7 @@ fn evaluate_stage(
     candidates: Vec<(AlternativeGridParams, Vec<String>)>,
     score_start: usize,
     score_end: usize,
+    affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
 ) -> Result<ResearchStageReport, String> {
     evaluate_stage_with_parents(
         symbol,
@@ -865,6 +889,7 @@ fn evaluate_stage(
         score_start,
         score_end,
         true,
+        affinity,
     )
 }
 
@@ -881,6 +906,7 @@ fn evaluate_stage_with_parents(
     score_start: usize,
     score_end: usize,
     select_finalists: bool,
+    affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
 ) -> Result<ResearchStageReport, String> {
     let stage_id = format!("stage-{}-{:016x}", stage.label(), stage_seed);
     let requested = candidates.len();
@@ -939,7 +965,7 @@ fn evaluate_stage_with_parents(
             &bar_regimes,
             observed_regimes_count,
             window_regime,
-            None,
+            affinity,
         )
     } else {
         Vec::new()

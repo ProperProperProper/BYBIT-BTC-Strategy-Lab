@@ -13,8 +13,8 @@ The canonical long bot uses the causal breakout conditions below on a completed
 35-minute candle. The staged JEPA tester must evaluate complementary non-cross
 entry families as complementary scenario strategies: breakout, EMA-slope trend,
 and volatility expansion. Each family is scored independently across the
-research population. A promotable/executable candidate contains exactly one
-entry family; scenario coverage is measured across the candidate population,
+research population. A promotable/executable candidate stacks `3..=6` distinct
+`AlternativeEntry` families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`); scenario coverage is measured across the candidate population,
 never by combining entry orders in one position. Live/paper execution is
 strictly single-entry and single-position under the shared exposure cap.
 
@@ -62,7 +62,7 @@ strictly less than slow. Older persisted candidates containing one exit object a
 migrated to `[legacy_exit, fixed_ema_cross_down]`; if the legacy exit is already
 the EMA cross-down, it is deduplicated so that fixed rule appears exactly once.
 
-One completed campaign is acceptable in staged exit selection when net return is
+At least 3 completed campaigns (`MIN_BACKTEST_TRADES = 3`) are required in staged exit selection when net return is
 strictly positive, drawdown is reported for evaluation, and structural,
 data-integrity, candidate-provenance, and paper-compatibility checks pass.
 Campaign count, profit factor, trade count, and weak-evidence status are
@@ -71,7 +71,7 @@ and paper-only. Every promoted result records the exact source revision in
 `build_hash`; builds without `GIT_COMMIT_HASH` are marked `unknown`, and the
 release bundler injects the current Git HEAD before compiling.
 
-The selected candidate has one configured entry family. Within a candle,
+The selected candidate stacks `3..=6` distinct `AlternativeEntry` families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`). Within a candle,
 the replay schedules at most one action with deterministic precedence: ladder
 stop protection, ATR trailing, ratchet stop, cross-down overrides, timed profit,
 then ladder targets. A full exit wins over partial work on that candle, and a position

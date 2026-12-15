@@ -25,7 +25,6 @@ use crate::storage::{
     save_trading_system,
 };
 use anyhow::{Context, Result, bail};
-use chrono::Timelike;
 use rusqlite::params;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1563,9 +1562,18 @@ impl PaperTradingBot {
         false
     }
 
+    const MIN_PARAM_RUN_CANDLES: i64 = 2;
+
     fn staged_promotion_cooldown_remaining(&self, now_ts: i64) -> i64 {
         self.last_position_closed_ts
             .map(|closed| (closed + Self::STAGED_PROMOTION_COOLDOWN_SECS - now_ts).max(0))
+            .unwrap_or(0)
+    }
+
+    fn min_param_run_remaining(&self, now_ts: i64) -> i64 {
+        let min_secs = Self::MIN_PARAM_RUN_CANDLES * (self.active_interval.max(1) as i64) * 60;
+        self.last_strategy_promotion_ts
+            .map(|promoted| (promoted + min_secs - now_ts).max(0))
             .unwrap_or(0)
     }
 
@@ -1615,7 +1623,9 @@ impl PaperTradingBot {
         if self.has_any_open_position() || self.strategy_is_locked() {
             return Ok(false);
         }
-        let remaining = self.staged_promotion_cooldown_remaining(now_ts);
+        let remaining = self
+            .staged_promotion_cooldown_remaining(now_ts)
+            .max(self.min_param_run_remaining(now_ts));
         if remaining > 0 {
             self.status_message = format!(
                 "Qualified staged winner queued; promotion cooldown {}s",
@@ -1963,6 +1973,15 @@ impl PaperTradingBot {
             let reason = "open position";
             self.queue_staged_promotion(report, baseline, reason.to_string())?;
             bail!("qualified staged winner queued: {reason}");
+        }
+        let min_run_remaining = self.min_param_run_remaining(now_ts);
+        if min_run_remaining > 0 {
+            self.queue_staged_promotion(
+                report,
+                baseline,
+                format!("min-2-candle param run active: {min_run_remaining}s"),
+            )?;
+            bail!("qualified staged winner queued: min-2-candle param run active");
         }
         let cooldown_remaining = self.staged_promotion_cooldown_remaining(now_ts);
         if cooldown_remaining > 0 {
