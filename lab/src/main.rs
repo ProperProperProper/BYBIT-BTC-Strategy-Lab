@@ -463,7 +463,7 @@ fn main() {
     fs::rename(&temp, &out).unwrap();
     for row in rows.iter().take(10) {
         println!(
-            "selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} families={:?}",
+            "selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_eligible={} families={:?}",
             row.selected,
             row.validation.return_pct,
             row.validation.drawdown_pct,
@@ -476,7 +476,7 @@ fn main() {
     }
     for row in multi_exit.iter().take(5) {
         println!(
-            "multi-exit selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} exits={:?} safety_ema={}/{}",
+            "multi-exit selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_eligible={} exits={:?} safety_ema={}/{}",
             row.selected,
             row.validation.return_pct,
             row.validation.drawdown_pct,

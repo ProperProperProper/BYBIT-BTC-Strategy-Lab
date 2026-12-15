@@ -337,7 +337,7 @@ impl BybitClient {
         Self {
             http: Client::builder()
                 .timeout(Duration::from_secs(15))
-                .user_agent("Bybit-BTC-Alpha-Momentum-Trader/0.1")
+                .user_agent("Bybit-BTC-Strategy-Lab/0.1")
                 .build()
                 .unwrap_or_else(|_| Client::new()),
             base: base.trim_end_matches('/').into(),
