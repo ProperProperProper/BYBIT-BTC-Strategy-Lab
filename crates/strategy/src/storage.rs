@@ -1194,6 +1194,7 @@ pub fn save_interval_evidence(root: &Path, symbol: &str, res: &BacktestResult) -
         );
     }
     let conn = open_param_db(root)?;
+    let (campaign_count, _, campaign_profit_factor) = res.campaign_metrics();
     conn.execute(
         "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
          VALUES (?1,?2,?3,?4,?5,?6,unixepoch())
@@ -1205,8 +1206,8 @@ pub fn save_interval_evidence(root: &Path, symbol: &str, res: &BacktestResult) -
             res.interval as i64,
             res.total_return_pct,
             res.win_rate,
-            res.profit_factor,
-            res.total_trades as i64
+            campaign_profit_factor,
+            campaign_count as i64
         ],
     )?;
     Ok(())
@@ -1223,6 +1224,7 @@ pub fn save_profitable_params(
         return Ok(());
     }
     let conn = open_param_db(root)?;
+    let campaign_count = res.entry_campaign_count();
     let json = serde_json::to_string(params_value)?;
     conn.execute(
         "INSERT INTO profitable_strategy_params(symbol, interval, params_json, return_pct, total_trades, updated_at)
@@ -1231,7 +1233,7 @@ pub fn save_profitable_params(
            return_pct = MAX(return_pct, excluded.return_pct),
            total_trades = MAX(total_trades, excluded.total_trades),
            updated_at = excluded.updated_at",
-        params![tr_data::BYBIT_SYMBOL, interval as i64, json, res.total_return_pct, res.total_trades as i64],
+        params![tr_data::BYBIT_SYMBOL, interval as i64, json, res.total_return_pct, campaign_count as i64],
     )?;
     Ok(())
 }
@@ -1280,12 +1282,13 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
     } else {
         DEFAULT_TESTING_BALANCE * (res.total_return_pct / 100.0)
     };
+    let (campaign_count, _, campaign_profit_factor) = res.campaign_metrics();
     let rec = BacktestStatsRecord {
         interval: res.interval,
         return_pct: res.total_return_pct,
         win_rate: res.win_rate,
-        profit_factor: res.profit_factor,
-        total_trades: res.total_trades,
+        profit_factor: campaign_profit_factor,
+        total_trades: campaign_count,
         cum_pnl_usd,
         campaign_count: res.entry_campaign_count(),
         fill_count: res.exit_fill_count(),
@@ -1326,8 +1329,8 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
             res.interval as i64,
             res.total_return_pct,
             res.win_rate,
-            res.profit_factor,
-            res.total_trades as i64
+            campaign_profit_factor,
+            campaign_count as i64
         ],
     )?;
     if let Ok(mut guard) = STATS_CACHE
