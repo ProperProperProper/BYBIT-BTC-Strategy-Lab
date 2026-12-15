@@ -1050,6 +1050,13 @@ fn validate_evidence_metrics(label: &str, metrics: &StagedMetrics, failures: &mu
             metrics.total_return_pct
         ));
     }
+    if metrics.campaign_count < crate::model::MIN_BACKTEST_TRADES {
+        failures.push(format!(
+            "{label} evidence requires at least {} completed campaigns (got {})",
+            crate::model::MIN_BACKTEST_TRADES,
+            metrics.campaign_count
+        ));
+    }
     if metrics.max_drawdown_pct < 0.0 {
         failures.push(format!(
             "{label} evidence max drawdown must be finite and >= 0% (got {:.2}%)",
