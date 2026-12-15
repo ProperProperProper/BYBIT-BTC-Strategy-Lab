@@ -343,9 +343,7 @@ mod tests {
         let path = project_runtime_dir();
         assert!(path.is_absolute());
         assert!(
-            path.to_string_lossy()
-                .contains("Bybit BTC Unified Grid Trader")
-                || path.ends_with(".runtime")
+            path.to_string_lossy().contains("Bybit BTC Strategy Lab") || path.ends_with(".runtime")
         );
     }
 }

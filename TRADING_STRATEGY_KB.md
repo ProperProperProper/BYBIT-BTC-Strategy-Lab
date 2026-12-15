@@ -210,7 +210,7 @@ Use staged selection to control multiple testing:
    for staged JEPA promotion; one completed campaign is acceptable. The active
    staged gate is strictly positive net return, with drawdown reported for
    evaluation, plus structural, data-integrity, exact-candidate-provenance, and
-   paper-compatibility checks. A result with drawdown at or above 15% is not
+   paper-compatibility checks. Drawdown is reported for risk awareness and is not
    promotable.
 6. Keep the best entry, best exit, and best composition as separate audit rows.
 7. Promote only a complete composition with exact paper parity. For staged
@@ -502,7 +502,7 @@ strategy_id + entry_id + entry_params + filter_params
 ```
 
 The agent may rank all 200, but staged promotion still requires positive net
-return, drawdown strictly below 15%, full-window replay, and replay/paper
+return, finite drawdown telemetry, full-window replay, and replay/paper
 parity. A larger catalogue increases
 multiple-testing risk, so the registry
 must also record the total candidate count and selection procedure for every

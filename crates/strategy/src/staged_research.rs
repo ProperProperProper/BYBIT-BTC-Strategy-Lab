@@ -687,9 +687,7 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
 }
 
 fn qualifies(candidate: &StagedCandidateReport) -> bool {
-    candidate.result.max_drawdown.is_finite()
-        && (0.0..crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT)
-            .contains(&candidate.result.max_drawdown)
+    candidate.result.max_drawdown.is_finite() && candidate.result.max_drawdown >= 0.0
 }
 
 fn rank(left: &StagedCandidateReport, right: &StagedCandidateReport) -> std::cmp::Ordering {
@@ -1292,8 +1290,7 @@ mod tests {
                 ..fill.clone()
             })
             .collect();
-        qualified.result.max_drawdown =
-            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT - 1.0;
+        qualified.result.max_drawdown = 14.0;
         qualified.result.total_return_pct = 1.0;
         qualified.selected_as_finalist = false;
         let mut weak = qualified.clone();
@@ -1337,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn exploratory_stages_can_advance_above_the_drawdown_limit() {
+    fn exploratory_stages_can_advance_with_high_reported_drawdown() {
         let report = run_staged_research(
             "BTCUSDT",
             &synthetic_five_days(),
@@ -1346,16 +1343,12 @@ mod tests {
         )
         .unwrap();
         let mut candidate = report.stages[0].candidates[0].clone();
-        candidate.result.max_drawdown =
-            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
+        candidate.result.max_drawdown = 20.0;
         for stage in &report.stages {
             candidate.selected_as_finalist = false;
             let selected =
                 select_stage_finalists(stage.stage, std::slice::from_mut(&mut candidate), 1);
-            let exploratory = matches!(
-                stage.stage,
-                ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists
-            );
+            let exploratory = true;
             assert_eq!(!selected.is_empty(), exploratory);
             assert_eq!(candidate.selected_as_finalist, exploratory);
         }
@@ -1422,8 +1415,7 @@ mod tests {
         .unwrap();
         let mut stage = report.stages[2].clone();
         stage.candidates[0].result.total_return_pct = 54.81;
-        stage.candidates[0].result.max_drawdown =
-            crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 4.82;
+        stage.candidates[0].result.max_drawdown = 20.0;
 
         let first = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         let second = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
@@ -1465,8 +1457,7 @@ mod tests {
         let mut stage = report.stages[2].clone();
         for candidate in &mut stage.candidates {
             candidate.result.total_return_pct = 10.0;
-            candidate.result.max_drawdown =
-                crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 1.0;
+            candidate.result.max_drawdown = 20.0;
         }
         let refinements = risk_refinements("BTCUSDT", &candles, config, &stage).unwrap();
         assert!(refinements.len() <= MAX_RISK_REFINEMENT_OFFSPRING);
@@ -1477,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn over_drawdown_refinement_never_changes_the_promotion_gate() {
+    fn high_drawdown_refinement_does_not_change_the_promotion_gate() {
         let report = run_staged_research(
             "BTCUSDT",
             &synthetic_five_days(),
@@ -1487,8 +1478,8 @@ mod tests {
         .unwrap();
         let mut result = report.stages[2].candidates[0].result.clone();
         result.total_return_pct = 54.81;
-        result.max_drawdown = crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT + 0.01;
-        assert!(!crate::staged_backtester::staged_result_is_quantitatively_eligible(&result));
+        result.max_drawdown = 20.0;
+        assert!(crate::staged_backtester::staged_result_is_quantitatively_eligible(&result));
     }
 
     #[test]

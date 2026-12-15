@@ -7,6 +7,7 @@ use std::{
 };
 use tr_core::Bar;
 use tr_strategy::alternative_grid::canonical_exit_stack;
+use tr_strategy::model::MIN_BACKTEST_TRADES;
 use tr_strategy::{
     AlternativeGridParams, GridExitFamily, RandomizedResearchBounds, RandomizedResearchConfig,
     StrategyParams, hypotheses::FIVE_ENTRY_ROUTER_FAMILIES, run_alternative_grid_backtest_range,
@@ -74,7 +75,6 @@ struct WindowResult {
     profit_factor: f64,
 }
 
-const MIN_TRADES: usize = 4;
 const SAFETY_EMA_FAST_BOUNDS: (usize, usize) = (2, 7);
 const SAFETY_EMA_SLOW_BOUNDS: (usize, usize) = (8, 14);
 
@@ -84,17 +84,20 @@ const SLIPPAGE_BPS: f64 = 2.0;
 const COMMISSION_RATE: f64 = 0.00055;
 const MULTI_EXIT_SEED: u64 = 0x5EED_4C7B_2026_0004;
 
+fn exclusive_end_ts(last_ts: i64) -> Result<i64, String> {
+    last_ts
+        .checked_add((INTERVAL_MINUTES * 60) as i64)
+        .ok_or_else(|| "candle timestamp overflows exclusive report boundary".into())
+}
+
 fn candle_data_hash(candles: &[Bar]) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for bar in candles {
-        for value in [
-            bar.ts as f64,
-            bar.open,
-            bar.high,
-            bar.low,
-            bar.close,
-            bar.volume,
-        ] {
+        for byte in bar.ts.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
             for byte in value.to_bits().to_le_bytes() {
                 hash ^= u64::from(byte);
                 hash = hash.wrapping_mul(0x100000001b3);
@@ -158,10 +161,11 @@ fn window_result(r: tr_strategy::BacktestResult) -> WindowResult {
 }
 
 fn eligible(r: &WindowResult) -> bool {
-    r.trades >= MIN_TRADES
+    r.trades >= MIN_BACKTEST_TRADES
         && r.return_pct.is_finite()
         && r.return_pct > 0.0
         && r.drawdown_pct.is_finite()
+        && r.drawdown_pct >= 0.0
 }
 
 fn selection_eligible(train: &WindowResult, validation: &WindowResult) -> bool {
@@ -422,33 +426,37 @@ fn main() {
     }
     let multi_exit = optimize_multi_exit_candidates(&bars, train_end, validation_end);
     let start_ts = bars.first().unwrap().ts;
-    let end_ts = bars.last().unwrap().ts;
+    // Replay ranges use an exclusive end boundary. Keep report metadata
+    // aligned with the exact range supplied to the test replay.
+    let end_ts = exclusive_end_ts(bars.last().unwrap().ts)
+        .unwrap_or_else(|error| panic!("invalid report boundary: {error}"));
     if let Some(parent) = out.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::write(
-        &out,
-        serde_json::to_vec_pretty(&LabReport {
-            schema_version: "bybit-btc-strategy-lab.v1",
-            git_commit: option_env!("GIT_COMMIT_HASH").unwrap_or("unknown"),
-            source: "bars.sqlite3:BTCUSDT:35m",
-            symbol: "BTCUSDT",
-            interval_minutes: INTERVAL_MINUTES,
-            candle_count: bars.len(),
-            scored_candle_count: scored.len(),
-            start_ts,
-            end_ts,
-            candle_data_hash: candle_data_hash(bars),
-            slippage_bps: SLIPPAGE_BPS,
-            commission_rate: COMMISSION_RATE,
-            router_seed: "deterministic parameter grid",
-            multi_exit_seed: MULTI_EXIT_SEED,
-            router: rows.clone(),
-            multi_exit: multi_exit.clone(),
-        })
-        .unwrap(),
-    )
+    let report_bytes = serde_json::to_vec_pretty(&LabReport {
+        schema_version: "bybit-btc-strategy-lab.v1",
+        git_commit: option_env!("GIT_COMMIT_HASH").unwrap_or("unknown"),
+        source: "bars.sqlite3:BTCUSDT:35m",
+        symbol: "BTCUSDT",
+        interval_minutes: INTERVAL_MINUTES,
+        candle_count: bars.len(),
+        scored_candle_count: scored.len(),
+        start_ts,
+        end_ts,
+        candle_data_hash: candle_data_hash(bars),
+        slippage_bps: SLIPPAGE_BPS,
+        commission_rate: COMMISSION_RATE,
+        router_seed: "deterministic parameter grid",
+        multi_exit_seed: MULTI_EXIT_SEED,
+        router: rows.clone(),
+        multi_exit: multi_exit.clone(),
+    })
     .unwrap();
+    // Never leave a truncated report if the process is interrupted during
+    // serialization or replacement. The report is an audit artifact.
+    let temp = out.with_extension("json.tmp");
+    fs::write(&temp, report_bytes).unwrap();
+    fs::rename(&temp, &out).unwrap();
     for row in rows.iter().take(10) {
         println!(
             "selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} families={:?}",
@@ -495,10 +503,12 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_rejects_weak_or_risky_windows() {
+    fn eligibility_rejects_weak_or_invalid_windows() {
         assert!(!eligible(&metrics(3, 20.0, 5.0)));
         assert!(!eligible(&metrics(20, 0.0, 5.0)));
-        assert!(eligible(&metrics(4, 20.0, 15.0)));
+        assert!(eligible(&metrics(MIN_BACKTEST_TRADES, 20.0, 14.999)));
+        assert!(eligible(&metrics(MIN_BACKTEST_TRADES, 20.0, 15.0)));
+        assert!(!eligible(&metrics(MIN_BACKTEST_TRADES, 20.0, -0.01)));
         assert!(eligible(&metrics(4, 1.0, 99.0)));
     }
 
@@ -565,6 +575,35 @@ mod tests {
     }
 
     #[test]
+    fn candle_hash_preserves_integer_timestamp_identity() {
+        let first = [Bar::new(
+            9_007_199_254_740_992,
+            100.0,
+            101.0,
+            99.0,
+            100.5,
+            1.0,
+        )];
+        let second = [Bar::new(
+            9_007_199_254_740_993,
+            100.0,
+            101.0,
+            99.0,
+            100.5,
+            1.0,
+        )];
+        assert_ne!(candle_data_hash(&first), candle_data_hash(&second));
+    }
+
+    #[test]
+    fn report_end_boundary_is_exclusive_for_replay_ranges() {
+        let step = (INTERVAL_MINUTES * 60) as i64;
+        let last = 1_000 * step;
+        assert_eq!(exclusive_end_ts(last).unwrap(), last + step);
+        assert!(exclusive_end_ts(i64::MAX).is_err());
+    }
+
+    #[test]
     fn recorded_multi_exit_seed_matches_sampler_default() {
         assert_eq!(MULTI_EXIT_SEED, RandomizedResearchConfig::default().seed);
     }
@@ -619,6 +658,46 @@ mod tests {
     }
 
     #[test]
+    fn selection_ignores_test_metrics_and_keeps_boundaries_disjoint() {
+        let warmup = WARMUP_THIRTY_FIVE_MINUTE_BARS;
+        let scored = CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
+        let train_end = warmup + scored * 60 / 100;
+        let validation_end = warmup + scored * 80 / 100;
+        assert!(warmup < train_end);
+        assert!(train_end < validation_end);
+        assert!(validation_end < REQUIRED_CANDLES);
+
+        let mut candidate = ResultRow {
+            families: vec!["candidate".into()],
+            lookback: 20,
+            ema_fast: 2,
+            ema_slow: 8,
+            stop_loss_pct: 0.01,
+            take_profit_pct: 0.03,
+            train: metrics(4, 1.0, 10.0),
+            validation: metrics(4, 1.0, 10.0),
+            test: metrics(4, 1_000.0, 0.0),
+            train_eligible: false,
+            validation_eligible: false,
+            test_eligible: false,
+            selected: false,
+        };
+        candidate.train_eligible = eligible(&candidate.train);
+        candidate.validation_eligible = eligible(&candidate.validation);
+        candidate.test_eligible = eligible(&candidate.test);
+        assert!(
+            candidate.train_eligible && candidate.validation_eligible && candidate.test_eligible
+        );
+        assert!(selection_eligible(&candidate.train, &candidate.validation));
+
+        candidate.train = metrics(3, -100.0, 1.0);
+        assert!(
+            !selection_eligible(&candidate.train, &candidate.validation),
+            "test performance must not rescue failed train selection"
+        );
+    }
+
+    #[test]
     fn sampled_multi_exit_candidates_keep_mandatory_safety_exit_and_bounds() {
         let candidates = sample_randomized_exit_candidates(
             RandomizedResearchConfig {
@@ -635,9 +714,9 @@ mod tests {
 
     #[test]
     fn selection_requires_train_and_validation_gates() {
-        let train = metrics(4, 1.0, 10.0);
-        let validation = metrics(4, 1.0, 10.0);
-        let failed_train = metrics(3, 100.0, 1.0);
+        let train = metrics(MIN_BACKTEST_TRADES, 1.0, 10.0);
+        let validation = metrics(MIN_BACKTEST_TRADES, 1.0, 10.0);
+        let failed_train = metrics(MIN_BACKTEST_TRADES - 1, 100.0, 1.0);
         assert!(selection_eligible(&train, &validation));
         assert!(!selection_eligible(&failed_train, &validation));
     }

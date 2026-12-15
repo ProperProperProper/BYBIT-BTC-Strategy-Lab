@@ -6,7 +6,6 @@
 //! safety or promotion path.
 
 use crate::model::BacktestResult;
-use crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT;
 use crate::staged_research::{ResearchStageKind, StagedResearchReport};
 use serde::{Deserialize, Serialize};
 
@@ -252,7 +251,7 @@ impl StagedResearchTelemetry {
             if !result.trades.is_empty()
                 && result.total_return_pct.is_finite()
                 && result.max_drawdown.is_finite()
-                && result.max_drawdown >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT
+                && result.max_drawdown >= 0.0
                 && self
                     .best_over_drawdown
                     .as_ref()

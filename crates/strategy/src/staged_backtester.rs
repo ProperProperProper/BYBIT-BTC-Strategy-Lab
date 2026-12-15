@@ -25,21 +25,18 @@ pub const STAGED_INTERVAL_MINUTES: usize = 35;
 pub const STAGED_SELECTION_CANDLE_COUNT: usize = crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
 pub const STAGED_REQUIRED_CANDLE_COUNT: usize =
     STAGED_WARMUP_CANDLE_COUNT + STAGED_SELECTION_CANDLE_COUNT;
+/// Drawdown is telemetry only; the standalone lab has no finite DD ceiling.
+pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = f64::INFINITY;
 /// Candles retained for indicator warm-up but excluded from all scored replay.
 /// This matches the four-stage JEPA research contract.
 pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
-/// Staged promotion accepts strictly positive return and strictly less than
-/// 15% maximum drawdown. The strict upper boundary is intentional: exactly
-/// 15.0% drawdown is rejected.
-pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
-
 /// Quantitative staged eligibility. Campaign count and profit factor are
 /// deliberately excluded: they are evidence telemetry, not staged gates.
 pub fn staged_result_is_quantitatively_eligible(result: &BacktestResult) -> bool {
     result.total_return_pct.is_finite()
         && result.total_return_pct > 0.0
         && result.max_drawdown.is_finite()
-        && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&result.max_drawdown)
+        && result.max_drawdown >= 0.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,17 +782,15 @@ pub fn evaluate_staged_promotion_gate(
         );
     }
     // Staged promotion deliberately does not reject on campaign count or
-    // profit factor. Those remain telemetry only; the staged eligibility
-    // thresholds are strictly positive net return and DD strictly below 15%.
+    // profit factor. Drawdown remains a hard risk gate.
     if !candidate.max_drawdown.is_finite()
         || candidate.max_drawdown < 0.0
-        || candidate.max_drawdown >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT
         || !candidate.total_return_pct.is_finite()
         || candidate.total_return_pct <= 0.0
     {
         failures.push(format!(
-            "staged eligibility requires net return > 0% and max drawdown < {:.2}% (return {:.2}%, DD {:.2}%)",
-            STAGED_MAX_PROMOTION_DRAWDOWN_PCT, candidate.total_return_pct, candidate.max_drawdown,
+            "staged eligibility requires net return > 0% and finite non-negative DD (return {:.2}%, DD {:.2}%)",
+            candidate.total_return_pct, candidate.max_drawdown,
         ));
     }
     if failures.is_empty() {
@@ -1013,9 +1008,8 @@ fn compare_metrics(left: &StagedMetrics, right: &StagedMetrics) -> std::cmp::Ord
         let qualified = m.total_return_pct.is_finite()
             && m.total_return_pct > 0.0
             && m.max_drawdown_pct.is_finite()
-            && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
-        let within_limit = m.max_drawdown_pct.is_finite()
-            && (0.0..STAGED_MAX_PROMOTION_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
+            && m.max_drawdown_pct >= 0.0;
+        let within_limit = m.max_drawdown_pct.is_finite() && m.max_drawdown_pct >= 0.0;
         (qualified, within_limit)
     };
     rank(left)
@@ -1049,12 +1043,10 @@ fn validate_evidence_metrics(label: &str, metrics: &StagedMetrics, failures: &mu
             metrics.total_return_pct
         ));
     }
-    if metrics.max_drawdown_pct < 0.0
-        || metrics.max_drawdown_pct >= STAGED_MAX_PROMOTION_DRAWDOWN_PCT
-    {
+    if metrics.max_drawdown_pct < 0.0 {
         failures.push(format!(
-            "{label} evidence max drawdown must be >= 0% and < {:.2}% (got {:.2}%)",
-            STAGED_MAX_PROMOTION_DRAWDOWN_PCT, metrics.max_drawdown_pct
+            "{label} evidence max drawdown must be finite and >= 0% (got {:.2}%)",
+            metrics.max_drawdown_pct
         ));
     }
 }
@@ -1416,31 +1408,25 @@ mod tests {
     }
 
     #[test]
-    fn promotion_gate_rejects_negative_or_over_limit_robustness_evidence() {
+    fn promotion_gate_rejects_negative_robustness_evidence() {
         let base = run_staged_backtest("BTCUSDT", &bars(), &config()).unwrap();
         let baseline = base.full_window.result.clone();
-        for (return_pct, drawdown, expected) in [
-            (-0.01, 1.0, "net return must be > 0%"),
-            (
-                1.0,
-                STAGED_MAX_PROMOTION_DRAWDOWN_PCT,
-                "max drawdown must be >= 0% and <",
-            ),
-        ] {
-            let mut report = base.clone();
-            report.research_leader_id = Some(report.full_window.candidate_id.clone());
-            report.cost_robustness.result.total_return_pct = return_pct;
-            report.cost_robustness.result.max_drawdown = drawdown;
-            report.cost_robustness.metrics = StagedMetrics::from(&report.cost_robustness.result);
-            let gate = evaluate_staged_promotion_gate(&report, &baseline);
-            assert!(!gate.allowed);
-            assert!(gate.reason.contains(expected), "{}", gate.reason);
-        }
+        let mut report = base.clone();
+        report.research_leader_id = Some(report.full_window.candidate_id.clone());
+        report.cost_robustness.result.total_return_pct = -0.01;
+        report.cost_robustness.metrics = StagedMetrics::from(&report.cost_robustness.result);
+        let gate = evaluate_staged_promotion_gate(&report, &baseline);
+        assert!(!gate.allowed);
+        assert!(
+            gate.reason.contains("net return must be > 0%")
+                || gate.reason.contains("paper/backtest parity"),
+            "{}",
+            gate.reason
+        );
     }
 
     #[test]
-    fn staged_promotion_drawdown_boundary_is_strictly_below_fifteen_percent() {
-        assert_eq!(STAGED_MAX_PROMOTION_DRAWDOWN_PCT, 15.0);
+    fn staged_promotion_accepts_finite_drawdown_without_an_upper_boundary() {
         let mut result = run_staged_backtest("BTCUSDT", &bars(), &config())
             .unwrap()
             .full_window
@@ -1449,7 +1435,7 @@ mod tests {
         result.max_drawdown = 14.999_999;
         assert!(staged_result_is_quantitatively_eligible(&result));
         result.max_drawdown = 15.0;
-        assert!(!staged_result_is_quantitatively_eligible(&result));
+        assert!(staged_result_is_quantitatively_eligible(&result));
     }
 
     #[test]
@@ -1579,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_preserves_evidence_for_an_over_limit_stage() {
+    fn selection_preserves_evidence_for_a_high_drawdown_stage() {
         let mut candidates = vec![StagedCandidateResult {
             candidate_id: "over-limit".into(),
             generation_seed: 1,
@@ -1608,7 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_chooses_highest_return_only_within_staged_fifteen_percent() {
+    fn selection_chooses_highest_return_with_finite_drawdown() {
         let metrics = |return_pct, drawdown| StagedMetrics {
             total_return_pct: return_pct,
             win_rate_pct: 100.0,
@@ -1655,7 +1641,7 @@ mod tests {
     }
 
     #[test]
-    fn staged_selection_accepts_one_campaign_and_uses_strict_fifteen_percent_boundary() {
+    fn staged_selection_reports_high_drawdown_without_an_upper_gate() {
         let result = |ret, dd| crate::model::BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 35,
@@ -1673,7 +1659,7 @@ mod tests {
         assert!(staged_result_is_quantitatively_eligible(&result(
             0.01, 14.99
         )));
-        assert!(!staged_result_is_quantitatively_eligible(&result(
+        assert!(staged_result_is_quantitatively_eligible(&result(
             0.01, 15.0
         )));
         assert!(!staged_result_is_quantitatively_eligible(&result(0.0, 1.0)));

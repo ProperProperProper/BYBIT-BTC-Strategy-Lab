@@ -642,14 +642,9 @@ pub fn refine_from_backtest(
     // A poor/fragile replay widens the entry context by one candle; a strong
     // replay with low DD can cautiously tighten it by one. Both moves are
     // bounded and use only evidence from the completed result.
-    let risk_bad = result.max_drawdown
-        >= crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT
-        || result.total_return_pct <= 0.0
-        || result.profit_factor < 1.0;
-    let robust = result.total_return_pct > 0.0
-        && result.max_drawdown >= 0.0
-        && result.max_drawdown < crate::staged_backtester::STAGED_MAX_PROMOTION_DRAWDOWN_PCT
-        && result.profit_factor >= 1.0;
+    let risk_bad = result.total_return_pct <= 0.0 || result.profit_factor < 1.0;
+    let robust =
+        result.total_return_pct > 0.0 && result.max_drawdown >= 0.0 && result.profit_factor >= 1.0;
     if risk_bad && confidence >= 0.25 {
         out.donchian_lookback = out.donchian_lookback.saturating_add(1);
         out.min_rel_volume = (out.min_rel_volume + 0.02 * confidence)

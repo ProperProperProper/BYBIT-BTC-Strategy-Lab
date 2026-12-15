@@ -33,7 +33,7 @@ pub mod paper;
 pub mod remote;
 pub mod rt;
 
-/// Portable runtime root for the desktop BTC application. An explicit
+/// Portable runtime root for the standalone Strategy Lab. An explicit
 /// override is useful for controlled deployments and tests; otherwise state
 /// lives in the user's platform application-data directory rather than a
 /// compile-time source checkout path.
@@ -45,10 +45,10 @@ pub fn runtime_dir() -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
         return std::path::PathBuf::from(home)
-            .join("Library/Application Support/Bybit BTC Unified Grid Trader");
+            .join("Library/Application Support/Bybit BTC Strategy Lab");
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join(".bybit-btc-long-alpha-momentum-trader");
+        return std::path::PathBuf::from(home).join(".bybit-btc-strategy-lab");
     }
     std::env::current_exe()
         .ok()
