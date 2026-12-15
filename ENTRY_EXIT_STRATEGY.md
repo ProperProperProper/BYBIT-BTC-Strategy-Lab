@@ -63,7 +63,7 @@ migrated to `[legacy_exit, fixed_ema_cross_down]`; if the legacy exit is already
 the EMA cross-down, it is deduplicated so that fixed rule appears exactly once.
 
 One completed campaign is acceptable in staged exit selection when net return is
-strictly positive, maximum drawdown is strictly below 15%, and structural,
+strictly positive, drawdown is reported for evaluation, and structural,
 data-integrity, candidate-provenance, and paper-compatibility checks pass.
 Campaign count, profit factor, trade count, and weak-evidence status are
 telemetry; they are not staged rejection gates. Production remains long-only

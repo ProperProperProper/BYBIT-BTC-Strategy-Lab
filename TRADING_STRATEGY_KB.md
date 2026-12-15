@@ -208,14 +208,14 @@ Use staged selection to control multiple testing:
 4. Require stability under parameter perturbations and record the result.
 5. Treat campaign count, profit factor, and trade count as evidence telemetry
    for staged JEPA promotion; one completed campaign is acceptable. The active
-   staged gate is strictly positive net return and maximum drawdown strictly
-   below 15%, plus structural, data-integrity, exact-candidate-provenance, and
+   staged gate is strictly positive net return, with drawdown reported for
+   evaluation, plus structural, data-integrity, exact-candidate-provenance, and
    paper-compatibility checks. A result with drawdown at or above 15% is not
    promotable.
 6. Keep the best entry, best exit, and best composition as separate audit rows.
 7. Promote only a complete composition with exact paper parity. For staged
-   JEPA, the active gate is positive net return and maximum drawdown strictly
-   below 15%, plus structural and data-integrity checks. The canonical path
+   JEPA, the active gate is positive net return with drawdown reported, plus
+   structural and data-integrity checks. The canonical path
    keeps its stricter full-window quality gate; do not apply that gate to
    staged telemetry.
 

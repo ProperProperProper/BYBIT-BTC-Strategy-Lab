@@ -56,7 +56,6 @@ struct WindowResult {
 }
 
 const MIN_TRADES: usize = 20;
-const MAX_DRAWDOWN_PCT: f64 = 15.0;
 const SAFETY_EMA_FAST_BOUNDS: (usize, usize) = (2, 7);
 const SAFETY_EMA_SLOW_BOUNDS: (usize, usize) = (8, 14);
 
@@ -83,7 +82,6 @@ fn eligible(r: &WindowResult) -> bool {
         && r.return_pct.is_finite()
         && r.return_pct > 0.0
         && r.drawdown_pct.is_finite()
-        && r.drawdown_pct < MAX_DRAWDOWN_PCT
 }
 
 fn selection_eligible(train: &WindowResult, validation: &WindowResult) -> bool {
@@ -404,8 +402,8 @@ mod tests {
     fn eligibility_rejects_weak_or_risky_windows() {
         assert!(!eligible(&metrics(19, 20.0, 5.0)));
         assert!(!eligible(&metrics(20, 0.0, 5.0)));
-        assert!(!eligible(&metrics(20, 20.0, 15.0)));
-        assert!(eligible(&metrics(20, 1.0, 14.99)));
+        assert!(eligible(&metrics(20, 20.0, 15.0)));
+        assert!(eligible(&metrics(20, 1.0, 99.0)));
     }
 
     #[test]

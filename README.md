@@ -8,7 +8,7 @@ The lab:
 - tests combinations of five causal entry families;
 - uses the shared production backtester, fees, slippage, and next-candle execution;
 - enforces one open position at a time and no pyramiding;
-- records every tested configuration and ranks by net return, drawdown, trade count, and profit factor.
+- records every tested configuration and ranks by net return, drawdown, trade count, and profit factor; drawdown is reported, not used as a hard rejection gate.
 
 Run:
 
