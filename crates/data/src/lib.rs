@@ -39,6 +39,8 @@ pub mod rt;
 /// compile-time source checkout path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn runtime_dir() -> std::path::PathBuf {
+    // The lab-specific override is canonical; retain the former name for
+    // existing local installations that still use it.
     if let Some(path) = std::env::var_os("BYBIT_BTC_STRATEGY_LAB_DATA_DIR")
         .or_else(|| std::env::var_os("BYBIT_BTC_GRID_DATA_DIR"))
     {

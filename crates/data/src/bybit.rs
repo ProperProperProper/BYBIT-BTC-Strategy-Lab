@@ -256,6 +256,19 @@ fn timestamp_is_fresh(now_ms: i64, observed_ms: i64, max_age_ms: i64) -> bool {
     (0..=max_age_ms).contains(&now_ms.saturating_sub(observed_ms))
 }
 
+fn encode_query_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn parse_positive_finite_ticker_number(row: &Value, field: &str) -> Result<f64> {
     row[field]
         .as_str()
@@ -576,7 +589,7 @@ impl BybitClient {
             );
             if let Some(page_cursor) = &cursor {
                 query.push_str("&cursor=");
-                query.push_str(page_cursor);
+                query.push_str(&encode_query_component(page_cursor));
             }
             let response = self
                 .fetch_order_status_endpoint("/v5/execution/list", &query)
@@ -1819,9 +1832,12 @@ mod tests {
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
                 let request = String::from_utf8_lossy(&buf[..n]);
-                assert_eq!(request.contains("cursor=next"), page == 1);
+                assert_eq!(
+                    request.contains("cursor=next%2Bwith%2Freserved%3Fchars"),
+                    page == 1
+                );
                 let body = if page == 0 {
-                    r#"{"retCode":0,"result":{"list":[{"execId":"a","orderId":"o","execTime":"1000","side":"Buy","execPrice":"10","execQty":"1","execFee":"0","isMaker":"0"}],"nextPageCursor":"next"}}"#
+                    r#"{"retCode":0,"result":{"list":[{"execId":"a","orderId":"o","execTime":"1000","side":"Buy","execPrice":"10","execQty":"1","execFee":"0","isMaker":"0"}],"nextPageCursor":"next+with/reserved?chars"}}"#
                 } else {
                     r#"{"retCode":0,"result":{"list":[{"execId":"b","orderId":"o","execTime":"1000","side":"Sell","execPrice":"11","execQty":"1","execFee":"0","isMaker":"1"}],"nextPageCursor":""}}"#
                 };
