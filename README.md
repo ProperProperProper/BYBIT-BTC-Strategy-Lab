@@ -12,6 +12,37 @@ See [SETUP.md](SETUP.md) for macOS, Ubuntu, and openSUSE installation instructio
 
 ---
 
+## Architecture & Data Flow
+
+1. **35m Candle Aggregation**: Completed Bybit BTCUSDT candles are aggregated into 35-minute bars and stored in the local SQLite cache (`tr-data`).
+2. **2,056-Bar Window**: Research evaluates a strict 2,056-bar 35m window (`256` warm-up bars + `1,800` scored bars).
+3. **15m Staged JEPA Research**: Every 15 minutes (`900s`), `staged_research.rs` searches across 20 active entry families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`) and 11 exit families using JEPA regime detection, `RegimeStrategyAffinity`, and `regime_dispersion_score` to favor strategies that perform across multiple market regimes.
+4. **Exact Causal Replay Gate**: Qualified candidates (`MIN_BACKTEST_TRADES = 3`) are verified with exact causal next-candle replay before promotion.
+5. **2-Candle & Flat-Position Promotion Guard**: `bot.rs` only promotes new parameters when the active position is flat and the current parameters have run for at least 2 candles.
+6. **Dual Paper Traders**: `paper_bot.rs` runs two independent paper traders side by side—a **15m Adaptive Paper Trader** and a **24h Daily Paper Trader**—with separate wallets, PnL, and trade histories.
+
+## Web Dashboard & HTTP API
+
+Running `paper_bot` serves a live web dashboard at `http://127.0.0.1:8787` (override with `--port <PORT>`):
+
+- **HTTP Endpoints**:
+  - `GET /api/status` — Current bot status, active parameters, and trader snapshots.
+  - `GET /api/snapshot` — Alias for `/api/status`.
+  - `POST /api/start` — Start the paper trading loop.
+  - `POST /api/stop` — Stop the paper trading loop.
+- **Dashboard Views**:
+  - Side-by-side **15m Adaptive** vs **24h Daily Paper Trader** cards.
+  - Separate trade history tables for each paper trader.
+  - Top 6 staged research candidates from the latest research cycle.
+
+## Paper Trading Guarantees
+
+- **60s Tick Cadence**: The paper runner ticks every 60 seconds by default (override with `--tick-secs <SECS>`).
+- **60,000 ms BBO Freshness**: Live Best Bid/Offer (BBO) quotes are validated against a 60,000 ms freshness threshold.
+- **No Redraw / No Backdated Fills**: Orders execute strictly on live BBO pricing at tick time; historical bars and fills are never redrawn or backdated.
+
+---
+
 Dedicated offline research project for improving the BTCUSDT strategy. It is deliberately separate from the live/paper application.
 
 The lab:

@@ -86,3 +86,30 @@ Paper state, active strategy configs (`paper.json`), and staged research reports
 - **Linux (Ubuntu / openSUSE)**: `~/.local/share/Bybit BTC Strategy Lab/` (or `$XDG_DATA_HOME/Bybit BTC Strategy Lab/`)
   - Primary 15m trader state & `strategies/US-BTCUSDT/paper.json` live at the root of this directory.
   - Secondary 24h trader state lives under `paper_24h/` inside this directory.
+
+---
+
+## 5. Troubleshooting
+
+### OpenSSL / `pkg-config` errors on Linux
+If `cargo check` or `cargo build` fails looking for `openssl` or `pkg-config`:
+- **Ubuntu**:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+  ```
+- **openSUSE**:
+  ```bash
+  sudo zypper install -y pkg-config libopenssl-devel
+  ```
+
+### Port `8787` already in use
+If `paper_bot` fails to bind `127.0.0.1:8787`, either stop the existing process or pass `--port <PORT>`:
+```bash
+cargo run -p tr-strategy --bin paper_bot -- --port 8788
+```
+
+### Verify the HTTP API with `curl`
+Once `paper_bot` is running, verify that the dashboard API is responding:
+```bash
+curl -s http://127.0.0.1:8787/api/status
+```
