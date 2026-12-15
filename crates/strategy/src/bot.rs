@@ -5232,6 +5232,9 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static SCHEDULER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn full_in_memory_window_must_still_be_fresh() {
@@ -5397,6 +5400,7 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
+        let _guard = SCHEDULER_TEST_LOCK.lock().unwrap();
         let (mut bot, root) = seed_staged_scheduler_bot();
         let _outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5527,6 +5531,7 @@ mod tests {
 
     #[test]
     fn scheduler_rejects_staged_promotion_without_four_campaigns() {
+        let _guard = SCHEDULER_TEST_LOCK.lock().unwrap();
         let (mut bot, root) = seed_staged_scheduler_bot();
         let outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
