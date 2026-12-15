@@ -271,9 +271,9 @@ fn optimize_multi_exit_candidates(
 }
 
 fn main() {
-    // Keep the lab independent from the desktop app's machine-specific
-    // Application Support path. Supply a copied SQLite cache explicitly, or
-    // place one at the documented local default.
+    // Keep the lab independent from the desktop app runtime directory. Supply
+    // a copied SQLite cache explicitly, or place one at the documented local
+    // default.
     let db = env::var("ROUTER_DB").unwrap_or_else(|_| "data/bars.sqlite3".into());
     let out =
         PathBuf::from(env::var("LAB_REPORT").unwrap_or_else(|_| "reports/latest.json".into()));

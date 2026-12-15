@@ -34,9 +34,9 @@ fn is_bybit_btc_symbol(symbol: &str) -> bool {
     )
 }
 
-/// BTC paper data has one production timeframe.  Enforce it at the provider
+/// BTC paper data has one production timeframe. Enforce it at the provider
 /// boundary as well as in the UI: callers such as chart paging and restored
-/// preferences must not be able to reintroduce a legacy 4m/7m series.
+/// preferences must not reintroduce any non-production interval.
 fn btc_timeframe(_requested: Timeframe) -> Timeframe {
     PRODUCTION_STRATEGY_TIMEFRAME
 }
