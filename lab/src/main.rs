@@ -503,6 +503,14 @@ mod tests {
     }
 
     #[test]
+    fn research_window_contract_is_exactly_five_days_of_35m_data() {
+        assert_eq!(WARMUP_THIRTY_FIVE_MINUTE_BARS, 256);
+        assert_eq!(CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, 1_800);
+        assert_eq!(REQUIRED_CANDLES, 2_056);
+        assert_eq!(INTERVAL_MINUTES, 35);
+    }
+
+    #[test]
     fn eligibility_rejects_weak_or_invalid_windows() {
         assert!(!eligible(&metrics(3, 20.0, 5.0)));
         assert!(!eligible(&metrics(20, 0.0, 5.0)));

@@ -13,10 +13,13 @@ fn main() {
         .map(|value| value.trim().to_owned())
         .filter(|value| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .unwrap_or_else(|| "unknown".to_owned());
+    // Porcelain status includes staged and untracked files. `git diff
+    // --quiet` only sees unstaged tracked changes and can falsely certify a
+    // report when provenance-affecting files are staged or newly created.
     let dirty = Command::new("git")
-        .args(["diff", "--quiet"])
-        .status()
-        .map(|status| !status.success())
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .map(|output| !output.status.success() || !output.stdout.is_empty())
         .unwrap_or(true);
     let provenance = if dirty {
         format!("{commit}-dirty")
