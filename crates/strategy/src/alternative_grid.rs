@@ -137,6 +137,12 @@ pub enum GridExitFamily {
         mode: RatchetMode,
         cross_down_override: CrossDownOverride,
     },
+    /// Causal breakeven/profit-lock stop armed once peak close reaches `arm_atr_multiple * ATR`.
+    SmartBreakeven {
+        atr_period: usize,
+        arm_atr_multiple: f64,
+        lock_atr_multiple: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,6 +595,7 @@ impl AlternativeGridParams {
             .iter()
             .map(|exit| match *exit {
                 GridExitFamily::AtrTrailing { atr_period, .. }
+                | GridExitFamily::SmartBreakeven { atr_period, .. }
                 | GridExitFamily::Ratchet {
                     atr_period,
                     mode: RatchetMode::Atr,
@@ -968,6 +975,7 @@ fn run_alternative_grid_replay_range(
     let activation_atrs = activation_atr_series(candles, params.activation);
     let trailing_atrs = params.exits.iter().find_map(|exit| match *exit {
         GridExitFamily::AtrTrailing { atr_period, .. }
+        | GridExitFamily::SmartBreakeven { atr_period, .. }
         | GridExitFamily::Ratchet {
             mode: RatchetMode::Atr,
             atr_period,
@@ -1114,6 +1122,29 @@ fn run_alternative_grid_replay_range(
                 .exits
                 .iter()
                 .any(|exit| update_ratchet_stop(open, *exit, i, candles, trailing_atrs.as_deref()));
+            let smart_breakeven_hit = params.exits.iter().any(|exit| match *exit {
+                GridExitFamily::SmartBreakeven {
+                    arm_atr_multiple,
+                    lock_atr_multiple,
+                    ..
+                } if i > 0 => {
+                    let prior_atr = trailing_atrs
+                        .as_ref()
+                        .and_then(|values| values.get(i - 1))
+                        .copied()
+                        .unwrap_or(0.0);
+                    if prior_atr <= 0.0
+                        || open.peak_close < open.entry_price + arm_atr_multiple * prior_atr
+                    {
+                        return false;
+                    }
+                    let breakeven_stop = (open.entry_price
+                        * (1.0 + 2.0 * fee_rate + 2.0 * slip + 0.0002))
+                        .max(open.entry_price + lock_atr_multiple * prior_atr);
+                    candles[i].low <= breakeven_stop || candles[i].close <= breakeven_stop
+                }
+                _ => false,
+            });
 
             if pending.is_none() && stop_hits > 0 {
                 let start = open.next_sl;
@@ -1136,6 +1167,10 @@ fn run_alternative_grid_replay_range(
             } else if pending.is_none() && ratchet_hit {
                 pending = Some(PendingAction::Full {
                     reason: "RATCHET_STOP",
+                });
+            } else if pending.is_none() && smart_breakeven_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "SMART_BREAKEVEN",
                 });
             } else if pending.is_none()
                 && cross_down
@@ -1776,6 +1811,28 @@ fn validate_exit(exit: GridExitFamily) -> Result<(), String> {
             validate_range("ratchet offset", offset, (0.0001, 0.50))?;
             if matches!(mode, RatchetMode::Atr) {
                 validate_usize("ratchet ATR period", atr_period, ALT_GRID_ATR_PERIOD_BOUNDS)?;
+            }
+            Ok(())
+        }
+        GridExitFamily::SmartBreakeven {
+            atr_period,
+            arm_atr_multiple,
+            lock_atr_multiple,
+        } => {
+            if atr_period < 2 {
+                return Err(format!(
+                    "smart breakeven ATR period must be at least 2 (got {atr_period})"
+                ));
+            }
+            if !arm_atr_multiple.is_finite() || arm_atr_multiple <= 0.0 {
+                return Err(format!(
+                    "smart breakeven arm ATR multiple must be finite and > 0.0 (got {arm_atr_multiple})"
+                ));
+            }
+            if !lock_atr_multiple.is_finite() || lock_atr_multiple < 0.0 {
+                return Err(format!(
+                    "smart breakeven lock ATR multiple must be finite and >= 0.0 (got {lock_atr_multiple})"
+                ));
             }
             Ok(())
         }
@@ -3259,5 +3316,111 @@ mod tests {
             b.close = 1.0;
         }
         assert!(alternative_entry_signal_at(custom, signal_idx, &mutated));
+    }
+
+    #[test]
+    fn smart_breakeven_arms_after_threshold_and_exits_with_positive_net_pnl() {
+        let mut params = AlternativeGridParams::default();
+        params.entries = vec![AlternativeEntry::Breakout {
+            lookback: 5,
+            buffer_pct: 0.0,
+        }];
+        params.construction = GridConstruction::Percentage {
+            spacing_pct: 0.05,
+        };
+        params.levels = 1;
+        params.exits = canonical_exit_stack(&[GridExitFamily::SmartBreakeven {
+            atr_period: 3,
+            arm_atr_multiple: 2.0,
+            lock_atr_multiple: 0.5,
+        }]);
+        params.validate().unwrap();
+        let mut promo = params.clone();
+        promo.entries = vec![
+            AlternativeEntry::Breakout {
+                lookback: 5,
+                buffer_pct: 0.0,
+            },
+            AlternativeEntry::Breakout {
+                lookback: 6,
+                buffer_pct: 0.0,
+            },
+            AlternativeEntry::VolatilityExpansion {
+                atr_period: 14,
+                min_range_atr: 1.5,
+                min_close_change_pct: 0.005,
+            },
+        ];
+        promo.validate_for_promotion().unwrap();
+
+        let mut invalid = params.clone();
+        invalid.exits = canonical_exit_stack(&[GridExitFamily::SmartBreakeven {
+            atr_period: 1,
+            arm_atr_multiple: 2.0,
+            lock_atr_multiple: 0.5,
+        }]);
+        assert!(invalid.validate().is_err());
+        assert!(invalid.validate_for_promotion().is_err());
+
+        // Build 35m candles: flat base around 100.0 (ATR ~ 2.0), breakout at bar 5,
+        // then small pullback (before arming: peak_close < entry + 2 * ATR),
+        // then rally to 110.0 (arms SmartBreakeven), then pullback to trigger exit.
+        let mut bars = Vec::new();
+        let prices = [
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 103.0, 99.5, 102.5), // breakout signal
+            (102.5, 103.5, 102.0, 103.0), // entry at open=102.5; peak_close=103.0 (< 102.5 + 2*ATR)
+            (103.0, 103.2, 101.0, 102.0), // dip below entry+fees, must NOT arm/exit SmartBreakeven
+            (102.0, 110.5, 102.0, 110.0), // arms SmartBreakeven (peak_close=110.0 >= 102.5 + 2*ATR)
+            (110.0, 110.0, 102.6, 103.0), // low <= breakeven_stop -> triggers SMART_BREAKEVEN
+            (104.0, 104.5, 103.5, 104.0), // next bar open=104.0 executes PendingAction::Full
+            (104.0, 105.0, 103.5, 104.5),
+        ];
+        for (i, &(o, h, l, c)) in prices.iter().enumerate() {
+            bars.push(Bar {
+                ts: (i as i64 + 1) * 35 * 60,
+                open: o,
+                high: h,
+                low: l,
+                close: c,
+                volume: 1_000.0,
+            });
+        }
+
+        let slippage_bps = 5.0;
+        let fee_rate = 0.001;
+        let slip = slippage_bps / 10_000.0;
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &bars,
+            params,
+            10_000.0,
+            0.5,
+            slippage_bps,
+            fee_rate,
+        )
+        .unwrap();
+
+        let exit_trade = result
+            .trades
+            .iter()
+            .find(|t| t.reason == "SMART_BREAKEVEN")
+            .expect("expected SMART_BREAKEVEN exit");
+        assert!(
+            exit_trade.exit_price > exit_trade.entry_price * (1.0 + 2.0 * fee_rate + 2.0 * slip),
+            "exit_price {} should exceed entry_price {} + round-trip costs",
+            exit_trade.exit_price,
+            exit_trade.entry_price
+        );
+        assert!(
+            exit_trade.net_pnl > 0.0,
+            "SmartBreakeven exit should have positive net PnL, got {}",
+            exit_trade.net_pnl
+        );
     }
 }

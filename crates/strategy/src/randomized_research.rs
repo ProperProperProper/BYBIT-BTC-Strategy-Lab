@@ -767,7 +767,7 @@ fn sample_exit(
     bounds: RandomizedResearchBounds,
     ordinal: usize,
 ) -> GridExitFamily {
-    match ordinal % 8 {
+    match ordinal % 9 {
         0 => GridExitFamily::Ladder,
         1 => GridExitFamily::CrossDownFull {
             min_profit_pct: rng.f64(bounds.exit_profit_pct.0, bounds.exit_profit_pct.1),
@@ -796,7 +796,7 @@ fn sample_exit(
                 CrossDownOverride::FirstStopTranche
             },
         },
-        _ => GridExitFamily::Ratchet {
+        6 | 7 => GridExitFamily::Ratchet {
             activation_pct: rng.f64(bounds.exit_profit_pct.0, bounds.exit_profit_pct.1),
             step: rng.f64(0.0001, bounds.percentage_spacing_pct.1.min(0.05)),
             offset: rng.f64(0.0001, bounds.percentage_spacing_pct.1.min(0.05)),
@@ -804,6 +804,12 @@ fn sample_exit(
             mode: RatchetMode::Atr,
             cross_down_override: CrossDownOverride::None,
         },
+        8 => GridExitFamily::SmartBreakeven {
+            atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
+            arm_atr_multiple: rng.f64(bounds.atr_multiplier.0, bounds.atr_multiplier.1),
+            lock_atr_multiple: rng.f64(0.0, 1.0),
+        },
+        _ => unreachable!(),
     }
 }
 
@@ -854,6 +860,7 @@ fn exit_family(exit: GridExitFamily) -> String {
             mode: RatchetMode::Atr,
             ..
         } => "ratchet_atr_override",
+        GridExitFamily::SmartBreakeven { .. } => "smart_breakeven",
     }
     .into()
 }
