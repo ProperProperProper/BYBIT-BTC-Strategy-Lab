@@ -194,7 +194,7 @@ fn keychain_value(account: &str) -> Option<String> {
             "-a",
             account,
             "-s",
-            "Bybit BTC Unified Grid Trader",
+            "Bybit BTC Strategy Lab",
             "-w",
         ])
         .output()
@@ -1171,7 +1171,9 @@ impl BybitClient {
         }
         all.sort_by_key(|b| b.ts);
         all.dedup_by_key(|b| b.ts);
-        all.retain(|b| b.ts >= start && b.ts <= end);
+        // Bybit may include the current, still-forming 1m bucket. Do not let
+        // a partial source bar reach the 35m resampler or the research cache.
+        all.retain(|b| b.ts >= start && b.ts + 60 <= end);
         ensure_contiguous_1m(&all)?;
         Ok(all)
     }

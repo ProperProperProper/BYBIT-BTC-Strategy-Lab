@@ -52,13 +52,13 @@ impl BarCache {
     }
 
     pub fn store_bybit_btc_1m(&mut self, bars: &[Bar]) -> Result<()> {
-        let cutoff = chrono::Utc::now().timestamp()
-            - crate::TESTING_WINDOW_SECONDS
-            - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60;
+        let now = chrono::Utc::now().timestamp();
+        let cutoff =
+            now - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60;
         let valid: Vec<Bar> = bars
             .iter()
             .copied()
-            .filter(|b| b.ts >= cutoff && b.ts <= chrono::Utc::now().timestamp() && b.ts % 60 == 0)
+            .filter(|b| b.ts >= cutoff && b.ts + 60 <= now && b.ts % 60 == 0)
             .collect();
         if valid.len() != bars.len() {
             tracing::warn!(
@@ -184,7 +184,7 @@ impl BarCache {
         let now = chrono::Utc::now().timestamp();
         if bars
             .iter()
-            .any(|bar| bar.ts > now || (tf == Timeframe::M35 && bar.ts + tf.seconds() > now))
+            .any(|bar| bar.ts > now || bar.ts + tf.seconds() > now)
         {
             anyhow::bail!("rejecting future or incomplete BTCUSDT bar");
         }
@@ -454,6 +454,15 @@ mod universe_tests {
             1.0,
         );
         assert!(cache.store("BTCUSDT", Timeframe::M35, &[future]).is_err());
+    }
+
+    #[test]
+    fn store_rejects_incomplete_one_minute_bar() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let current_minute = now - now.rem_euclid(Timeframe::M1.seconds());
+        let current = Bar::new(current_minute, 1.0, 1.0, 1.0, 1.0, 1.0);
+        assert!(cache.store("BTCUSDT", Timeframe::M1, &[current]).is_err());
     }
 
     #[test]
