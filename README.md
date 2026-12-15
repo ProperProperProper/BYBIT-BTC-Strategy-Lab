@@ -17,6 +17,13 @@ is local and ignored by Git; the report is JSON and written under the ignored
 `reports/` directory by default. The runner records the source database hash,
 bar-range metadata, and build commit so a result can be traced to its inputs.
 
+## Workspace Crates & Runtime
+
+- `tr-strategy`: offline strategy lab, staged JEPA research (`staged_research.rs` with `RegimeStrategyAffinity`), 20 active entry families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`), and 11 exit families.
+- `tr-data`: local SQLite candle/market-data cache and 35m aggregation.
+- `tr-core` / `tr-proto`: shared execution types, backtester, and protocol definitions.
+- `bybit-btc-strategy-lab`: live/paper runtime (`bot.rs` and `paper_bot.rs`), running on a 15m (900s) research cadence with a 2-candle minimum parameter run and flat-position promotion guard in `bot.rs`, plus the dual **15m Adaptive Paper Trader** and **24h Daily Paper Trader** with web dashboard in `paper_bot.rs`.
+
 Run:
 
 ```sh
