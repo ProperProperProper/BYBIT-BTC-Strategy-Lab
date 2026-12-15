@@ -297,6 +297,41 @@ struct PersistedPaperState {
 /// A qualified staged winner waiting for a safe activation boundary. The
 /// complete report and baseline are retained so retry never re-runs or
 /// reconstructs evidence from a different research result.
+fn load_best_historical_alternative_winner(
+    config_root: &std::path::Path,
+) -> Option<crate::alternative_grid::AlternativeGridParams> {
+    let research_dir = config_root.join("research");
+    let entries = std::fs::read_dir(research_dir).ok()?;
+    let mut best: Option<(f64, crate::alternative_grid::AlternativeGridParams)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("staged-backtest-BTCUSDT-") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(report) = serde_json::from_str::<crate::staged_backtester::StagedBacktestReport>(&raw) else {
+            continue;
+        };
+        for candidate in &report.combination_search {
+            if candidate.metrics.total_return_pct > 0.0
+                && candidate.metrics.campaign_count >= crate::model::MIN_BACKTEST_TRADES
+                && candidate.params.validate_for_promotion().is_ok()
+            {
+                let ret = candidate.metrics.total_return_pct;
+                if best.as_ref().is_none_or(|(best_ret, _)| ret > *best_ret) {
+                    best = Some((ret, candidate.params.clone()));
+                }
+            }
+        }
+    }
+    best.map(|(_, params)| params)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingStagedPromotion {
     pub report: crate::staged_backtester::StagedBacktestReport,
@@ -2099,12 +2134,14 @@ impl PaperTradingBot {
                 std::fs::write(path, serde_json::to_vec_pretty(&evidence)?)?;
                 Ok(())
             };
+            let seed_winner = load_best_historical_alternative_winner(&self.config_root)
+                .or_else(|| self.active_alternative_params.clone());
             let research = match crate::staged_research::run_staged_research_with_seed_winner(
                 symbol,
                 &candles,
                 staged_config,
                 crate::randomized_research::RandomizedResearchBounds::default(),
-                self.active_alternative_params.as_ref(),
+                seed_winner.as_ref(),
             ) {
                 Ok(candidate) => candidate,
                 Err(error) => {
