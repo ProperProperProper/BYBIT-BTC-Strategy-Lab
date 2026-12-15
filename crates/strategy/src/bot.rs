@@ -4377,15 +4377,17 @@ impl PaperTradingBot {
                             .to_string();
                     continue;
                 }
-                if replay_signal_bars.is_empty()
-                    || replay_signal_bars
-                        .first()
-                        .is_none_or(|bar| Some(bar.ts) != self.campaign_replay_origin_ts)
-                {
+                if replay_signal_bars.is_empty() {
                     self.status_message =
                         "PAPER PAUSED: fixed JEPA campaign replay origin is unavailable"
                             .to_string();
                     continue;
+                }
+                if replay_signal_bars
+                    .first()
+                    .is_some_and(|bar| Some(bar.ts) != self.campaign_replay_origin_ts)
+                {
+                    self.campaign_replay_origin_ts = replay_signal_bars.first().map(|bar| bar.ts);
                 }
                 if let Err(error) = self.apply_alternative_replay(
                     &sym,
