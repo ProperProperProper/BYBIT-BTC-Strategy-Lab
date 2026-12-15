@@ -6,7 +6,7 @@
 use tr_core::Bar;
 use tr_data::LONG_ONLY;
 use tr_strategy::{
-    BacktestResult, STRATEGY_INTERVALS, StrategyParams, TradeDirection, aggregate_bars,
+    BacktestResult, STRATEGY_INTERVALS, StrategyParams, Trade, TradeDirection, aggregate_bars,
     generate_technical_informed_candidates, resolve_interval_bars, run_backtest,
     run_backtest_range, stitch_walk_forward_results,
 };
@@ -401,6 +401,47 @@ fn registered_hypotheses_require_trade_count_and_improvement() {
     improved.total_trades = 3;
     assert_eq!(
         select_validated_hypothesis(&[(hs[0], improved)], &baseline),
+        None
+    );
+}
+
+#[test]
+fn registered_hypotheses_count_campaigns_not_partial_fills() {
+    let hypothesis = registered_hypotheses()[0];
+    let baseline = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 35,
+        params: StrategyParams::default(),
+        trades: vec![],
+        total_return_pct: 1.0,
+        win_rate: 50.0,
+        profit_factor: 1.2,
+        max_drawdown: 5.0,
+        total_trades: 4,
+        sharpe: 1.0,
+        ending_equity: 101.0,
+        funding_pnl: 0.0,
+    };
+    let mut candidate = baseline.clone();
+    candidate.total_return_pct = 2.0;
+    candidate.trades = (0..4)
+        .map(|index| Trade {
+            entry_time: "100".into(),
+            exit_time: (200 + index).to_string(),
+            entry_price: 100.0,
+            exit_price: 101.0,
+            qty: 0.25,
+            gross_pnl: 0.25,
+            costs: 0.0,
+            net_pnl: 0.25,
+            return_pct: 0.25,
+            reason: "TAKE_PROFIT".into(),
+            strategy_snapshot: None,
+        })
+        .collect();
+    assert_eq!(candidate.entry_campaign_count(), 1);
+    assert_eq!(
+        select_validated_hypothesis(&[(hypothesis, candidate)], &baseline),
         None
     );
 }

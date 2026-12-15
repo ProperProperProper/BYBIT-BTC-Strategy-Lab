@@ -85,7 +85,7 @@ pub fn select_validated_hypothesis(
     results
         .iter()
         .filter(|(_, r)| {
-            r.total_trades >= crate::model::MIN_BACKTEST_TRADES
+            r.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
                 && r.max_drawdown.is_finite()
                 && r.max_drawdown >= 0.0
                 && r.total_return_pct > baseline.total_return_pct
