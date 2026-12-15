@@ -11,6 +11,12 @@ The lab:
 - records every tested configuration and ranks by net return, drawdown, trade count, and profit factor; drawdown is reported for risk awareness, not used as a hard selection gate.
 - treats four completed trades as the minimum evidence threshold.
 
+The reproducible campaign requires exactly 2,056 completed 35-minute candles:
+256 warm-up candles followed by 1,800 scored candles. The input SQLite database
+is local and ignored by Git; the report is JSON and written under the ignored
+`reports/` directory by default. The runner records the source database hash,
+bar-range metadata, and build commit so a result can be traced to its inputs.
+
 Run:
 
 ```sh
