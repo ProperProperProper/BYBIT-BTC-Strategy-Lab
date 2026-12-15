@@ -133,6 +133,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     </div>
   </div>
 
+  <div class="label" style="margin-bottom:8px">15m Adaptive Paper Trader</div>
   <div class="grid">
     <div class="card">
       <div class="label">Wallet Balance</div>
@@ -163,7 +164,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
   <div class="card" style="margin-bottom:16px">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <div class="label" style="margin:0">24h Paper Trader</div>
+      <div class="label" style="margin:0">24h Daily Paper Trader</div>
       <span class="badge" id="t24-badge">...</span>
     </div>
     <div class="grid" style="margin-bottom:10px">
