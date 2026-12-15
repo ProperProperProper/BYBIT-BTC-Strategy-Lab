@@ -1,0 +1,10 @@
+{
+  "interval": 35,
+  "mode": "PAPER",
+  "params": {
+    "direction": "long",
+    "trading_mode": "long_only"
+  },
+  "symbol": "BTCUSDT",
+  "updated_at": ""
+}
