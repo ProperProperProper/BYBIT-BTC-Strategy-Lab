@@ -107,6 +107,10 @@ fn candle_data_hash(candles: &[Bar]) -> String {
     format!("fnv1a64:{hash:016x}")
 }
 
+fn report_temp_path(out: &std::path::Path) -> PathBuf {
+    out.with_extension(format!("json.tmp.{}", std::process::id()))
+}
+
 fn validate_exact_candle_window(bars: &[Bar], now_ts: i64) -> Result<(), String> {
     let step = (INTERVAL_MINUTES * 60) as i64;
     if bars.len() != REQUIRED_CANDLES {
@@ -454,7 +458,7 @@ fn main() {
     .unwrap();
     // Never leave a truncated report if the process is interrupted during
     // serialization or replacement. The report is an audit artifact.
-    let temp = out.with_extension("json.tmp");
+    let temp = report_temp_path(&out);
     fs::write(&temp, report_bytes).unwrap();
     fs::rename(&temp, &out).unwrap();
     for row in rows.iter().take(10) {
@@ -508,6 +512,16 @@ mod tests {
         assert_eq!(CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, 1_800);
         assert_eq!(REQUIRED_CANDLES, 2_056);
         assert_eq!(INTERVAL_MINUTES, 35);
+    }
+
+    #[test]
+    fn report_temp_path_is_scoped_to_the_process() {
+        let path = report_temp_path(std::path::Path::new("reports/latest.json"));
+        assert!(
+            path.to_string_lossy()
+                .contains(&std::process::id().to_string())
+        );
+        assert!(path.to_string_lossy().contains(".json.tmp."));
     }
 
     #[test]
