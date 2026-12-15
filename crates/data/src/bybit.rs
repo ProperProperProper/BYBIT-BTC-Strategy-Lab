@@ -420,11 +420,14 @@ impl BybitClient {
         if ask < bid {
             bail!("Bybit ticker returned crossed BBO: bid={bid}, ask={ask}");
         }
-        let response_ts = response["time"].as_i64().unwrap_or(now_ms);
-        if !timestamp_is_fresh(now_ms, response_ts, 30_000) {
+        let response_ts = response["time"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("Bybit ticker response missing timestamp"))?;
+        let response_now_ms = chrono::Utc::now().timestamp_millis();
+        if !timestamp_is_fresh(response_now_ms, response_ts, 30_000) {
             bail!("Bybit ticker BBO response is stale");
         }
-        *self.latest_rest_bbo.write().await = Some((now_ms, bid, ask));
+        *self.latest_rest_bbo.write().await = Some((response_now_ms, bid, ask));
         Ok((bid, ask))
     }
 
@@ -1293,6 +1296,7 @@ impl BybitClient {
         }
         *self.last_rest_quote_attempt.write().await = Some(now_ms);
         self.rest_slot().await;
+        let response_now_ms = chrono::Utc::now().timestamp_millis();
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -1305,6 +1309,13 @@ impl BybitClient {
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
+        let response_ts = v["time"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("Bybit ticker response missing timestamp"))?;
+        ensure!(
+            timestamp_is_fresh(response_now_ms, response_ts, 30_000),
+            "Bybit ticker response is stale"
+        );
         let price = v["result"]["list"]
             .as_array()
             .and_then(|a| a.first())
@@ -1312,7 +1323,7 @@ impl BybitClient {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
             .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))?;
-        *self.latest_rest_quote.write().await = Some((now_ms, price));
+        *self.latest_rest_quote.write().await = Some((response_now_ms, price));
         Ok(price)
     }
 
