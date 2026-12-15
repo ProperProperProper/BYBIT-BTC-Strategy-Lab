@@ -1,5 +1,17 @@
 # Bybit BTC Strategy Lab
 
+## What This Project Does
+
+**BYBIT-BTC-Strategy-Lab** is an autonomous **BTCUSDT (35-minute)** quantitative strategy research and paper-trading system for Bybit:
+
+- **Continuous Staged Research + JEPA**: Every 15 minutes (`900s`), a staged research pipeline searches across **20 active entry families** (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`) and **11 exit families** over a strict **2,056-bar 35m window** (`256` warm-up + `1,800` scored bars), using **JEPA regime detection**, **Regime-Strategy Affinity**, and **regime dispersion** to favor strategies that profit across multiple market conditions with controlled drawdown.
+- **Exact Causal Replay & Promotion**: Qualified winners (`MIN_BACKTEST_TRADES = 3`) are verified with exact causal next-candle replay before promotion, and only promoted when flat and after the active parameters have run for at least 2 candles.
+- **Dual Paper Trading & Live Web Dashboard**: Runs two independent paper traders side by side—a **15m Adaptive Paper Trader** and a **24h Daily Paper Trader**—with live BBO pricing (no redraw or backdated fills), separate wallet/PnL/trade tracking, and a lightweight web dashboard at `http://127.0.0.1:8787`.
+
+See [SETUP.md](SETUP.md) for macOS, Ubuntu, and openSUSE installation instructions.
+
+---
+
 Dedicated offline research project for improving the BTCUSDT strategy. It is deliberately separate from the live/paper application.
 
 The lab:
