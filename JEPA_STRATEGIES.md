@@ -120,3 +120,28 @@ Every exit stack includes a mandatory **safety EMA cross-down exit** (`safety_em
 - **Ranking**: Combines return, campaign confidence, `1.25×` drawdown penalty, Calmar bonus, **JEPA regime dispersion** (`traded_regimes / observed_regimes` across `Trend`, `Expansion`, `Compression`, `Chop`), and `RegimeStrategyAffinity` (in `staged_research.rs`).
 - **Cadence & Promotion Guards**: Research runs on a 15m (900s) cadence. In `bot.rs`, parameter promotions enforce a 2-candle minimum param run and a flat-position promotion guard. Dual **15m Adaptive Paper Trader** + **24h Daily Paper Trader** with web dashboard run in `paper_bot.rs`.
 - **Hard Promotion Gate**: `>= 3` campaigns (`MIN_BACKTEST_TRADES = 3`), positive net return, profit factor `>= 1.0`, valid finite drawdown, `3..=6` distinct entries across `>= 2` scenarios.
+
+---
+
+## 5. How JEPA Works: Architecture, Goal, Learning & Analysis
+
+### Goal
+JEPA's goal is to **maximize net profit across changing 35-minute BTCUSDT market regimes while controlling drawdown**, rather than overfitting to a single isolated burst. It prefers strategies that:
+- Generate positive returns across multiple distinct market regimes (`regime_dispersion_score`),
+- Maintain strong risk-adjusted returns (`Calmar`-style reward with `1.25×` drawdown penalty), and
+- Pass strict causal next-candle replay (`MIN_BACKTEST_TRADES = 3`, `ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`).
+
+### Structure
+- **Online State (`jepa.rs`)**: `JepaState` maintains causal market-state embeddings, uncertainty estimates, sample counts, and `RegimeStrategyAffinity`.
+- **Batch & Streaming Updates**: `observe_completed_batch` processes completed 35m candles in $O(N)$ time without lookahead; `jepa_risk_profile` classifies the active regime (`Trend`, `Expansion`, `Compression`, `Chop`).
+- **4-Stage Search (`staged_research.rs`)**: Evaluates `EntryFinalists` → `ExitRatchetFinalists` → `Combination` + `RiskRefinement` → `FullWindowSelection` over `2,056` completed 35m bars (`256` warm-up + `1,800` scored).
+
+### Learning Capabilities
+- **Regime-Strategy Affinity (`RegimeStrategyAffinity`)**: Persistently records how each strategy family performs under each detected `JepaRegime` across research cycles, biasing finalist selection toward families with proven affinity for the current regime.
+- **Seed-Winner Carryover & Local Mutation**: Each cycle loads the best historical winner (`load_best_historical_alternative_winner`) and fine-tunes it alongside fresh `3..=6` entry/exit combinations and `CustomExpression` dynamic indicators.
+- **Bounded Risk Refinement**: Over-drawdown candidates receive deterministic, regime-ordered exit/risk mutations rather than blind random restarts.
+
+### Analysis Methods
+- **Causal Feature Extraction**: Computes strictly backward-looking return, ATR/volatility, EMA slope, and range-compression features on completed 35m bars only.
+- **Regime Dispersion Scoring (`regime_dispersion_score`)**: Measures `traded_regimes / observed_regimes` across the 1,800-bar scored window so concentrated one-burst strategies are penalized.
+- **Exact Causal Replay Gate**: Every finalist is replayed bar-by-bar with next-candle execution, taker fees, and slippage before it can be promoted to paper trading.
