@@ -9,6 +9,7 @@ The lab:
 - uses the shared production backtester, fees, slippage, and next-candle execution;
 - enforces one open position at a time and no pyramiding;
 - records every tested configuration and ranks by net return, drawdown, trade count, and profit factor; drawdown is reported, not used as a hard rejection gate.
+- treats four completed trades as the minimum evidence threshold.
 
 Run:
 

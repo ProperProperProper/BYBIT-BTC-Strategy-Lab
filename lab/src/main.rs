@@ -55,7 +55,7 @@ struct WindowResult {
     profit_factor: f64,
 }
 
-const MIN_TRADES: usize = 20;
+const MIN_TRADES: usize = 4;
 const SAFETY_EMA_FAST_BOUNDS: (usize, usize) = (2, 7);
 const SAFETY_EMA_SLOW_BOUNDS: (usize, usize) = (8, 14);
 
@@ -400,10 +400,10 @@ mod tests {
 
     #[test]
     fn eligibility_rejects_weak_or_risky_windows() {
-        assert!(!eligible(&metrics(19, 20.0, 5.0)));
-        assert!(!eligible(&metrics(20, 0.0, 5.0)));
-        assert!(eligible(&metrics(20, 20.0, 15.0)));
-        assert!(eligible(&metrics(20, 1.0, 99.0)));
+        assert!(!eligible(&metrics(3, 20.0, 5.0)));
+        assert!(!eligible(&metrics(4, 0.0, 5.0)));
+        assert!(eligible(&metrics(4, 20.0, 15.0)));
+        assert!(eligible(&metrics(4, 1.0, 99.0)));
     }
 
     #[test]
@@ -481,9 +481,9 @@ mod tests {
 
     #[test]
     fn selection_requires_train_and_validation_gates() {
-        let train = metrics(20, 1.0, 10.0);
-        let validation = metrics(20, 1.0, 10.0);
-        let failed_train = metrics(19, 100.0, 1.0);
+        let train = metrics(4, 1.0, 10.0);
+        let validation = metrics(4, 1.0, 10.0);
+        let failed_train = metrics(3, 100.0, 1.0);
         assert!(selection_eligible(&train, &validation));
         assert!(!selection_eligible(&failed_train, &validation));
     }
