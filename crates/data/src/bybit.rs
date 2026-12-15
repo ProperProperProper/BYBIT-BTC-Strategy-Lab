@@ -252,6 +252,10 @@ pub fn sign_read_request(
         .collect()
 }
 
+fn timestamp_is_fresh(now_ms: i64, observed_ms: i64, max_age_ms: i64) -> bool {
+    (0..=max_age_ms).contains(&now_ms.saturating_sub(observed_ms))
+}
+
 fn parse_positive_finite_ticker_number(row: &Value, field: &str) -> Result<f64> {
     row[field]
         .as_str()
@@ -365,7 +369,7 @@ impl BybitClient {
     pub async fn fetch_best_bid_ask_rest(&self) -> Result<(f64, f64)> {
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Some((ts, bid, ask)) = *self.latest_rest_bbo.read().await
-            && now_ms.saturating_sub(ts) < 5_000
+            && timestamp_is_fresh(now_ms, ts, 4_999)
         {
             return Ok((bid, ask));
         }
@@ -373,7 +377,7 @@ impl BybitClient {
             .last_rest_bbo_attempt
             .read()
             .await
-            .is_some_and(|ts| now_ms.saturating_sub(ts) < 1_000)
+            .is_some_and(|ts| timestamp_is_fresh(now_ms, ts, 999))
         {
             bail!("Bybit ticker BBO REST cooldown active");
         }
@@ -404,7 +408,7 @@ impl BybitClient {
             bail!("Bybit ticker returned crossed BBO: bid={bid}, ask={ask}");
         }
         let response_ts = response["time"].as_i64().unwrap_or(now_ms);
-        if now_ms.saturating_sub(response_ts) > 30_000 {
+        if !timestamp_is_fresh(now_ms, response_ts, 30_000) {
             bail!("Bybit ticker BBO response is stale");
         }
         *self.latest_rest_bbo.write().await = Some((now_ms, bid, ask));
@@ -1259,15 +1263,15 @@ impl BybitClient {
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Some((ts, price)) = *self.latest_rest_quote.read().await
-            && (0..5_000).contains(&now_ms.saturating_sub(ts))
+            && timestamp_is_fresh(now_ms, ts, 4_999)
         {
             return Ok(price);
         }
         {
             let last_attempt = *self.last_rest_quote_attempt.read().await;
-            if last_attempt.is_some_and(|ts| now_ms - ts < 5_000) {
+            if last_attempt.is_some_and(|ts| timestamp_is_fresh(now_ms, ts, 4_999)) {
                 if let Some((ts, price)) = *self.latest_rest_quote.read().await
-                    && (0..30_000).contains(&now_ms.saturating_sub(ts))
+                    && timestamp_is_fresh(now_ms, ts, 30_000)
                 {
                     return Ok(price);
                 }
@@ -1301,6 +1305,7 @@ impl BybitClient {
 
     /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.
     pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         self.rest_slot().await;
         let v: Value = self
             .http
@@ -1314,6 +1319,13 @@ impl BybitClient {
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
+        let response_ts = v["time"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("Bybit ticker response missing timestamp"))?;
+        ensure!(
+            timestamp_is_fresh(now_ms, response_ts, 30_000),
+            "Bybit ticker response is stale"
+        );
         let row = v["result"]["list"]
             .as_array()
             .and_then(|a| a.first())
@@ -1684,6 +1696,14 @@ mod tests {
         ];
         let error = ensure_contiguous_1m(&bars).expect_err("missing 1m candle must fail closed");
         assert!(error.to_string().contains("candle gap"));
+    }
+
+    #[test]
+    fn ticker_timestamp_freshness_rejects_future_and_stale_values() {
+        assert!(timestamp_is_fresh(10_000, 9_500, 500));
+        assert!(timestamp_is_fresh(10_000, 10_000, 500));
+        assert!(!timestamp_is_fresh(10_000, 9_499, 500));
+        assert!(!timestamp_is_fresh(10_000, 10_001, 500));
     }
 
     #[test]
