@@ -74,7 +74,12 @@ pub fn black_scholes(
     vol: f64,
 ) -> Option<(f64, Greeks)> {
     if !(spot > 0.0 && strike > 0.0 && t > 0.0 && vol > 0.0)
-        || !(spot.is_finite() && vol.is_finite())
+        || !(spot.is_finite()
+            && strike.is_finite()
+            && t.is_finite()
+            && r.is_finite()
+            && q.is_finite()
+            && vol.is_finite())
     {
         return None;
     }
@@ -156,5 +161,17 @@ mod tests {
         let (_, a) = black_scholes(true, 100.0, 100.0, 0.5, 0.04, 0.0, 0.3).unwrap();
         let (_, b) = black_scholes(true, 100.0, 100.0, 0.5, 0.04, 0.03, 0.3).unwrap();
         assert!(b.delta < a.delta);
+    }
+
+    #[test]
+    fn non_finite_inputs_return_none() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(black_scholes(true, bad, 100.0, 1.0, 0.05, 0.0, 0.2).is_none());
+            assert!(black_scholes(true, 100.0, bad, 1.0, 0.05, 0.0, 0.2).is_none());
+            assert!(black_scholes(true, 100.0, 100.0, bad, 0.05, 0.0, 0.2).is_none());
+            assert!(black_scholes(true, 100.0, 100.0, 1.0, bad, 0.0, 0.2).is_none());
+            assert!(black_scholes(true, 100.0, 100.0, 1.0, 0.05, bad, 0.2).is_none());
+            assert!(black_scholes(true, 100.0, 100.0, 1.0, 0.05, 0.0, bad).is_none());
+        }
     }
 }

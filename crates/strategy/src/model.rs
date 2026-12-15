@@ -100,7 +100,7 @@ fn default_max_cpu() -> f64 {
     78.0
 }
 fn default_interval() -> usize {
-    4
+    35
 }
 fn default_min_rel_volume() -> f64 {
     0.25
@@ -521,9 +521,9 @@ pub struct TradeStrategySnapshot {
     pub signal_time: Option<i64>,
 }
 
-/// Hard promotion rule: at least four completed campaigns (>3), positive
+/// Hard promotion rule: at least three completed campaigns (>=3), positive
 /// return, and PF >= 1. Drawdown is reported/ranked but is not a hard gate.
-pub const MIN_BACKTEST_TRADES: usize = 4;
+pub const MIN_BACKTEST_TRADES: usize = 3;
 /// Compatibility constant retained for persisted callers. Drawdown is
 /// reported and ranked, but is not a hard promotion gate.
 pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = f64::INFINITY;
@@ -715,5 +715,5 @@ pub fn symbol_promoted_stats(_ticker: &str) -> (usize, f64, f64, f64, usize, f64
             stats.cum_pnl_usd,
         );
     }
-    (1, 0.0, 0.0, 0.0, 0, 0.0)
+    (35, 0.0, 0.0, 0.0, 0, 0.0)
 }

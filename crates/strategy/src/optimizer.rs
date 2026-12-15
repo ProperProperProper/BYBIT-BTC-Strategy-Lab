@@ -29,6 +29,25 @@ fn candidate_pct(attempt: u64, salt: u64, min: f64, max: f64) -> f64 {
     (min + candidate_index(attempt, salt, steps + 1) as f64 / 10_000.0).min(max)
 }
 
+fn sampled_entry_family(attempt: u64) -> crate::hypotheses::EntryFamily {
+    match attempt % 6 {
+        0 => crate::hypotheses::EntryFamily::Donchian,
+        1 => crate::hypotheses::EntryFamily::EmaMomentum,
+        2 => crate::hypotheses::EntryFamily::VolatilityVolume,
+        3 => crate::hypotheses::EntryFamily::DonchianEma,
+        4 => crate::hypotheses::EntryFamily::DonchianVolume,
+        _ => crate::hypotheses::EntryFamily::EmaVolume,
+    }
+}
+
+fn sampled_exit_model(attempt: u64) -> crate::hypotheses::ExitModel {
+    // Decouple exit_model from entry_family (period 6) so all 12 pairs appear.
+    match (attempt / 6) % 2 {
+        0 => crate::hypotheses::ExitModel::FixedBracket,
+        _ => crate::hypotheses::ExitModel::AtrBracket,
+    }
+}
+
 /// Aggregates canonical 1-minute bars into a higher minute interval.
 pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     if bars_1m.is_empty() {
@@ -342,18 +361,8 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
-            entry_family: match attempt % 6 {
-                0 => crate::hypotheses::EntryFamily::Donchian,
-                1 => crate::hypotheses::EntryFamily::EmaMomentum,
-                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
-                3 => crate::hypotheses::EntryFamily::DonchianEma,
-                4 => crate::hypotheses::EntryFamily::DonchianVolume,
-                _ => crate::hypotheses::EntryFamily::EmaVolume,
-            },
-            exit_model: match attempt % 2 {
-                0 => crate::hypotheses::ExitModel::FixedBracket,
-                _ => crate::hypotheses::ExitModel::AtrBracket,
-            },
+            entry_family: sampled_entry_family(attempt),
+            exit_model: sampled_exit_model(attempt),
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
             stop_loss_pct: stop_loss,
@@ -457,10 +466,39 @@ pub struct QualificationResult {
     pub max_drawdown_pct: f64,
 }
 
+fn promotion_failure_reasons(res: &BacktestResult) -> Vec<String> {
+    let (campaigns, _, campaign_profit_factor) = res.campaign_metrics();
+    let mut reasons = Vec::new();
+    if campaigns < crate::model::MIN_BACKTEST_TRADES {
+        reasons.push(format!(
+            "campaigns {} < {}",
+            campaigns,
+            crate::model::MIN_BACKTEST_TRADES
+        ));
+    }
+    if !(res.total_return_pct > 0.0) {
+        reasons.push(format!("net return {:+.2}% <= 0.0%", res.total_return_pct));
+    }
+    if res.trades.is_empty() {
+        reasons.push("completed trade ledger is empty".to_string());
+    }
+    if campaign_profit_factor < 1.0 {
+        reasons.push(format!(
+            "campaign profit factor {:.2} < 1.00",
+            campaign_profit_factor
+        ));
+    }
+    if !res.max_drawdown.is_finite() || res.max_drawdown < 0.0 {
+        reasons.push(format!("invalid max drawdown {:.2}%", res.max_drawdown));
+    }
+    reasons
+}
+
 /// Evaluates whether a backtest result satisfies the shared promotion gates.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if !is_promotion_eligible(res) {
-        let reason = format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct);
+        let reasons = promotion_failure_reasons(res);
+        let reason = format!("Culled: {}", reasons.join("; "));
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
@@ -500,10 +538,8 @@ pub fn evaluate_promotion_gate(
     completed_sessions: usize,
 ) -> PromotionGate {
     if !is_promotion_eligible(candidate) {
-        let reason = format!(
-            "net return is non-positive ({:.2}%)",
-            candidate.total_return_pct
-        );
+        let reasons = promotion_failure_reasons(candidate);
+        let reason = reasons.join("; ");
         return PromotionGate {
             allowed: false,
             reason,
@@ -575,18 +611,8 @@ pub fn generate_technical_informed_candidates(
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
-            entry_family: match attempt % 6 {
-                0 => crate::hypotheses::EntryFamily::Donchian,
-                1 => crate::hypotheses::EntryFamily::EmaMomentum,
-                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
-                3 => crate::hypotheses::EntryFamily::DonchianEma,
-                4 => crate::hypotheses::EntryFamily::DonchianVolume,
-                _ => crate::hypotheses::EntryFamily::EmaVolume,
-            },
-            exit_model: match attempt % 2 {
-                0 => crate::hypotheses::ExitModel::FixedBracket,
-                _ => crate::hypotheses::ExitModel::AtrBracket,
-            },
+            entry_family: sampled_entry_family(attempt),
+            exit_model: sampled_exit_model(attempt),
             stop_loss_pct,
             take_profit_pct,
             trailing_activation_pct: base.trailing_activation_pct,
@@ -743,7 +769,7 @@ pub fn generate_ranked_proposals_with_history(
                         running_cap,
                         tr_data::EXECUTION_ALLOCATION,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
-                        0.0,
+                        tr_data::EXECUTION_COMMISSION,
                         &entry_mask,
                         Some(start_ts),
                         end_ts,
@@ -834,7 +860,7 @@ mod tests {
     #[test]
     fn evaluate_alpha_strat_qualification_preserves_drawdown_percentage() {
         let mut res = BacktestResult {
-            symbol: "MRNA-USD".to_string(),
+            symbol: "BTCUSDT".to_string(),
             interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
             trades: (0..4)
@@ -976,6 +1002,22 @@ mod tests {
     }
 
     #[test]
+    fn candidate_generation_samples_all_12_entry_exit_pairs() {
+        let base = StrategyParams::default();
+        for candidates in [
+            generate_candidates(24, &base),
+            generate_technical_informed_candidates(24, &base, None, &[]),
+        ] {
+            let pairs: HashSet<(crate::hypotheses::EntryFamily, crate::hypotheses::ExitModel)> =
+                candidates
+                    .iter()
+                    .map(|c| (c.entry_family, c.exit_model))
+                    .collect();
+            assert_eq!(pairs.len(), 12, "expected all 12 (EntryFamily, ExitModel) pairs");
+        }
+    }
+
+    #[test]
     fn interval_schedule_is_continuous_for_crypto() {
         assert_eq!(active_intervals_for_ts(0), &STRATEGY_INTERVALS);
         assert_eq!(
@@ -1073,5 +1115,33 @@ mod tests {
             funding_pnl: 0.0,
         };
         assert!(!is_promotion_eligible(&result));
+    }
+
+    #[test]
+    fn qualification_and_promotion_gate_report_specific_failing_condition_when_return_positive() {
+        let positive_empty = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 4.5,
+            win_rate: 100.0,
+            profit_factor: 2.0,
+            max_drawdown: 1.0,
+            total_trades: 0,
+            sharpe: 1.0,
+            ending_equity: 104.5,
+            funding_pnl: 0.0,
+        };
+        let qual = evaluate_alpha_strat_qualification(&positive_empty);
+        assert!(!qual.qualified);
+        assert!(!qual.reason.contains("<= 0.0%"));
+        assert!(qual.reason.contains("campaigns 0 <"));
+        assert!(qual.reason.contains("ledger is empty"));
+
+        let gate = evaluate_promotion_gate(&positive_empty, &positive_empty, 1);
+        assert!(!gate.allowed);
+        assert!(!gate.reason.contains("non-positive"));
+        assert!(gate.reason.contains("campaigns 0 <"));
     }
 }

@@ -52,7 +52,7 @@ Grids remain visual target geometry only; they cannot authorize or stage an
 exit. End-of-data and restart reconciliation remain enabled.
 
 All exits are evaluated causally and use the same execution model in backtest and paper trading.
-# Alternative-grid exit stacks
+## Alternative-grid exit stacks
 
 Alternative grid research parameters serialize `exits` as an ordered, non-empty
 array of `GridExitFamily` values. Slot 0 is the JEPA/testing-selected exit and
@@ -74,8 +74,8 @@ release bundler injects the current Git HEAD before compiling.
 The selected candidate has one configured entry family. Within a candle,
 the replay schedules at most one action with deterministic precedence: ladder
 stop protection, ATR trailing, ratchet stop, cross-down overrides, timed profit,
-then ladder targets. A full exit wins over partial work on that candle, and a
-a position cannot be filled twice. Production remains long-only; exit stacks are
+then ladder targets. A full exit wins over partial work on that candle, and a position
+cannot be filled twice. Production remains long-only; exit stacks are
 research/replay composition and do not enable short trading. No exit may open,
 add to, or pyramid a position; every exit only reduces or closes the single
 position.

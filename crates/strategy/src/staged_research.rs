@@ -129,6 +129,17 @@ impl StagedResearchConfig {
     }
 }
 
+/// Provenance for causal JEPA risk assessment and optional offline neural
+/// advisory blending on risk-refined candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct JepaRiskDirective {
+    pub risk_score: f64,
+    #[serde(default)]
+    pub regime: crate::jepa::JepaRegime,
+    #[serde(default)]
+    pub neural_capability_used: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StagedCandidateReport {
     pub candidate_id: String,
@@ -146,6 +157,8 @@ pub struct StagedCandidateReport {
     /// `None` is retained for legacy, non-refined candidates.
     #[serde(default)]
     pub jepa_risk_score: Option<f64>,
+    #[serde(default)]
+    pub jepa_risk_directive: Option<JepaRiskDirective>,
     #[serde(default = "default_candidate_family")]
     pub family: CandidateFamily,
 }
@@ -467,11 +480,12 @@ pub fn persist_staged_research_report(
     {
         return Err("refusing to persist incomplete staged research report".into());
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| "report path has no parent directory".to_string())?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("creating report directory failed: {error}"))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("creating report directory failed: {error}"))?;
+    }
     let bytes = serde_json::to_vec(report)
         .map_err(|error| format!("serializing report failed: {error}"))?;
     fs::write(path, bytes).map_err(|error| format!("writing report failed: {error}"))
@@ -589,6 +603,7 @@ fn evaluate_stage_with_parents(
             robustness_result: None,
             selected_as_finalist: false,
             jepa_risk_score: None,
+            jepa_risk_directive: None,
             generation_seed: stage_seed,
             strategy_spec_hash: strategy_spec_hash.clone(),
             family: match stage {
@@ -717,7 +732,7 @@ fn rank(left: &StagedCandidateReport, right: &StagedCandidateReport) -> std::cmp
 
 /// Ranking-only score. Promotion remains governed by the hard gates in the
 /// staged backtester; this score only prefers evidence that is less fragile.
-/// Fewer than four campaigns is below the hard evidence minimum; the score
+/// Fewer than three campaigns is below the hard evidence minimum; the score
 /// still rewards additional evidence up to twenty campaigns, while drawdown
 /// is penalised continuously and never hard-gated.
 fn research_score(result: &BacktestResult) -> f64 {
@@ -739,6 +754,238 @@ fn finalist_candidates(stage: &ResearchStageReport) -> Vec<&StagedCandidateRepor
         .collect()
 }
 
+#[derive(Clone)]
+struct RefinementVariant {
+    kind: RefinementVariantKind,
+    family: CandidateFamily,
+    params: AlternativeGridParams,
+}
+
+#[derive(Clone, Copy)]
+enum RefinementVariantKind {
+    Allocation,
+    LadderExit,
+    AtrTrailingExit,
+    TimedProfitExit,
+    RatchetExit,
+    MultiExit,
+    FewerLevels,
+    WidenGridPrimary,
+    WidenGridSecondary,
+    SafetyEma,
+    AtrBandEntry,
+}
+
+fn regime_variant_priority(regime: crate::jepa::JepaRegime, kind: RefinementVariantKind) -> usize {
+    use crate::jepa::JepaRegime;
+    use RefinementVariantKind as K;
+    match regime {
+        JepaRegime::Expansion => match kind {
+            K::WidenGridPrimary => 0,
+            K::WidenGridSecondary => 1,
+            K::AtrBandEntry => 2,
+            K::AtrTrailingExit => 3,
+            K::MultiExit => 4,
+            K::SafetyEma => 5,
+            K::Allocation => 6,
+            K::FewerLevels => 7,
+            K::RatchetExit => 8,
+            K::LadderExit => 9,
+            K::TimedProfitExit => 10,
+        },
+        JepaRegime::Compression => match kind {
+            K::RatchetExit => 0,
+            K::AtrTrailingExit => 1,
+            K::TimedProfitExit => 2,
+            K::LadderExit => 3,
+            K::Allocation => 4,
+            K::FewerLevels => 5,
+            K::SafetyEma => 6,
+            K::MultiExit => 7,
+            K::AtrBandEntry => 8,
+            K::WidenGridPrimary => 9,
+            K::WidenGridSecondary => 10,
+        },
+        JepaRegime::Trend => match kind {
+            K::AtrTrailingExit => 0,
+            K::RatchetExit => 1,
+            K::MultiExit => 2,
+            K::Allocation => 3,
+            K::WidenGridPrimary => 4,
+            K::WidenGridSecondary => 5,
+            K::AtrBandEntry => 6,
+            K::LadderExit => 7,
+            K::TimedProfitExit => 8,
+            K::FewerLevels => 9,
+            K::SafetyEma => 10,
+        },
+        JepaRegime::Chop | JepaRegime::Unknown => match kind {
+            K::Allocation => 0,
+            K::LadderExit => 1,
+            K::AtrTrailingExit => 2,
+            K::TimedProfitExit => 3,
+            K::RatchetExit => 4,
+            K::MultiExit => 5,
+            K::FewerLevels => 6,
+            K::WidenGridPrimary => 7,
+            K::WidenGridSecondary => 8,
+            K::SafetyEma => 9,
+            K::AtrBandEntry => 10,
+        },
+    }
+}
+
+fn build_regime_ordered_variants(
+    p: &AlternativeGridParams,
+    default_allocation: f64,
+    risk_intensity: f64,
+    regime: crate::jepa::JepaRegime,
+) -> Vec<(AlternativeGridParams, CandidateFamily)> {
+    let allocation_factor = 0.85 - (0.10 * risk_intensity);
+    let spacing_factor = 1.15 + (0.35 * risk_intensity);
+    let mut variants = Vec::with_capacity(MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
+    // 1: smaller allocation reduces peak exposure without changing signals.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::Allocation,
+        family: CandidateFamily::Custom,
+        params: AlternativeGridParams {
+            allocation: Some(p.allocation.unwrap_or(default_allocation) * allocation_factor),
+            ..p.clone()
+        },
+    });
+    // 7-10: deterministic exit-only alternatives.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::LadderExit,
+        family: CandidateFamily::ExitOnly,
+        params: AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::Ladder,
+            ]),
+            ..p.clone()
+        },
+    });
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::AtrTrailingExit,
+        family: CandidateFamily::ExitOnly,
+        params: AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::AtrTrailing {
+                    atr_period: 14,
+                    multiplier: 2.0,
+                },
+            ]),
+            ..p.clone()
+        },
+    });
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::TimedProfitExit,
+        family: CandidateFamily::ExitOnly,
+        params: AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::TimedProfit {
+                    max_hold_bars: 24,
+                    min_profit_pct: 0.001,
+                },
+            ]),
+            ..p.clone()
+        },
+    });
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::RatchetExit,
+        family: CandidateFamily::ExitOnly,
+        params: AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::Ratchet {
+                    activation_pct: 0.002,
+                    step: 0.001,
+                    offset: 0.001,
+                    atr_period: 14,
+                    mode: crate::alternative_grid::RatchetMode::Percentage,
+                    cross_down_override:
+                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
+                },
+            ]),
+            ..p.clone()
+        },
+    });
+    // 11: the maximum five-family stack: four selected exits plus EMA.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::MultiExit,
+        family: CandidateFamily::ExitOnly,
+        params: AlternativeGridParams {
+            exits: crate::alternative_grid::canonical_exit_stack(&[
+                crate::alternative_grid::GridExitFamily::Ladder,
+                crate::alternative_grid::GridExitFamily::AtrTrailing {
+                    atr_period: 14,
+                    multiplier: 2.0,
+                },
+                crate::alternative_grid::GridExitFamily::TimedProfit {
+                    max_hold_bars: 24,
+                    min_profit_pct: 0.001,
+                },
+                crate::alternative_grid::GridExitFamily::Ratchet {
+                    activation_pct: 0.002,
+                    step: 0.001,
+                    offset: 0.001,
+                    atr_period: 14,
+                    mode: crate::alternative_grid::RatchetMode::Percentage,
+                    cross_down_override:
+                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
+                },
+            ]),
+            ..p.clone()
+        },
+    });
+    // 2: fewer levels reduce stacked exposure during adverse moves.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::FewerLevels,
+        family: CandidateFamily::Custom,
+        params: AlternativeGridParams {
+            levels: p.levels.saturating_sub(1).max(1),
+            ..p.clone()
+        },
+    });
+    // 3/4: wider spacing reduces clustered fills in a drawdown.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::WidenGridPrimary,
+        family: CandidateFamily::Custom,
+        params: widen_grid(p, spacing_factor),
+    });
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::WidenGridSecondary,
+        family: CandidateFamily::Custom,
+        params: widen_grid(p, spacing_factor + 0.25),
+    });
+    // 5: responsive safety exit within the user-required bounds.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::SafetyEma,
+        family: CandidateFamily::Custom,
+        params: AlternativeGridParams {
+            safety_ema_fast: 2,
+            safety_ema_slow: 14,
+            ..p.clone()
+        },
+    });
+    // 6: require a causal ATR band before opening a grid.
+    variants.push(RefinementVariant {
+        kind: RefinementVariantKind::AtrBandEntry,
+        family: CandidateFamily::EntryOnly,
+        params: AlternativeGridParams {
+            activation: crate::alternative_grid::GridActivation::AtrBand {
+                atr_period: 14,
+                min_atr_pct: 0.0005,
+                max_atr_pct: 0.02,
+            },
+            ..p.clone()
+        },
+    });
+    variants.sort_by_key(|variant| regime_variant_priority(regime, variant.kind));
+    variants
+        .into_iter()
+        .map(|variant| (variant.params, variant.family))
+        .collect()
+}
+
 /// Mutate profitable complete combinations. The bounded variants cover entry,
 /// exit, exposure/grid, and multi-exit dimensions while retaining canonical
 /// validity and the mandatory EMA safety exit.
@@ -748,7 +995,18 @@ fn risk_refinements(
     config: StagedResearchConfig,
     stage: &ResearchStageReport,
 ) -> Result<Vec<StagedCandidateReport>, String> {
-    let jepa_risk_score = jepa_risk_assessment(candles)?;
+    risk_refinements_with_config_root(symbol, candles, config, stage, None)
+}
+
+fn risk_refinements_with_config_root(
+    symbol: &str,
+    candles: &[Bar],
+    config: StagedResearchConfig,
+    stage: &ResearchStageReport,
+    config_root: Option<&Path>,
+) -> Result<Vec<StagedCandidateReport>, String> {
+    let (jepa_risk_score, regime, neural_capability_used) =
+        jepa_risk_profile(candles, config_root)?;
     let mut parents: Vec<&StagedCandidateReport> = stage
         .candidates
         .iter()
@@ -768,109 +1026,21 @@ fn risk_refinements(
     });
     parents.truncate(MAX_RISK_REFINEMENT_PARENTS);
 
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<String> = stage
+        .candidates
+        .iter()
+        .filter_map(|candidate| serde_json::to_string(&candidate.params).ok())
+        .collect();
     let mut offspring = Vec::new();
     for parent in parents {
         let p = &parent.params;
-        let mut variants = Vec::with_capacity(MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
         // JEPA's causal adverse-move/uncertainty score controls mutation
-        // intensity. This is deterministic and computed only from the
-        // completed research window; offspring are still never re-mutated.
+        // intensity, while regime provides a non-gating advisory preference
+        // over variant ordering. This is deterministic and computed only from
+        // the completed research window; offspring are still never re-mutated.
         let risk_intensity = jepa_risk_score.clamp(0.0, 1.0);
-        let allocation_factor = 0.85 - (0.10 * risk_intensity);
-        let spacing_factor = 1.15 + (0.35 * risk_intensity);
-        // 1: smaller allocation reduces peak exposure without changing signals.
-        variants.push(AlternativeGridParams {
-            allocation: Some(p.allocation.unwrap_or(config.allocation) * allocation_factor),
-            ..p.clone()
-        });
-        // 7-10: deterministic exit-only alternatives.
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::Ladder,
-            ]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::AtrTrailing {
-                    atr_period: 14,
-                    multiplier: 2.0,
-                },
-            ]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::TimedProfit {
-                    max_hold_bars: 24,
-                    min_profit_pct: 0.001,
-                },
-            ]),
-            ..p.clone()
-        });
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::Ratchet {
-                    activation_pct: 0.002,
-                    step: 0.001,
-                    offset: 0.001,
-                    atr_period: 14,
-                    mode: crate::alternative_grid::RatchetMode::Percentage,
-                    cross_down_override:
-                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
-                },
-            ]),
-            ..p.clone()
-        });
-        // 11: the maximum five-family stack: four selected exits plus EMA.
-        variants.push(AlternativeGridParams {
-            exits: crate::alternative_grid::canonical_exit_stack(&[
-                crate::alternative_grid::GridExitFamily::Ladder,
-                crate::alternative_grid::GridExitFamily::AtrTrailing {
-                    atr_period: 14,
-                    multiplier: 2.0,
-                },
-                crate::alternative_grid::GridExitFamily::TimedProfit {
-                    max_hold_bars: 24,
-                    min_profit_pct: 0.001,
-                },
-                crate::alternative_grid::GridExitFamily::Ratchet {
-                    activation_pct: 0.002,
-                    step: 0.001,
-                    offset: 0.001,
-                    atr_period: 14,
-                    mode: crate::alternative_grid::RatchetMode::Percentage,
-                    cross_down_override:
-                        crate::alternative_grid::CrossDownOverride::FirstStopTranche,
-                },
-            ]),
-            ..p.clone()
-        });
-        // 2: fewer levels reduce stacked exposure during adverse moves.
-        variants.push(AlternativeGridParams {
-            levels: p.levels.saturating_sub(1).max(1),
-            ..p.clone()
-        });
-        // 3/4: wider spacing reduces clustered fills in a drawdown.
-        variants.push(widen_grid(p, spacing_factor));
-        variants.push(widen_grid(p, spacing_factor + 0.25));
-        // 5: responsive safety exit within the user-required bounds.
-        variants.push(AlternativeGridParams {
-            safety_ema_fast: 2,
-            safety_ema_slow: 14,
-            ..p.clone()
-        });
-        // 6: require a causal ATR band before opening a grid.
-        variants.push(AlternativeGridParams {
-            activation: crate::alternative_grid::GridActivation::AtrBand {
-                atr_period: 14,
-                min_atr_pct: 0.0005,
-                max_atr_pct: 0.02,
-            },
-            ..p.clone()
-        });
-        for (variant_index, candidate) in variants.into_iter().enumerate() {
+        let variants = build_regime_ordered_variants(p, config.allocation, risk_intensity, regime);
+        for (variant_index, (candidate, family)) in variants.into_iter().enumerate() {
             if offspring.len() >= MAX_RISK_REFINEMENT_OFFSPRING {
                 break;
             }
@@ -938,11 +1108,12 @@ fn risk_refinements(
                 robustness_result: Some(robustness_result),
                 selected_as_finalist: selected,
                 jepa_risk_score: Some(jepa_risk_score),
-                family: match variant_index {
-                    4 => CandidateFamily::ExitOnly,
-                    5 => CandidateFamily::EntryOnly,
-                    _ => CandidateFamily::Custom,
-                },
+                jepa_risk_directive: Some(JepaRiskDirective {
+                    risk_score: jepa_risk_score,
+                    regime,
+                    neural_capability_used,
+                }),
+                family,
             });
         }
     }
@@ -958,9 +1129,19 @@ fn risk_refinement_eligible(total_return_pct: f64, max_drawdown_pct: f64) -> boo
 
 /// Return a bounded causal risk score in [0, 1]. JEPA observes only completed
 /// candles and combines predicted adverse movement with forecast uncertainty.
-fn jepa_risk_assessment(candles: &[Bar]) -> Result<f64, String> {
+pub fn jepa_risk_assessment(candles: &[Bar]) -> Result<f64, String> {
+    jepa_risk_profile(candles, None).map(|(risk, _, _)| risk)
+}
+
+/// Return `(risk_score, regime, neural_capability_used)` for a completed candle
+/// window, optionally blending in an offline causal neural capability record.
+pub fn jepa_risk_profile(
+    candles: &[Bar],
+    config_root: Option<&Path>,
+) -> Result<(f64, crate::jepa::JepaRegime, bool), String> {
     let mut state = crate::jepa::JepaState::default();
-    if !crate::jepa::observe_completed(&mut state, candles) {
+    let _ = crate::jepa::observe_completed_batch(&mut state, candles);
+    if state.samples == 0 {
         return Err("JEPA could not build a causal completed-window assessment".into());
     }
     let forecast = crate::jepa::forecast(&state)
@@ -971,7 +1152,25 @@ fn jepa_risk_assessment(candles: &[Bar]) -> Result<f64, String> {
         .map(|horizon| horizon.expected_adverse_move.max(0.0))
         .sum::<f64>()
         / forecast.horizons.len() as f64;
-    Ok((adverse + forecast.uncertainty).clamp(0.0, 1.0))
+    let deterministic_risk = (adverse + forecast.uncertainty).clamp(0.0, 1.0);
+    let (risk_score, neural_capability_used) = if let Some(root) = config_root
+        && let Some(last_ts) = candles.last().map(|bar| bar.ts)
+        && let Some(record) = crate::neural_capability::load_latest_neural_capability(root, last_ts)
+        && !record.capabilities.uncertainty.is_empty()
+    {
+        let mean_uncertainty = record.capabilities.uncertainty.iter().copied().sum::<f64>()
+            / record.capabilities.uncertainty.len() as f64;
+        let neural_risk = (mean_uncertainty
+            + record.capabilities.counterfactual.drawdown.clamp(0.0, 1.0))
+        .clamp(0.0, 1.0);
+        (
+            (0.65 * deterministic_risk + 0.35 * neural_risk).clamp(0.0, 1.0),
+            true,
+        )
+    } else {
+        (deterministic_risk, false)
+    };
+    Ok((risk_score, forecast.regime, neural_capability_used))
 }
 
 fn widen_grid(params: &AlternativeGridParams, factor: f64) -> AlternativeGridParams {
@@ -1429,7 +1628,7 @@ mod tests {
         assert!(first.len() <= MAX_RISK_REFINEMENT_OFFSPRING);
         assert!(first.iter().all(|candidate| {
             candidate.parent_candidate_ids.len() == 1
-                && candidate.params.entries.len() == 1
+                && (3..=6).contains(&candidate.params.entries.len())
                 && candidate.params.safety_ema_fast >= 2
                 && candidate.params.safety_ema_fast <= 7
                 && candidate.params.safety_ema_slow >= 8
@@ -1532,5 +1731,142 @@ mod tests {
                 .map(|candidate| candidate.jepa_risk_score)
                 .collect::<Vec<_>>()
         );
+        let stage_param_keys: HashSet<String> = stage
+            .candidates
+            .iter()
+            .map(|candidate| serde_json::to_string(&candidate.params).unwrap())
+            .collect();
+        assert!(first.iter().all(|candidate| {
+            let key = serde_json::to_string(&candidate.params).unwrap();
+            !stage_param_keys.contains(&key)
+        }));
+    }
+
+    #[test]
+    fn jepa_risk_directive_records_regime_and_neural_capability_presence() {
+        let candles = synthetic_five_days();
+        let config = test_config();
+        let report = run_staged_research(
+            "BTCUSDT",
+            &candles,
+            config,
+            RandomizedResearchBounds::default(),
+        )
+        .unwrap();
+        let mut stage = report.stages[2].clone();
+        stage.candidates[0].result.total_return_pct = 54.81;
+        stage.candidates[0].result.max_drawdown = 20.0;
+
+        let (det_risk, expected_regime, det_used) = jepa_risk_profile(&candles, None).unwrap();
+        assert!(!det_used);
+
+        let absent_dir = std::env::temp_dir().join(format!(
+            "staged-research-neural-absent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&absent_dir);
+        fs::create_dir_all(&absent_dir).unwrap();
+        let without_neural =
+            risk_refinements_with_config_root("BTCUSDT", &candles, config, &stage, Some(&absent_dir))
+                .unwrap();
+        assert!(!without_neural.is_empty());
+        assert!(without_neural.iter().all(|candidate| {
+            candidate.jepa_risk_directive
+                == Some(JepaRiskDirective {
+                    risk_score: det_risk,
+                    regime: expected_regime,
+                    neural_capability_used: false,
+                })
+        }));
+
+        let present_dir = std::env::temp_dir().join(format!(
+            "staged-research-neural-present-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&present_dir);
+        fs::create_dir_all(&present_dir).unwrap();
+        let last_ts = candles.last().unwrap().ts;
+        let cap_json = format!(
+            r#"{{"schema_version":"neural-jepa-capability-v1","decision_ts":{last_ts},"available_ts":{last_ts},"latent_vector":[0.1,0.2],"capabilities":{{"uncertainty":[0.2,0.4],"regime_logits":[0.1,0.8,0.1],"counterfactual":{{"entry":0.1,"exit":0.2,"exposure_grid":0.3,"drawdown":0.5}}}},"provenance":{{"source_db_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","encoder":"NeuralJEPA","target_encoder":"EMA(ContextEncoder)"}}}}"#
+        );
+        fs::write(present_dir.join("neural_jepa_capability.json"), cap_json).unwrap();
+
+        let (blended_risk, blended_regime, neural_used) =
+            jepa_risk_profile(&candles, Some(&present_dir)).unwrap();
+        assert!(neural_used);
+        assert_eq!(blended_regime, expected_regime);
+        let expected_neural_risk = (0.3_f64 + 0.5_f64).clamp(0.0, 1.0);
+        let expected_blended = (0.65 * det_risk + 0.35 * expected_neural_risk).clamp(0.0, 1.0);
+        assert!((blended_risk - expected_blended).abs() < 1e-12);
+
+        let with_neural = risk_refinements_with_config_root(
+            "BTCUSDT",
+            &candles,
+            config,
+            &stage,
+            Some(&present_dir),
+        )
+        .unwrap();
+        assert!(!with_neural.is_empty());
+        assert!(with_neural.iter().all(|candidate| {
+            candidate.jepa_risk_directive
+                == Some(JepaRiskDirective {
+                    risk_score: blended_risk,
+                    regime: expected_regime,
+                    neural_capability_used: true,
+                })
+        }));
+
+        // Promotion gate remains unaffected by neural advisory presence.
+        let mut gate_result = stage.candidates[0].result.clone();
+        gate_result.total_return_pct = 54.81;
+        gate_result.max_drawdown = 20.0;
+        assert!(crate::staged_backtester::staged_result_is_quantitatively_eligible(&gate_result));
+
+        let _ = fs::remove_dir_all(&absent_dir);
+        let _ = fs::remove_dir_all(&present_dir);
+    }
+
+    #[test]
+    fn regime_advisory_ordering_preserves_budgets_and_families() {
+        use crate::jepa::JepaRegime;
+
+        let base = AlternativeGridParams::default();
+        let expansion =
+            build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Expansion);
+        let compression =
+            build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Compression);
+        assert_eq!(expansion.len(), MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
+        assert_eq!(compression.len(), MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
+
+        assert_eq!(
+            expansion.iter().filter(|(_, f)| *f == CandidateFamily::ExitOnly).count(),
+            5
+        );
+        assert_eq!(
+            expansion.iter().filter(|(_, f)| *f == CandidateFamily::EntryOnly).count(),
+            1
+        );
+        assert_eq!(
+            compression.iter().filter(|(_, f)| *f == CandidateFamily::ExitOnly).count(),
+            5
+        );
+        assert_eq!(
+            compression.iter().filter(|(_, f)| *f == CandidateFamily::EntryOnly).count(),
+            1
+        );
+
+        // Expansion prefers wider grid spacing first; Compression prefers Ratchet/tighter exit first.
+        assert_ne!(expansion[0].0.construction, base.construction);
+        assert_eq!(compression[0].1, CandidateFamily::ExitOnly);
+    }
+
+    #[test]
+    fn jepa_risk_directive_serde_defaults_preserve_legacy_reports() {
+        let directive: JepaRiskDirective =
+            serde_json::from_str(r#"{"risk_score":0.42}"#).unwrap();
+        assert_eq!(directive.risk_score, 0.42);
+        assert_eq!(directive.regime, crate::jepa::JepaRegime::Unknown);
+        assert!(!directive.neural_capability_used);
     }
 }

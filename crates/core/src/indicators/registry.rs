@@ -305,7 +305,9 @@ impl Spec {
     fn from_label(label: &str) -> Self {
         let mut words = label.split_whitespace();
         let head = words.next().unwrap_or_default();
-        let params: Vec<f64> = words.filter_map(|w| w.parse().ok()).collect();
+        let params: Vec<f64> = words
+            .filter_map(|w| w.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect();
         Spec::new(head, &params).unwrap_or_else(|| Spec {
             code: head.to_ascii_uppercase(),
             params,
@@ -495,6 +497,11 @@ fn catalog() -> Vec<Def> {
     let lvl = Category::Levels;
     vec![
         // Moving averages.
+        overlay("SMA", "Simple Moving Average", ma, |i, p| {
+            one("SMA", sma(i.c(), n(p, 0)))
+        })
+        .n("Length", 20.0)
+        .multi(),
         overlay("EMA", "Exponential Moving Average", ma, |i, p| {
             one("EMA", ema(i.c(), n(p, 0)))
         })
@@ -1233,7 +1240,7 @@ fn catalog() -> Vec<Def> {
         pane("HV", "Historical Volatility", vol, |i, p| {
             one(
                 "HV",
-                historical_volatility(i.c(), n(p, 0), periods_per_year(i.tf)),
+                historical_volatility(i.c(), n(p, 0), periods_per_year_for(i.tf, true)),
             )
         })
         .alias(&["HVOL", "HISTVOL"])
@@ -1241,7 +1248,7 @@ fn catalog() -> Vec<Def> {
         pane("PARKINSON", "Parkinson Volatility", vol, |i, p| {
             one(
                 "Parkinson",
-                parkinson(&i.d, n(p, 0), periods_per_year(i.tf)),
+                parkinson(&i.d, n(p, 0), periods_per_year_for(i.tf, true)),
             )
         })
         .alias(&["PKV"])
@@ -1249,7 +1256,7 @@ fn catalog() -> Vec<Def> {
         pane("GK", "Garman-Klass Volatility", vol, |i, p| {
             one(
                 "Garman-Klass",
-                garman_klass(&i.d, n(p, 0), periods_per_year(i.tf)),
+                garman_klass(&i.d, n(p, 0), periods_per_year_for(i.tf, true)),
             )
         })
         .alias(&["GARMANKLASS"])
@@ -1257,7 +1264,7 @@ fn catalog() -> Vec<Def> {
         pane("RSVOL", "Rogers-Satchell Volatility", vol, |i, p| {
             one(
                 "Rogers-Satchell",
-                rogers_satchell(&i.d, n(p, 0), periods_per_year(i.tf)),
+                rogers_satchell(&i.d, n(p, 0), periods_per_year_for(i.tf, true)),
             )
         })
         .alias(&["ROGERSSATCHELL"])
@@ -1265,7 +1272,7 @@ fn catalog() -> Vec<Def> {
         pane("YZ", "Yang-Zhang Volatility", vol, |i, p| {
             one(
                 "Yang-Zhang",
-                yang_zhang(&i.d, n(p, 0), periods_per_year(i.tf)),
+                yang_zhang(&i.d, n(p, 0), periods_per_year_for(i.tf, true)),
             )
         })
         .alias(&["YANGZHANG"])
@@ -1711,7 +1718,31 @@ mod tests {
             .map(|i| Bar::new(i * 60, 5.0, 5.0, 5.0, 5.0, 0.0))
             .collect();
         let short = walk(3, Timeframe::M9);
-        for bars in [&[][..], &short[..1], &short[..2], &short[..], &flat[..]] {
+        let mut non_finite = walk(60, Timeframe::M1);
+        non_finite[10] = Bar::new(
+            non_finite[10].ts,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+        );
+        non_finite[25] = Bar::new(
+            non_finite[25].ts,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+        );
+        for bars in [
+            &[][..],
+            &short[..1],
+            &short[..2],
+            &short[..],
+            &flat[..],
+            &non_finite[..],
+        ] {
             let input = Input::new(bars, Timeframe::M1);
             for d in all() {
                 let lows: Vec<f64> = d.params.iter().map(|p| p.min).collect();
@@ -1770,7 +1801,7 @@ mod tests {
         let json = serde_json::to_string(&specs).unwrap();
         assert_eq!(json, r#"["BB 20 2.5","ICHIMOKU 9 26 52 26"]"#);
         assert_eq!(serde_json::from_str::<Vec<Spec>>(&json).unwrap(), specs);
-        let legacy = r#"[{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
+        let legacy = r#"[{"Sma":20},{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
         let labels: Vec<String> = serde_json::from_str::<Vec<Spec>>(legacy)
             .unwrap()
             .iter()
@@ -1778,10 +1809,10 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["EMA 9", "VWAP", "BB 20 2", "RSI 14", "MACD 12 26 9"]
+            ["SMA 20", "EMA 9", "VWAP", "BB 20 2", "RSI 14", "MACD 12 26 9"]
         );
-        // Codes this build doesn't know survive a round trip untouched.
-        let future: Spec = serde_json::from_str(r#""HYPERWAVE 7 1.5""#).unwrap();
+        // Codes this build doesn't know survive a round trip untouched, filtering non-finite params.
+        let future: Spec = serde_json::from_str(r#""HYPERWAVE 7 1.5 nan inf""#).unwrap();
         assert_eq!(
             (future.code.as_str(), future.label().as_str()),
             ("HYPERWAVE", "HYPERWAVE 7 1.5")

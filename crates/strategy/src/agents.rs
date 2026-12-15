@@ -20,8 +20,6 @@ pub enum AgentTask {
     ObserveMarket,
     EvaluatePaperExecution,
     RunResearchCycle,
-    EvolveStrategyHypothesis,
-    RewriteEquations,
     VerifyCompletion,
 }
 
@@ -124,14 +122,13 @@ pub fn propose_strategy_hypothesis(
 ) -> (RegisteredHypothesis, StrategyParams) {
     let candidates = registered_hypotheses();
     let current = (base.entry_family, base.exit_model);
-    let selected = candidates
+    let start = (cycle as usize) % candidates.len();
+    let selected = candidates[start..]
         .iter()
+        .chain(candidates[..start].iter())
         .copied()
-        .find(|h| {
-            (h.entry, h.exit) != current
-                && h.id == candidates[(cycle as usize) % candidates.len()].id
-        })
-        .unwrap_or(candidates[0]);
+        .find(|h| (h.entry, h.exit) != current)
+        .unwrap_or(candidates[start]);
     (selected, apply(selected, base))
 }
 
@@ -226,6 +223,14 @@ mod tests {
                 .iter()
                 .any(|candidate| candidate.id == hypothesis.id)
         );
+        for cycle in 0..registered_hypotheses().len() as u64 {
+            let (_hyp, prop) = propose_strategy_hypothesis(cycle, &base);
+            assert_ne!(
+                (prop.entry_family, prop.exit_model),
+                (base.entry_family, base.exit_model),
+                "cycle {cycle} returned same family as base"
+            );
+        }
     }
 
     #[test]

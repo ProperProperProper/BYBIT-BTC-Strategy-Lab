@@ -1,6 +1,6 @@
 [package]
 name = "tr-proto"
-description = "Client protocol between Terminal clients and the Terminal data server"
+description = "Market data wire protocol types and codecs for Bybit BTCUSDT Strategy Lab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

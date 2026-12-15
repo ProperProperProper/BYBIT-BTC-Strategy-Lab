@@ -22,21 +22,31 @@ pub fn rsi(closes: &[f64], n: usize) -> Vec<f64> {
                 100.0 - 100.0 / (1.0 + g / l)
             }
         };
-        let (mut ag, mut al) = (0.0, 0.0);
-        for i in 1..=n {
-            let d = closes[i] - closes[i - 1];
-            ag += d.max(0.0);
-            al += (-d).max(0.0);
-        }
-        ag /= n as f64;
-        al /= n as f64;
-        out[n] = value(ag, al);
         let alpha = 1.0 / n as f64;
-        for i in (n + 1)..closes.len() {
-            let d = closes[i] - closes[i - 1];
-            ag = alpha * d.max(0.0) + (1.0 - alpha) * ag;
-            al = alpha * (-d).max(0.0) + (1.0 - alpha) * al;
-            out[i] = value(ag, al);
+        let (mut ag, mut al) = (0.0, 0.0);
+        let mut prev_close = closes[0];
+        let mut seeded = 0usize;
+        for i in 1..closes.len() {
+            let c = closes[i];
+            if !c.is_finite() {
+                continue;
+            }
+            let d = c - prev_close;
+            prev_close = c;
+            if seeded < n {
+                ag += d.max(0.0);
+                al += (-d).max(0.0);
+                seeded += 1;
+                if seeded == n {
+                    ag /= n as f64;
+                    al /= n as f64;
+                    out[i] = value(ag, al);
+                }
+            } else {
+                ag = alpha * d.max(0.0) + (1.0 - alpha) * ag;
+                al = alpha * (-d).max(0.0) + (1.0 - alpha) * al;
+                out[i] = value(ag, al);
+            }
         }
         out
     })
@@ -67,8 +77,11 @@ impl Ema {
         }
     }
 
-    /// Feed one value; returns the EMA once `n` values have been seen.
+    /// Feed one value; returns the EMA once `n` finite values have been seen.
     fn push(&mut self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
         self.seen += 1;
         if self.seen < self.n {
             self.acc += v;
@@ -373,6 +386,10 @@ pub fn smi_ergodic(values: &[f64], short: usize, long: usize, signal: usize) -> 
 pub fn connors_rsi(values: &[f64], rsi_n: usize, streak_n: usize, rank_n: usize) -> Vec<f64> {
     let mut streak = vec![0.0; values.len()];
     for i in 1..values.len() {
+        if !values[i].is_finite() || !values[i - 1].is_finite() {
+            streak[i] = NAN;
+            continue;
+        }
         let s = streak[i - 1];
         streak[i] = if values[i] > values[i - 1] {
             if s > 0.0 { s + 1.0 } else { 1.0 }
@@ -399,6 +416,9 @@ pub fn laguerre_rsi(values: &[f64], gamma: f64) -> Vec<f64> {
         let mut l = [p.first().copied().unwrap_or_default(); 4];
         p.iter()
             .map(|&x| {
+                if !x.is_finite() {
+                    return NAN;
+                }
                 let prev = l;
                 l[0] = (1.0 - g) * x + g * prev[0];
                 l[1] = -g * l[0] + prev[0] + g * prev[1];
@@ -626,22 +646,36 @@ pub fn wavetrend(o: &Ohlcv, n1: usize, n2: usize) -> (Vec<f64>, Vec<f64>) {
 /// Ehlers' cyber cycle with smoothing `alpha`, and its previous value as trigger.
 pub fn cyber_cycle(values: &[f64], alpha: f64) -> (Vec<f64>, Vec<f64>) {
     let cycle = from_first(values, |p| {
-        let a = alpha;
-        let pr = |i: usize, k: usize| if i >= k { p[i - k] } else { p[0] };
-        let sm: Vec<f64> = (0..p.len())
-            .map(|i| (pr(i, 0) + 2.0 * pr(i, 1) + 2.0 * pr(i, 2) + pr(i, 3)) / 6.0)
-            .collect();
-        let mut c = vec![0.0; p.len()];
-        for i in 0..p.len() {
-            c[i] = if i < 7 {
-                (pr(i, 0) - 2.0 * pr(i, 1) + pr(i, 2)) / 4.0
-            } else {
-                (1.0 - 0.5 * a).powi(2) * (sm[i] - 2.0 * sm[i - 1] + sm[i - 2])
-                    + 2.0 * (1.0 - a) * c[i - 1]
-                    - (1.0 - a).powi(2) * c[i - 2]
-            };
+        if p.is_empty() {
+            return Vec::new();
         }
-        c
+        let a = alpha;
+        let mut px = [p[0]; 4];
+        let (mut sm1, mut sm2) = (p[0], p[0]);
+        let (mut c1, mut c2) = (0.0, 0.0);
+        let mut finite_count = 0usize;
+        let mut out = vec![NAN; p.len()];
+        for (i, &x) in p.iter().enumerate() {
+            if !x.is_finite() {
+                continue;
+            }
+            px = [x, px[0], px[1], px[2]];
+            let sm_cur = (px[0] + 2.0 * px[1] + 2.0 * px[2] + px[3]) / 6.0;
+            let cur = if finite_count < 7 {
+                (px[0] - 2.0 * px[1] + px[2]) / 4.0
+            } else {
+                (1.0 - 0.5 * a).powi(2) * (sm_cur - 2.0 * sm1 + sm2)
+                    + 2.0 * (1.0 - a) * c1
+                    - (1.0 - a).powi(2) * c2
+            };
+            sm2 = sm1;
+            sm1 = sm_cur;
+            c2 = c1;
+            c1 = cur;
+            finite_count += 1;
+            out[i] = cur;
+        }
+        out
     });
     let trigger = (0..cycle.len()).map(|i| ago(&cycle, i, 1)).collect();
     (cycle, trigger)
@@ -814,5 +848,35 @@ mod tests {
         // DPO compares with the SMA from n/2 + 1 bars back.
         let d = dpo(&up, 10);
         assert!(near(d[30], up[30] - sma(&up, 10)[24]));
+    }
+
+    #[test]
+    fn non_finite_bars_do_not_poison_recursive_momentum() {
+        let mut series: Vec<f64> = (0..40).map(|i| 100.0 + (i as f64) * 0.5).collect();
+        series[0] = f64::NAN;
+        series[1] = f64::INFINITY;
+        series[15] = f64::NAN;
+        series[25] = f64::NEG_INFINITY;
+
+        let m = macd(&series, 3, 6, 3);
+        assert!(m.macd[15].is_nan());
+        assert!(m.macd[25].is_nan());
+        assert!(m.macd[39].is_finite() && m.signal[39].is_finite() && m.histogram[39].is_finite());
+
+        let r = rsi(&series, 5);
+        assert!(r[15].is_nan() && r[25].is_nan());
+        assert!(r[39].is_finite());
+
+        let lr = laguerre_rsi(&series, 0.5);
+        assert!(lr[15].is_nan() && lr[25].is_nan());
+        assert!(lr[39].is_finite());
+
+        let (cc, _) = cyber_cycle(&series, 0.07);
+        assert!(cc[15].is_nan() && cc[25].is_nan());
+        assert!(cc[39].is_finite());
+
+        let crsi = connors_rsi(&series, 3, 2, 5);
+        assert!(crsi[15].is_nan() && crsi[25].is_nan());
+        assert!(crsi[39].is_finite());
     }
 }

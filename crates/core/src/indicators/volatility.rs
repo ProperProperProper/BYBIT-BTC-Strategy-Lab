@@ -133,12 +133,26 @@ pub fn standard_error_bands(values: &[f64], n: usize, smooth: usize, k: f64) -> 
     Bands::around(mid, &se)
 }
 
+/// Bars per year on `tf`, for annualising volatility.
+/// When `trades_24_7` is `true`, uses a 365 × 24h calendar year (crypto);
+/// otherwise uses a 252 × 390m equity trading year.
+pub fn periods_per_year_for(tf: Timeframe, trades_24_7: bool) -> f64 {
+    if trades_24_7 {
+        match tf {
+            Timeframe::CustomDaily => 365.0,
+            _ => 365.0 * 86_400.0 / tf.seconds() as f64,
+        }
+    } else {
+        match tf {
+            Timeframe::CustomDaily => 252.0,
+            _ => 252.0 * 23_400.0 / tf.seconds() as f64,
+        }
+    }
+}
+
 /// Bars per year on `tf`, for annualising volatility (252 days for daily, 390 min for intraday).
 pub fn periods_per_year(tf: Timeframe) -> f64 {
-    match tf {
-        Timeframe::CustomDaily => 252.0,
-        _ => 252.0 * 23_400.0 / tf.seconds() as f64,
-    }
+    periods_per_year_for(tf, false)
 }
 
 /// `ln(a / b)` for positive prices, NaN otherwise.
@@ -404,6 +418,11 @@ mod tests {
         assert!(historical_volatility(&g, 20, 252.0)[49].abs() < 1e-6);
         assert!(ulcer(&g, 14)[49].abs() < 1e-9);
         assert_eq!(periods_per_year(Timeframe::M1), 252.0 * 390.0);
+        assert_eq!(periods_per_year_for(Timeframe::M1, false), 252.0 * 390.0);
+        assert_eq!(periods_per_year_for(Timeframe::M1, true), 365.0 * 1440.0);
+        assert_eq!(periods_per_year_for(Timeframe::H1, true), 365.0 * 24.0);
+        assert_eq!(periods_per_year_for(Timeframe::CustomDaily, true), 365.0);
+        assert_eq!(periods_per_year_for(Timeframe::CustomDaily, false), 252.0);
     }
 
     #[test]

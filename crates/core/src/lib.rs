@@ -1,5 +1,5 @@
-//! Core market types shared across Terminal: bars, timeframes, securities and
-//! market keys, the security catalog, technical indicators and sample data.
+//! Core market types for Bybit BTCUSDT Strategy Lab: bars, timeframes, securities and
+//! market keys, the security catalog, technical indicators, and sample data.
 
 pub mod bar;
 pub mod catalog;

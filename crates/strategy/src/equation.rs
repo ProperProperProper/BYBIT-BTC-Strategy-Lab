@@ -20,22 +20,6 @@ pub struct EquationContext<'a> {
     pub candles: &'a [Bar],
 }
 
-/// Search-space metadata attached to every tunable literal/window in a rewrite.
-/// `path` is a stable AST path (for example `entry_long.sma.window`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EquationParameterBounds {
-    pub path: String,
-    pub minimum: f64,
-    pub maximum: f64,
-    pub step: f64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct EquationRewriteSpec {
-    pub rewrite: EquationRewrite,
-    pub parameters: Vec<EquationParameterBounds>,
-}
-
 /// Hard safety limits for the deterministic equation research loop.  The
 /// generator is deliberately small enough to run inside the normal research
 /// cycle while still testing more than one structure and more than one value
@@ -510,70 +494,6 @@ pub fn generate_and_replay_equations(
     Ok((generated, results))
 }
 
-impl EquationRewriteSpec {
-    pub fn validate(&self) -> Result<(), String> {
-        self.rewrite.validate()?;
-        for parameter in &self.parameters {
-            if parameter.path.is_empty()
-                || !parameter.minimum.is_finite()
-                || !parameter.maximum.is_finite()
-                || !parameter.step.is_finite()
-                || parameter.minimum > parameter.maximum
-                || parameter.step <= 0.0
-            {
-                return Err(format!(
-                    "invalid equation parameter bounds: {}",
-                    parameter.path
-                ));
-            }
-        }
-        let mut required = Vec::new();
-        collect_parameters("entry_long", &self.rewrite.entry_long, &mut required);
-        if let Some(entry_short) = &self.rewrite.entry_short {
-            collect_parameters("entry_short", entry_short, &mut required);
-        }
-        collect_parameters("exit", &self.rewrite.exit, &mut required);
-        for path in required {
-            if !self.parameters.iter().any(|p| p.path == path) {
-                return Err(format!(
-                    "equation parameter is not in optimization search: {path}"
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-fn collect_parameters(prefix: &str, expression: &EquationExpr, output: &mut Vec<String>) {
-    match expression {
-        EquationExpr::Constant(_) => output.push(format!("{prefix}.constant")),
-        EquationExpr::Lag(inner, _) => {
-            output.push(format!("{prefix}.lag.window"));
-            collect_parameters(&format!("{prefix}.lag"), inner, output);
-        }
-        EquationExpr::Sma(inner, _) => {
-            output.push(format!("{prefix}.sma.window"));
-            collect_parameters(&format!("{prefix}.sma"), inner, output);
-        }
-        EquationExpr::Ema(inner, _) => {
-            output.push(format!("{prefix}.ema.window"));
-            collect_parameters(&format!("{prefix}.ema"), inner, output);
-        }
-        EquationExpr::Atr(_) => output.push(format!("{prefix}.atr.window")),
-        EquationExpr::Add(a, b)
-        | EquationExpr::Sub(a, b)
-        | EquationExpr::Mul(a, b)
-        | EquationExpr::Div(a, b)
-        | EquationExpr::Min(a, b)
-        | EquationExpr::Max(a, b) => {
-            collect_parameters(&format!("{prefix}.left"), a, output);
-            collect_parameters(&format!("{prefix}.right"), b, output);
-        }
-        EquationExpr::Abs(inner) => collect_parameters(&format!("{prefix}.abs"), inner, output),
-        EquationExpr::Feature(_) => {}
-    }
-}
-
 impl<'a> EquationContext<'a> {
     /// Creates a context whose final feature and candle are the same completed
     /// 35-minute observation.  Empty or mismatched histories are rejected.
@@ -596,8 +516,15 @@ impl<'a> EquationContext<'a> {
                 && b.low.is_finite()
                 && b.close.is_finite()
                 && b.volume.is_finite()
+                && b.high >= b.low
+                && b.volume >= 0.0
+                && b.open > 0.0
+                && b.low > 0.0
+                && b.close > 0.0
+                && b.high >= b.open.max(b.close)
+                && b.low <= b.open.min(b.close)
         }) {
-            return Err("equation context contains non-finite candles".into());
+            return Err("equation context contains non-finite or invalid candles".into());
         }
         Ok(Self { features, candles })
     }
@@ -619,25 +546,6 @@ impl<'a> EquationContext<'a> {
             return Err("equation completed-candle index is out of range".into());
         }
         self.evaluate_at(expression, index)
-    }
-
-    /// Validates and evaluates a complete JEPA rewrite.  Callers must provide
-    /// bounds for every literal/window so the rewrite is searchable and can be
-    /// included in the caller's causal backtest manifest.
-    pub fn evaluate_rewrite(
-        &self,
-        spec: &EquationRewriteSpec,
-    ) -> Result<(f64, Option<f64>, f64), String> {
-        spec.validate()?;
-        Ok((
-            self.evaluate(&spec.rewrite.entry_long)?,
-            spec.rewrite
-                .entry_short
-                .as_ref()
-                .map(|e| self.evaluate(e))
-                .transpose()?,
-            self.evaluate(&spec.rewrite.exit)?,
-        ))
     }
 
     fn evaluate_at(&self, expression: &EquationExpr, index: usize) -> Result<f64, String> {
@@ -692,8 +600,11 @@ impl<'a> EquationContext<'a> {
         index: usize,
         window: usize,
     ) -> Result<f64, String> {
+        if window == 0 {
+            return Err("equation SMA window must be positive".into());
+        }
         let start = index
-            .checked_sub(window.saturating_sub(1))
+            .checked_sub(window - 1)
             .ok_or("equation SMA exceeds available history")?;
         let mut sum = 0.0;
         for position in start..=index {
@@ -933,5 +844,25 @@ mod tests {
         assert_eq!(evaluations.len(), generated.search_space.candidates.len());
         assert_eq!(evaluations.len(), 24);
         assert!(evaluations.iter().all(|(_, result)| result.interval == 35));
+    }
+
+    #[test]
+    fn equation_context_rejects_invalid_ohlc_envelope() {
+        let features = [JepaFeatures {
+            values: [0.0; 11],
+            regime: JepaRegime::Unknown,
+        }];
+        let bad_bars = [
+            Bar::new(1, 0.0, 10.0, 1.0, 5.0, 1.0),
+            Bar::new(1, 5.0, 10.0, 0.0, 5.0, 1.0),
+            Bar::new(1, 10.0, 9.5, 5.0, 8.0, 1.0),
+            Bar::new(1, 10.0, 12.0, 8.5, 8.0, 1.0),
+        ];
+        for bar in bad_bars {
+            assert!(
+                EquationContext::new(&features, &[bar]).is_err(),
+                "expected invalid bar {bar:?} to be rejected"
+            );
+        }
     }
 }

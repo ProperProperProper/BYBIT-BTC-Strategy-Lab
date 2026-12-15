@@ -36,7 +36,7 @@ struct ResultRow {
 struct LabReport {
     schema_version: &'static str,
     git_commit: &'static str,
-    source: &'static str,
+    source: String,
     symbol: &'static str,
     interval_minutes: usize,
     candle_count: usize,
@@ -108,7 +108,9 @@ fn candle_data_hash(candles: &[Bar]) -> String {
 }
 
 fn report_temp_path(out: &std::path::Path) -> PathBuf {
-    out.with_extension(format!("json.tmp.{}", std::process::id()))
+    let mut temp = out.as_os_str().to_os_string();
+    temp.push(format!(".tmp.{}", std::process::id()));
+    PathBuf::from(temp)
 }
 
 fn validate_exact_candle_window(bars: &[Bar], now_ts: i64) -> Result<(), String> {
@@ -221,6 +223,7 @@ fn optimize_multi_exit_candidates(
 ) -> Vec<ExitResultRow> {
     let config = RandomizedResearchConfig {
         candidate_count: 32,
+        seed: MULTI_EXIT_SEED,
         capital: 100.0,
         allocation: 0.95,
         slippage_bps: SLIPPAGE_BPS,
@@ -274,18 +277,17 @@ fn optimize_multi_exit_candidates(
     rows
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keep the lab independent from the desktop app runtime directory. Supply
     // a copied SQLite cache explicitly, or place one at the documented local
     // default.
     let db = env::var("ROUTER_DB").unwrap_or_else(|_| "data/bars.sqlite3".into());
     let out =
         PathBuf::from(env::var("LAB_REPORT").unwrap_or_else(|_| "reports/latest.json".into()));
-    let conn =
-        Connection::open(&db).unwrap_or_else(|error| panic!("open candle database {db}: {error}"));
+    let conn = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("open candle database {db}: {error}"))?;
     let mut stmt = conn
-        .prepare("select ts,o,h,l,c,v from bars where symbol='BTCUSDT' and tf='35m' order by ts")
-        .unwrap();
+        .prepare("select ts,o,h,l,c,v from bars where symbol='BTCUSDT' and tf='35m' order by ts")?;
     let bars: Vec<Bar> = stmt
         .query_map([], |r| {
             Ok(Bar::new(
@@ -296,31 +298,40 @@ fn main() {
                 r.get(4)?,
                 r.get(5)?,
             ))
-        })
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    assert!(
-        bars.len() >= REQUIRED_CANDLES,
-        "need at least {REQUIRED_CANDLES} completed 35m candles"
-    );
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if bars.len() < REQUIRED_CANDLES {
+        return Err(format!(
+            "need at least {REQUIRED_CANDLES} completed 35m candles, got {}",
+            bars.len()
+        )
+        .into());
+    }
     let start = bars.len() - REQUIRED_CANDLES;
     let bars = &bars[start..];
-    let now_ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before epoch")
-        .as_secs() as i64;
+    let now_ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     validate_exact_candle_window(bars, now_ts)
-        .unwrap_or_else(|error| panic!("invalid exact five-day candle window: {error}"));
+        .map_err(|error| format!("invalid exact 2,056-bar 35m candle window: {error}"))?;
     let scored = &bars[WARMUP_THIRTY_FIVE_MINUTE_BARS..];
-    assert_eq!(scored.len(), CAMPAIGN_THIRTY_FIVE_MINUTE_BARS);
+    if scored.len() != CAMPAIGN_THIRTY_FIVE_MINUTE_BARS {
+        return Err(format!(
+            "expected {CAMPAIGN_THIRTY_FIVE_MINUTE_BARS} scored candles, got {}",
+            scored.len()
+        )
+        .into());
+    }
     let mask = vec![true; bars.len()];
     let train_end = WARMUP_THIRTY_FIVE_MINUTE_BARS + scored.len() * 60 / 100;
     let validation_end = WARMUP_THIRTY_FIVE_MINUTE_BARS + scored.len() * 80 / 100;
     let train_start_ts = bars[WARMUP_THIRTY_FIVE_MINUTE_BARS].ts;
     let validation_start_ts = bars[train_end].ts;
     let test_start_ts = bars[validation_end].ts;
-    let end_ts = bars.last().unwrap().ts + 1;
+    let first_bar = bars.first().ok_or("missing first candle")?;
+    let last_bar = bars.last().ok_or("missing last candle")?;
+    // Replay ranges use an exclusive end boundary. Keep report metadata
+    // aligned with the exact range supplied to the test replay.
+    let end_ts =
+        exclusive_end_ts(last_bar.ts).map_err(|error| format!("invalid report boundary: {error}"))?;
     let families = FIVE_ENTRY_ROUTER_FAMILIES;
     let mut rows = Vec::new();
     for bits in 1u8..(1u8 << families.len()) {
@@ -331,7 +342,7 @@ fn main() {
             .map(|(_, f)| *f)
             .collect();
         for lookback in [20, 30, 45, 60] {
-            for fast in [2, 5, 8] {
+            for fast in [2, 5] {
                 for slow in [8, 11, 14] {
                     if !validate_safety_ema(fast, slow) {
                         continue;
@@ -429,18 +440,14 @@ fn main() {
         best.selected = true;
     }
     let multi_exit = optimize_multi_exit_candidates(&bars, train_end, validation_end);
-    let start_ts = bars.first().unwrap().ts;
-    // Replay ranges use an exclusive end boundary. Keep report metadata
-    // aligned with the exact range supplied to the test replay.
-    let end_ts = exclusive_end_ts(bars.last().unwrap().ts)
-        .unwrap_or_else(|error| panic!("invalid report boundary: {error}"));
+    let start_ts = first_bar.ts;
     if let Some(parent) = out.parent().filter(|path| !path.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).unwrap();
+        fs::create_dir_all(parent)?;
     }
     let report_bytes = serde_json::to_vec_pretty(&LabReport {
         schema_version: "bybit-btc-strategy-lab.v1",
         git_commit: option_env!("GIT_COMMIT_HASH").unwrap_or("unknown"),
-        source: "bars.sqlite3:BTCUSDT:35m",
+        source: format!("{db}:BTCUSDT:35m"),
         symbol: "BTCUSDT",
         interval_minutes: INTERVAL_MINUTES,
         candle_count: bars.len(),
@@ -454,13 +461,15 @@ fn main() {
         multi_exit_seed: MULTI_EXIT_SEED,
         router: rows.clone(),
         multi_exit: multi_exit.clone(),
-    })
-    .unwrap();
+    })?;
     // Never leave a truncated report if the process is interrupted during
     // serialization or replacement. The report is an audit artifact.
     let temp = report_temp_path(&out);
-    fs::write(&temp, report_bytes).unwrap();
-    fs::rename(&temp, &out).unwrap();
+    fs::write(&temp, report_bytes)?;
+    if let Err(error) = fs::rename(&temp, &out) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
     for row in rows.iter().take(10) {
         println!(
             "selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_eligible={} families={:?}",
@@ -490,6 +499,7 @@ fn main() {
         );
     }
     println!("wrote {} results to {}", rows.len(), out.display());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -516,12 +526,24 @@ mod tests {
 
     #[test]
     fn report_temp_path_is_scoped_to_the_process() {
+        let pid = std::process::id().to_string();
         let path = report_temp_path(std::path::Path::new("reports/latest.json"));
-        assert!(
-            path.to_string_lossy()
-                .contains(&std::process::id().to_string())
+        assert_eq!(
+            path,
+            std::path::PathBuf::from(format!("reports/latest.json.tmp.{pid}"))
         );
-        assert!(path.to_string_lossy().contains(".json.tmp."));
+
+        let custom = report_temp_path(std::path::Path::new("reports/custom.out"));
+        assert_eq!(
+            custom,
+            std::path::PathBuf::from(format!("reports/custom.out.tmp.{pid}"))
+        );
+
+        let no_ext = report_temp_path(std::path::Path::new("reports/latest"));
+        assert_eq!(
+            no_ext,
+            std::path::PathBuf::from(format!("reports/latest.tmp.{pid}"))
+        );
     }
 
     #[test]

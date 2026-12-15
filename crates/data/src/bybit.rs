@@ -177,13 +177,24 @@ impl std::fmt::Debug for BybitCredentials {
 
 impl BybitCredentials {
     pub fn from_keychain_or_env() -> Option<Self> {
-        let key = keychain_value("BYBIT_API_KEY")?;
-        let secret = keychain_value("BYBIT_API_SECRET")?;
+        Self::from_lookup(|account| keychain_value(account).or_else(|| env_value(account)))
+    }
+
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let key = lookup("BYBIT_API_KEY")?;
+        let secret = lookup("BYBIT_API_SECRET")?;
         Some(Self {
             api_key: key.trim().into(),
             api_secret: secret.trim().into(),
         })
     }
+}
+
+fn env_value(account: &str) -> Option<String> {
+    std::env::var(account)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(target_os = "macos")]
@@ -253,7 +264,51 @@ pub fn sign_read_request(
 }
 
 fn timestamp_is_fresh(now_ms: i64, observed_ms: i64, max_age_ms: i64) -> bool {
-    (0..=max_age_ms).contains(&now_ms.saturating_sub(observed_ms))
+    (-5_000..=max_age_ms).contains(&now_ms.saturating_sub(observed_ms))
+}
+
+fn parse_position_size(row: &Value) -> Result<f64> {
+    match row.get("size") {
+        None | Some(Value::Null) => Ok(0.0),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(0.0);
+            }
+            let parsed: f64 = trimmed
+                .parse()
+                .with_context(|| format!("invalid Bybit position size '{raw}'"))?;
+            if !parsed.is_finite() || parsed < 0.0 {
+                bail!("invalid Bybit position size '{raw}'");
+            }
+            Ok(parsed)
+        }
+        Some(other) => bail!("invalid Bybit position size field: {other}"),
+    }
+}
+
+async fn parse_bybit_json_response(
+    response: reqwest::Response,
+    context_label: &str,
+) -> Result<Value> {
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .with_context(|| format!("{context_label}: failed reading response body (HTTP {status})"))?;
+    if !status.is_success() {
+        if let Ok(json) = serde_json::from_str::<Value>(&text)
+            && let (Some(code), msg) = (
+                json["retCode"].as_i64(),
+                json["retMsg"].as_str().unwrap_or("unknown error"),
+            )
+        {
+            bail!("{context_label} failed with HTTP {status} (retCode {code}): {msg}");
+        }
+        let snippet: String = text.chars().take(512).collect();
+        bail!("{context_label} failed with HTTP {status}: {snippet}");
+    }
+    serde_json::from_str(&text).with_context(|| format!("{context_label}: invalid JSON response"))
 }
 
 fn encode_query_component(value: &str) -> String {
@@ -312,16 +367,15 @@ pub struct BybitClient {
 
 #[derive(Debug, Clone)]
 pub enum BybitWsEvent {
-    Kline(Bar),
+    Kline {
+        bar: Bar,
+        confirm: bool,
+    },
     Bbo {
         bid: f64,
         ask: f64,
         ts: i64,
         funding: Option<f64>,
-    },
-    Funding {
-        rate: f64,
-        ts: i64,
     },
 }
 
@@ -372,8 +426,10 @@ impl BybitClient {
 
     pub async fn best_bid_ask(&self) -> Option<(f64, f64)> {
         let (ts, bid, ask) = (*self.latest_bbo.read().await)?;
-        let age = chrono::Utc::now().timestamp_millis() - ts;
-        ((0..=5_000).contains(&age) && bid > 0.0 && ask >= bid).then_some((bid, ask))
+        (timestamp_is_fresh(chrono::Utc::now().timestamp_millis(), ts, 60_000)
+            && bid > 0.0
+            && ask >= bid)
+            .then_some((bid, ask))
     }
 
     /// Fetches a validated best bid/ask from Bybit's public v5 ticker endpoint.
@@ -386,25 +442,22 @@ impl BybitClient {
         {
             return Ok((bid, ask));
         }
-        if self
-            .last_rest_bbo_attempt
-            .read()
-            .await
-            .is_some_and(|ts| timestamp_is_fresh(now_ms, ts, 999))
         {
-            bail!("Bybit ticker BBO REST cooldown active");
+            let mut last_attempt = self.last_rest_bbo_attempt.write().await;
+            if last_attempt.is_some_and(|ts| timestamp_is_fresh(now_ms, ts, 999)) {
+                bail!("Bybit ticker BBO REST cooldown active");
+            }
+            *last_attempt = Some(now_ms);
         }
-        *self.last_rest_bbo_attempt.write().await = Some(now_ms);
         self.rest_slot().await;
-        let response: Value = self
+        *self.last_rest_bbo_attempt.write().await = Some(chrono::Utc::now().timestamp_millis());
+        let http_response = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
             .query(&[("category", BYBIT_CATEGORY), ("symbol", BYBIT_SYMBOL)])
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let response = parse_bybit_json_response(http_response, "Bybit ticker BBO").await?;
         if response["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit ticker rejected request: {}",
@@ -440,7 +493,7 @@ impl BybitClient {
         let query = "category=linear&symbol=BTCUSDT";
         self.rest_slot().await;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
-        let response = self
+        let http_response = self
             .http
             .get(format!("{}/v5/position/list?{}", self.base, query))
             .header("X-BAPI-API-KEY", &creds.api_key)
@@ -450,10 +503,9 @@ impl BybitClient {
             .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
             .send()
             .await
-            .context("Bybit authenticated position read failed")?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
+            .context("Bybit authenticated position read failed")?;
+        let response =
+            parse_bybit_json_response(http_response, "Bybit authenticated position read").await?;
         if response["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit position read rejected: {}",
@@ -475,10 +527,7 @@ impl BybitClient {
             if row["symbol"].as_str() != Some(BYBIT_SYMBOL) {
                 continue;
             }
-            let size = row["size"]
-                .as_str()
-                .and_then(|v| v.parse::<f64>().ok())
-                .unwrap_or(0.0);
+            let size = parse_position_size(row)?;
             if size > 0.0 {
                 let position_idx = row["positionIdx"].as_i64().unwrap_or(0);
                 if position_idx != 0 {
@@ -525,7 +574,7 @@ impl BybitClient {
         let payload = serde_json::to_string(&body)?;
         self.rest_slot().await;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
-        let response = self
+        let http_response = self
             .http
             .post(format!("{}{}", self.base, path))
             .header("Content-Type", "application/json")
@@ -537,10 +586,9 @@ impl BybitClient {
             .body(payload)
             .send()
             .await
-            .with_context(|| format!("Bybit authenticated POST failed: {path}"))?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
+            .with_context(|| format!("Bybit authenticated POST failed: {path}"))?;
+        let response =
+            parse_bybit_json_response(http_response, &format!("Bybit {path}")).await?;
         if response["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit {path} rejected (code {}): {}",
@@ -557,7 +605,7 @@ impl BybitClient {
         })?;
         self.rest_slot().await;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
-        let response = self
+        let http_response = self
             .http
             .get(format!("{}{endpoint}?{query}", self.base))
             .header("X-BAPI-API-KEY", &creds.api_key)
@@ -567,11 +615,8 @@ impl BybitClient {
             .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
             .send()
             .await
-            .context("Bybit live order status request failed")?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        Ok(response)
+            .context("Bybit live order status request failed")?;
+        parse_bybit_json_response(http_response, &format!("Bybit {endpoint}")).await
     }
 
     /// Fetch only actual BTCUSDT fills in the requested time range. The caller
@@ -660,10 +705,7 @@ impl BybitClient {
         else {
             return Ok(None);
         };
-        let size = row["size"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0);
+        let size = parse_position_size(row)?;
         if size <= 0.0 {
             return Ok(None);
         }
@@ -686,7 +728,10 @@ impl BybitClient {
     }
 
     async fn fetch_live_order_status(&self, order_id: &str) -> Result<Option<(String, f64)>> {
-        let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&orderId={order_id}");
+        let query = format!(
+            "category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&orderId={}",
+            encode_query_component(order_id)
+        );
         let response = self
             .fetch_order_status_endpoint("/v5/order/realtime", &query)
             .await?;
@@ -765,11 +810,18 @@ impl BybitClient {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        self.cancel_live_order(order_id).await.with_context(|| {
-            format!(
-                "Bybit mirror order {order_id} could not be cancelled after the bounded fill window"
-            )
-        })?;
+        if let Err(cancel_err) = self.cancel_live_order(order_id).await {
+            if let Ok(Some((status, _))) = self.fetch_live_order_status(order_id).await
+                && status == "Filled"
+            {
+                return Ok(true);
+            }
+            return Err(cancel_err).with_context(|| {
+                format!(
+                    "Bybit mirror order {order_id} could not be cancelled after the bounded fill window"
+                )
+            });
+        }
         if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
             if status == "Filled" && filled_qty + 1e-9 >= qty {
                 return Ok(true);
@@ -791,7 +843,7 @@ impl BybitClient {
         let query = "accountType=UNIFIED";
         self.rest_slot().await;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
-        let value = self
+        let http_response = self
             .http
             .get(format!("{}/v5/account/wallet-balance?{}", self.base, query))
             .header("X-BAPI-API-KEY", &creds.api_key)
@@ -801,10 +853,9 @@ impl BybitClient {
             .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
             .send()
             .await
-            .context("Bybit wallet-balance read failed")?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
+            .context("Bybit wallet-balance read failed")?;
+        let value =
+            parse_bybit_json_response(http_response, "Bybit wallet-balance read").await?;
         if value["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit wallet-balance rejected: {}",
@@ -843,44 +894,6 @@ impl BybitClient {
             bail!("invalid Bybit BTCUSDT leverage: {lev}");
         }
         Ok(lev)
-    }
-
-    #[allow(dead_code)]
-    async fn enforce_isolated_11x(&self) -> Result<()> {
-        let margin = serde_json::json!({
-            "category": BYBIT_CATEGORY,
-            "symbol": BYBIT_SYMBOL,
-            "tradeMode": 1,
-            "buyLeverage": ISOLATED_LEVERAGE.to_string(),
-            "sellLeverage": ISOLATED_LEVERAGE.to_string()
-        });
-        // Bybit returns 110026 when the requested margin mode is already set,
-        // and 100028 on Unified Trading Accounts where per-symbol switch-isolated is forbidden.
-        if let Err(error) = self
-            .authenticated_post("/v5/position/switch-isolated", margin)
-            .await
-            && !error.to_string().contains("code 110026")
-            && !error.to_string().contains("code 100028")
-        {
-            return Err(error);
-        }
-        // Bybit returns 110043 when the requested leverage is already set.
-        if let Err(error) = self
-            .authenticated_post(
-                "/v5/position/set-leverage",
-                serde_json::json!({
-                    "category": BYBIT_CATEGORY,
-                    "symbol": BYBIT_SYMBOL,
-                    "buyLeverage": ISOLATED_LEVERAGE.to_string(),
-                    "sellLeverage": ISOLATED_LEVERAGE.to_string()
-                }),
-            )
-            .await
-            && !error.to_string().contains("code 110043")
-        {
-            return Err(error);
-        }
-        Ok(())
     }
 
     async fn enforce_one_way_mode(&self) -> Result<()> {
@@ -1091,7 +1104,7 @@ impl BybitClient {
         ensure!(limit > 0, "Bybit kline limit must be positive");
         let limit = limit.min(1000);
         self.rest_slot().await;
-        let v: Value = self
+        let http_response = self
             .http
             .get(format!("{}/v5/market/kline", self.base))
             .query(&[
@@ -1104,12 +1117,8 @@ impl BybitClient {
             ])
             .send()
             .await
-            .context("Bybit kline request failed")?
-            .error_for_status()
-            .context("Bybit kline HTTP error")?
-            .json()
-            .await
-            .context("invalid Bybit kline response")?;
+            .context("Bybit kline request failed")?;
+        let v = parse_bybit_json_response(http_response, "Bybit kline").await?;
         if v["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit kline rejected request: {}",
@@ -1180,9 +1189,30 @@ impl BybitClient {
             let remaining = ((end - cursor) / 60 + 1).max(1) as usize;
             let page_limit = remaining.min(1_000);
             let page_end = (cursor + page_limit as i64 * 60 - 60).min(end);
-            let page = self
-                .fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, page_limit)
-                .await?;
+            let mut page = None;
+            let mut last_err = None;
+            for attempt in 0..3 {
+                match self
+                    .fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, page_limit)
+                    .await
+                {
+                    Ok(bars) => {
+                        page = Some(bars);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                        if attempt + 1 < 3 {
+                            tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1)))
+                                .await;
+                        }
+                    }
+                }
+            }
+            let page = match page {
+                Some(bars) => bars,
+                None => return Err(last_err.expect("at least one attempt")),
+            };
             if page.is_empty() {
                 break;
             }
@@ -1195,6 +1225,14 @@ impl BybitClient {
         // a partial source bar reach the 35m resampler or the research cache.
         all.retain(|b| b.ts >= start && b.ts + 60 <= end);
         ensure_contiguous_1m(&all)?;
+        let latest_ts = all
+            .last()
+            .map(|b| b.ts)
+            .ok_or_else(|| anyhow::anyhow!("Bybit 1m candle history returned no completed bars"))?;
+        ensure!(
+            latest_ts >= end - 120,
+            "Bybit 1m candle history truncated at {latest_ts} before target end {end}"
+        );
         Ok(all)
     }
 
@@ -1227,14 +1265,12 @@ impl BybitClient {
             if let Some(value) = &cursor {
                 request = request.query(&[("cursor", value)]);
             }
-            let response = request
+            let http_response = request
                 .send()
                 .await
-                .context("Bybit funding history request failed")?
-                .error_for_status()?
-                .json::<Value>()
-                .await
-                .context("invalid Bybit funding history response")?;
+                .context("Bybit funding history request failed")?;
+            let response =
+                parse_bybit_json_response(http_response, "Bybit funding history").await?;
             if response["retCode"].as_i64() != Some(0) {
                 bail!(
                     "Bybit funding history rejected: {}",
@@ -1284,7 +1320,7 @@ impl BybitClient {
             return Ok(price);
         }
         {
-            let last_attempt = *self.last_rest_quote_attempt.read().await;
+            let mut last_attempt = self.last_rest_quote_attempt.write().await;
             if last_attempt.is_some_and(|ts| timestamp_is_fresh(now_ms, ts, 4_999)) {
                 if let Some((ts, price)) = *self.latest_rest_quote.read().await
                     && timestamp_is_fresh(now_ms, ts, 30_000)
@@ -1293,19 +1329,18 @@ impl BybitClient {
                 }
                 bail!("Bybit ticker REST cooldown active");
             }
+            *last_attempt = Some(now_ms);
         }
-        *self.last_rest_quote_attempt.write().await = Some(now_ms);
         self.rest_slot().await;
         let response_now_ms = chrono::Utc::now().timestamp_millis();
-        let v: Value = self
+        *self.last_rest_quote_attempt.write().await = Some(response_now_ms);
+        let http_response = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
             .query(&[("category", BYBIT_CATEGORY), ("symbol", BYBIT_SYMBOL)])
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let v = parse_bybit_json_response(http_response, "Bybit ticker lastPrice").await?;
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
@@ -1331,15 +1366,13 @@ impl BybitClient {
     pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
         self.rest_slot().await;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let v: Value = self
+        let http_response = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
             .query(&[("category", BYBIT_CATEGORY), ("symbol", BYBIT_SYMBOL)])
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let v = parse_bybit_json_response(http_response, "Bybit 24h ticker").await?;
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
@@ -1368,69 +1401,100 @@ impl BybitClient {
     /// The loop reconnects with bounded backoff and ignores stale/malformed events.
     pub async fn run_public_websocket(&self, tx: mpsc::Sender<BybitWsEvent>) -> Result<()> {
         validate_symbol(BYBIT_SYMBOL)?;
+        let ws_url = std::env::var("BYBIT_PUBLIC_WS").unwrap_or_else(|_| BYBIT_PUBLIC_WS.into());
         let mut backoff = Duration::from_secs(1);
         loop {
-            match connect_async(BYBIT_PUBLIC_WS).await {
+            match connect_async(ws_url.as_str()).await {
                 Ok((mut ws, _)) => {
                     backoff = Duration::from_secs(1);
-                    ws.send(Message::Text(
-                        serde_json::json!({"op":"subscribe","args":["kline.1.BTCUSDT","tickers.BTCUSDT"]})
-                            .to_string()
-                            .into(),
-                    ))
-                    .await?;
-                    // Keep the public stream alive even when Bybit has not
-                    // emitted a server ping recently.
-                    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
-                    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    heartbeat.tick().await;
-                    loop {
-                        let Some(message) = (tokio::select! {
-                            _ = heartbeat.tick() => {
-                                if ws.send(Message::Text(r#"{"op":"ping"}"#.to_string().into())).await.is_err() {
-                                    break;
-                                }
-                                continue;
-                            }
-                            message = ws.next() => message,
-                        }) else {
-                            break;
-                        };
-                        match message? {
-                            Message::Ping(payload) => {
-                                ws.send(Message::Pong(payload)).await?;
-                            }
-                            Message::Text(text) => {
-                                if text.contains("\"op\":\"ping\"") {
-                                    ws.send(Message::Text(r#"{"op":"pong"}"#.to_string().into()))
-                                        .await?;
+                    if let Err(error) = ws
+                        .send(Message::Text(
+                            serde_json::json!({"op":"subscribe","args":["kline.1.BTCUSDT","tickers.BTCUSDT"]})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                    {
+                        tracing::warn!(%error, "Bybit public WebSocket subscribe failed");
+                    } else {
+                        // Keep the public stream alive even when Bybit has not
+                        // emitted a server ping recently.
+                        let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+                        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        heartbeat.tick().await;
+                        let mut last_rx = tokio::time::Instant::now();
+                        let mut last_bbo: Option<(f64, f64)> = None;
+                        loop {
+                            let Some(message) = (tokio::select! {
+                                _ = heartbeat.tick() => {
+                                    if let Err(error) = ws.send(Message::Text(r#"{"op":"ping"}"#.to_string().into())).await {
+                                        tracing::warn!(%error, "Bybit public WebSocket ping failed");
+                                        break;
+                                    }
                                     continue;
                                 }
-                                if let Some(event) = parse_public_event(&text) {
-                                    if let BybitWsEvent::Bbo {
-                                        bid,
-                                        ask,
-                                        ts,
-                                        funding,
-                                    } = event
-                                    {
-                                        *self.latest_bbo.write().await = Some((ts, bid, ask));
-                                        let event = BybitWsEvent::Bbo {
+                                msg = ws.next() => msg,
+                                _ = tokio::time::sleep_until(last_rx + Duration::from_secs(45)) => {
+                                    tracing::warn!("Bybit public WebSocket read timed out after 45s");
+                                    break;
+                                }
+                            }) else {
+                                break;
+                            };
+                            let message = match message {
+                                Ok(message) => {
+                                    last_rx = tokio::time::Instant::now();
+                                    message
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "Bybit public WebSocket read failed");
+                                    break;
+                                }
+                            };
+                            match message {
+                                Message::Ping(payload) => {
+                                    if let Err(error) = ws.send(Message::Pong(payload)).await {
+                                        tracing::warn!(%error, "Bybit public WebSocket pong failed");
+                                        break;
+                                    }
+                                }
+                                Message::Text(text) => {
+                                    if text.contains("\"op\":\"ping\"") {
+                                        if let Err(error) = ws
+                                            .send(Message::Text(r#"{"op":"pong"}"#.to_string().into()))
+                                            .await
+                                        {
+                                            tracing::warn!(%error, "Bybit public WebSocket json pong failed");
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                    if let Some(event) = parse_public_event_with_bbo(&text, &mut last_bbo) {
+                                        if let BybitWsEvent::Bbo {
                                             bid,
                                             ask,
                                             ts,
                                             funding,
-                                        };
-                                        if tx.send(event).await.is_err() {
+                                        } = event
+                                        {
+                                            *self.latest_bbo.write().await = Some((ts, bid, ask));
+                                            let event = BybitWsEvent::Bbo {
+                                                bid,
+                                                ask,
+                                                ts,
+                                                funding,
+                                            };
+                                            if tx.send(event).await.is_err() {
+                                                return Ok(());
+                                            }
+                                        } else if tx.send(event).await.is_err() {
                                             return Ok(());
                                         }
-                                    } else if tx.send(event).await.is_err() {
-                                        return Ok(());
                                     }
                                 }
+                                Message::Close(_) => break,
+                                _ => {}
                             }
-                            Message::Close(_) => break,
-                            _ => {}
                         }
                     }
                 }
@@ -1450,15 +1514,56 @@ impl BybitClient {
         let cache_path = cache_path.as_ref().to_path_buf();
         let mut backoff = Duration::from_secs(1);
         loop {
-            let mut cache = match BarCache::open(&cache_path) {
-                Ok(cache) => cache,
-                Err(error) => {
+            let worker_cache_path = cache_path.clone();
+            let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<()>>();
+            let (persist_tx, mut persist_rx) = mpsc::channel::<(
+                BybitWsEvent,
+                tokio::sync::oneshot::Sender<Result<BybitWsEvent>>,
+            )>(256);
+            std::thread::Builder::new()
+                .name("bybit-ws-persist".to_string())
+                .spawn(move || {
+                    let mut cache = match BarCache::open(&worker_cache_path) {
+                        Ok(cache) => {
+                            let _ = init_tx.send(Ok(()));
+                            cache
+                        }
+                        Err(error) => {
+                            let _ = init_tx.send(Err(error));
+                            return;
+                        }
+                    };
+                    while let Some((event, ack_tx)) = persist_rx.blocking_recv() {
+                        let persisted = persist_ws_event(&mut cache, &event);
+                        match persisted {
+                            Ok(()) => {
+                                let _ = ack_tx.send(Ok(event));
+                            }
+                            Err(error) => {
+                                let _ = ack_tx.send(Err(error));
+                                break;
+                            }
+                        }
+                    }
+                })
+                .context("failed to spawn Bybit live-feed persistence thread")?;
+
+            match init_rx.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
                     tracing::warn!(%error, "Bybit live-feed cache unavailable; retrying");
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                     continue;
                 }
-            };
+                Err(_) => {
+                    tracing::warn!("Bybit live-feed cache thread exited during init; retrying");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    continue;
+                }
+            }
+
             let (feed_tx, mut feed_rx) = mpsc::channel(256);
             let reader = self.clone();
             let reader_task = tokio::spawn(async move {
@@ -1466,49 +1571,32 @@ impl BybitClient {
             });
             let mut storage_failed = false;
             while let Some(event) = feed_rx.recv().await {
-                let persisted = match &event {
-                    BybitWsEvent::Kline(bar) => cache
-                        .store_bybit_btc_1m(&[*bar])
-                        .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
-                        .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload)),
-                    BybitWsEvent::Bbo {
-                        bid,
-                        ask,
-                        ts,
-                        funding,
-                    } => {
-                        let result = cache.store_market_event(
-                            "bbo",
-                            *ts / 1000,
-                            &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
-                        );
-                        result.and_then(|_| {
-                            funding.map_or(Ok(()), |rate| {
-                                cache.store_market_event(
-                                    "funding",
-                                    *ts / 1000,
-                                    &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
-                                )
-                            })
-                        })
-                    }
-                    BybitWsEvent::Funding { rate, ts } => cache.store_market_event(
-                        "funding",
-                        *ts / 1000,
-                        &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
-                    ),
-                };
-                if let Err(error) = persisted {
-                    tracing::warn!(%error, "Bybit live-feed persistence failed; restarting feed");
+                let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                if persist_tx.send((event, ack_tx)).await.is_err() {
+                    tracing::warn!("Bybit live-feed persistence worker closed; restarting feed");
                     storage_failed = true;
                     break;
                 }
+                let event = match ack_rx.await {
+                    Ok(Ok(event)) => event,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "Bybit live-feed persistence failed; restarting feed");
+                        storage_failed = true;
+                        break;
+                    }
+                    Err(_) => {
+                        tracing::warn!("Bybit live-feed persistence worker exited; restarting feed");
+                        storage_failed = true;
+                        break;
+                    }
+                };
                 if tx.send(event).await.is_err() {
                     reader_task.abort();
                     return Ok(());
                 }
                 backoff = Duration::from_secs(1);
             }
+            drop(persist_tx);
             reader_task.abort();
             if !storage_failed {
                 tracing::warn!("Bybit live-feed consumer ended; reconnecting");
@@ -1519,7 +1607,62 @@ impl BybitClient {
     }
 }
 
+fn persist_ws_event(cache: &mut BarCache, event: &BybitWsEvent) -> Result<()> {
+    match event {
+        BybitWsEvent::Kline { bar, confirm } => {
+            if *confirm {
+                cache
+                    .store_bybit_btc_1m(&[*bar])
+                    .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
+                    .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload))
+            } else {
+                Ok(())
+            }
+        }
+        BybitWsEvent::Bbo {
+            bid,
+            ask,
+            ts,
+            funding,
+        } => {
+            cache.store_market_event(
+                "bbo",
+                *ts,
+                &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
+            )?;
+            if let Some(rate) = funding {
+                cache.store_market_event(
+                    "funding",
+                    *ts / 1000,
+                    &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn parse_optional_positive_price(value: &Value) -> Option<Option<f64>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    value
+        .as_str()?
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(Some)
+}
+
+#[cfg(test)]
 fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
+    parse_public_event_with_bbo(text, &mut None)
+}
+
+fn parse_public_event_with_bbo(
+    text: &str,
+    last_bbo: &mut Option<(f64, f64)>,
+) -> Option<BybitWsEvent> {
     let v: Value = serde_json::from_str(text).ok()?;
     let topic = v["topic"].as_str()?;
     let data = &v["data"];
@@ -1557,26 +1700,20 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
         if start <= 0 || start % 60_000 != 0 {
             return None;
         }
-        return Some(BybitWsEvent::Kline(Bar::new(
-            start / 1000,
-            open,
-            high,
-            low,
-            close,
-            volume,
-        )));
+        let confirm = k["confirm"].as_bool().unwrap_or(false);
+        return Some(BybitWsEvent::Kline {
+            bar: Bar::new(start / 1000, open, high, low, close, volume),
+            confirm,
+        });
     }
     if topic == "tickers.BTCUSDT" {
-        let bid = data["bid1Price"]
-            .as_str()?
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)?;
-        let ask = data["ask1Price"]
-            .as_str()?
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let bid_update = parse_optional_positive_price(&data["bid1Price"])?;
+        let ask_update = parse_optional_positive_price(&data["ask1Price"])?;
+        if bid_update.is_none() && ask_update.is_none() {
+            return None;
+        }
+        let bid = bid_update.or_else(|| last_bbo.map(|(b, _)| b))?;
+        let ask = ask_update.or_else(|| last_bbo.map(|(_, a)| a))?;
         if ask < bid {
             return None;
         }
@@ -1588,6 +1725,7 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
             .as_str()
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|value| value.is_finite() && value.abs() < 0.1);
+        *last_bbo = Some((bid, ask));
         return Some(BybitWsEvent::Bbo {
             bid,
             ask,
@@ -1641,10 +1779,15 @@ mod tests {
     }
     #[test]
     fn parses_websocket_kline() {
-        let v = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000040000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
+        let v = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000040000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10","confirm":true}]}"#;
         assert!(matches!(
             parse_public_event(v),
-            Some(BybitWsEvent::Kline(_))
+            Some(BybitWsEvent::Kline { confirm: true, .. })
+        ));
+        let unconfirmed = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000040000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10","confirm":false}]}"#;
+        assert!(matches!(
+            parse_public_event(unconfirmed),
+            Some(BybitWsEvent::Kline { confirm: false, .. })
         ));
     }
 
@@ -1668,6 +1811,61 @@ mod tests {
         let missing_timestamp =
             r#"{"topic":"tickers.BTCUSDT","data":{"bid1Price":"100","ask1Price":"101"}}"#;
         assert!(parse_public_event(missing_timestamp).is_none());
+    }
+
+    #[test]
+    fn merges_partial_ticker_deltas_with_last_known_bbo() {
+        let mut last_bbo = None;
+        let bid_only_before_snapshot =
+            r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"100"}}"#;
+        assert!(parse_public_event_with_bbo(bid_only_before_snapshot, &mut last_bbo).is_none());
+        assert!(last_bbo.is_none());
+
+        let snapshot = r#"{"topic":"tickers.BTCUSDT","ts":1700000001000,"data":{"bid1Price":"100","ask1Price":"101"}}"#;
+        assert!(matches!(
+            parse_public_event_with_bbo(snapshot, &mut last_bbo),
+            Some(BybitWsEvent::Bbo {
+                bid,
+                ask,
+                ts: 1700000001000,
+                funding: None
+            }) if (bid - 100.0).abs() < f64::EPSILON && (ask - 101.0).abs() < f64::EPSILON
+        ));
+
+        let bid_delta =
+            r#"{"topic":"tickers.BTCUSDT","ts":1700000002000,"data":{"bid1Price":"100.5"}}"#;
+        assert!(matches!(
+            parse_public_event_with_bbo(bid_delta, &mut last_bbo),
+            Some(BybitWsEvent::Bbo {
+                bid,
+                ask,
+                ts: 1700000002000,
+                funding: None
+            }) if (bid - 100.5).abs() < f64::EPSILON && (ask - 101.0).abs() < f64::EPSILON
+        ));
+
+        let ask_delta =
+            r#"{"topic":"tickers.BTCUSDT","ts":1700000003000,"data":{"ask1Price":"102.0"}}"#;
+        assert!(matches!(
+            parse_public_event_with_bbo(ask_delta, &mut last_bbo),
+            Some(BybitWsEvent::Bbo {
+                bid,
+                ask,
+                ts: 1700000003000,
+                funding: None
+            }) if (bid - 100.5).abs() < f64::EPSILON && (ask - 102.0).abs() < f64::EPSILON
+        ));
+
+        // Crossed partial delta must be rejected without corrupting last_bbo.
+        let crossed_bid_delta =
+            r#"{"topic":"tickers.BTCUSDT","ts":1700000004000,"data":{"bid1Price":"103.0"}}"#;
+        assert!(parse_public_event_with_bbo(crossed_bid_delta, &mut last_bbo).is_none());
+        assert_eq!(last_bbo, Some((100.5, 102.0)));
+
+        // Non-BBO delta (no bid1Price/ask1Price) is ignored.
+        let last_price_delta =
+            r#"{"topic":"tickers.BTCUSDT","ts":1700000005000,"data":{"lastPrice":"101.2"}}"#;
+        assert!(parse_public_event_with_bbo(last_price_delta, &mut last_bbo).is_none());
     }
 
     #[test]
@@ -1726,8 +1924,40 @@ mod tests {
     fn ticker_timestamp_freshness_rejects_future_and_stale_values() {
         assert!(timestamp_is_fresh(10_000, 9_500, 500));
         assert!(timestamp_is_fresh(10_000, 10_000, 500));
+        assert!(timestamp_is_fresh(10_000, 10_001, 500));
+        assert!(timestamp_is_fresh(10_000, 15_000, 500));
         assert!(!timestamp_is_fresh(10_000, 9_499, 500));
-        assert!(!timestamp_is_fresh(10_000, 10_001, 500));
+        assert!(!timestamp_is_fresh(10_000, 15_001, 500));
+    }
+
+    #[test]
+    fn credentials_fall_back_to_env_when_keychain_is_empty() {
+        let var_name = format!("BYBIT_TEST_CRED_{}", std::process::id());
+        // SAFETY: unique process-scoped test variable not read elsewhere.
+        unsafe {
+            std::env::set_var(&var_name, "  env-secret  ");
+        }
+        assert_eq!(env_value(&var_name).as_deref(), Some("env-secret"));
+        // SAFETY: cleaning up unique process-scoped test variable.
+        unsafe {
+            std::env::set_var(&var_name, "   ");
+        }
+        assert_eq!(env_value(&var_name), None);
+        // SAFETY: cleaning up unique process-scoped test variable.
+        unsafe {
+            std::env::remove_var(&var_name);
+        }
+
+        let creds = BybitCredentials::from_lookup(|account| {
+            None.or_else(|| match account {
+                "BYBIT_API_KEY" => Some("  key-from-env  ".to_string()),
+                "BYBIT_API_SECRET" => Some("  secret-from-env  ".to_string()),
+                _ => None,
+            })
+        })
+        .expect("env fallback should construct credentials");
+        assert_eq!(creds.api_key, "key-from-env");
+        assert_eq!(creds.api_secret, "secret-from-env");
     }
 
     #[test]
@@ -2002,6 +2232,177 @@ mod tests {
             .await
             .expect("reduce_only exit should succeed even with 110026/110043");
         assert_eq!(res["result"]["orderId"].as_str(), Some("test-exit-456"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wait_for_live_order_fill_recovers_filled_status_when_cancel_fails() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // 10 polling attempts on /v5/order/realtime (New) + 1 /v5/order/cancel (error)
+            // + 1 recovery /v5/order/realtime (Filled).
+            let mut realtime_calls = 0usize;
+            for _ in 0..12 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/v5/order/cancel") {
+                    r#"{"retCode":110001,"retMsg":"order not exists or too late to cancel","result":{}}"#
+                } else if first_line.contains("/v5/order/realtime") {
+                    realtime_calls += 1;
+                    if realtime_calls <= 10 {
+                        r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"ord-1","orderStatus":"New","cumExecQty":"0"}]}}"#
+                    } else {
+                        r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"ord-1","orderStatus":"Filled","cumExecQty":"0.001"}]}}"#
+                    }
+                } else {
+                    r#"{"retCode":0,"retMsg":"OK","result":{}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = loopback_client(format!("http://{addr}"));
+        let filled = client
+            .wait_for_live_order_fill("ord-1", 0.001, false)
+            .await
+            .expect("should recover Filled status after cancel error");
+        assert!(filled);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_recent_1m_candles_rejects_empty_page_tail_truncation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for page_idx in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let start_ms: i64 = first_line
+                    .split("start=")
+                    .nth(1)
+                    .and_then(|s| s.split(['&', ' ']).next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let body = if page_idx == 0 {
+                    let t0 = ((start_ms + 59_999) / 60_000) * 60_000;
+                    let t1 = t0 + 60_000;
+                    format!(
+                        r#"{{"retCode":0,"retMsg":"OK","result":{{"list":[["{t1}","100","101","99","100.5","10"],["{t0}","99","100","98","100","10"]]}}}}"#
+                    )
+                } else {
+                    r#"{"retCode":0,"retMsg":"OK","result":{"list":[]}}"#.to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = loopback_client(format!("http://{addr}"));
+        let err = client
+            .fetch_recent_1m_candles(10)
+            .await
+            .expect_err("empty-page tail truncation must return Err");
+        assert!(
+            err.to_string().contains("truncated"),
+            "unexpected error: {err:#}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn best_bid_ask_handles_bounded_negative_clock_skew() {
+        let client = loopback_client("http://127.0.0.1:0");
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        *client.latest_bbo.write().await = Some((now_ms + 2_000, 100.0, 101.0));
+        assert_eq!(client.best_bid_ask().await, Some((100.0, 101.0)));
+
+        *client.latest_bbo.write().await = Some((now_ms + 10_000, 100.0, 101.0));
+        assert_eq!(client.best_bid_ask().await, None);
+    }
+
+    #[test]
+    fn parse_position_size_fails_closed_on_invalid_values() {
+        assert_eq!(parse_position_size(&serde_json::json!({})).unwrap(), 0.0);
+        assert_eq!(
+            parse_position_size(&serde_json::json!({"size": ""})).unwrap(),
+            0.0
+        );
+        assert_eq!(
+            parse_position_size(&serde_json::json!({"size": "0.25"})).unwrap(),
+            0.25
+        );
+        assert!(parse_position_size(&serde_json::json!({"size": "abc"})).is_err());
+        assert!(parse_position_size(&serde_json::json!({"size": "-1"})).is_err());
+        assert!(parse_position_size(&serde_json::json!({"size": "NaN"})).is_err());
+        assert!(parse_position_size(&serde_json::json!({"size": "inf"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_error_preserves_bybit_retcode_and_retmsg() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let body = r#"{"retCode":10001,"retMsg":"invalid symbol"}"#;
+            let resp = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = loopback_client(format!("http://{addr}"));
+        let err = client
+            .fetch_best_bid_ask_rest()
+            .await
+            .expect_err("HTTP 400 should return Err");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("retCode 10001"), "missing retCode in {msg}");
+        assert!(msg.contains("invalid symbol"), "missing retMsg in {msg}");
         server.await.unwrap();
     }
 }

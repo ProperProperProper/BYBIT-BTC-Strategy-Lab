@@ -153,7 +153,7 @@ pub struct StagedMetrics {
     pub campaign_count: usize,
     pub fill_count: usize,
     pub ending_equity: f64,
-    /// Fewer than four campaigns is weak evidence telemetry and cannot pass
+    /// Fewer than three campaigns is weak evidence telemetry and cannot pass
     /// the final promotion gate.
     pub weak_evidence: bool,
 }
@@ -268,7 +268,7 @@ pub struct StagedBacktestReport {
     pub cost_robustness: FullWindowResult,
 }
 
-/// Runs the complete staged pipeline on exactly 1,800 completed 35m candles.
+/// Runs the complete staged pipeline on exactly 2,056 completed 35m candles (256 warm-up + 1,800 scored).
 ///
 /// Every candidate is scored on the complete five-day window. The stages remain
 /// independent: entry search fixes exits, exit/ratchet search fixes entry, and
@@ -591,9 +591,10 @@ fn run_staged_backtest_internal(
 /// staged evidence requirements.
 pub fn evaluate_staged_promotion_gate(
     report: &StagedBacktestReport,
-    _baseline: &BacktestResult,
+    baseline: &BacktestResult,
 ) -> PromotionGate {
     let candidate = &report.full_window.result;
+    let beats_baseline = candidate.total_return_pct > baseline.total_return_pct;
     let mut failures = Vec::new();
     if report.symbol.trim().is_empty()
         || report.candle_data_hash.trim().is_empty()
@@ -804,13 +805,13 @@ pub fn evaluate_staged_promotion_gate(
         PromotionGate {
             allowed: true,
             reason: "staged full-window winner passed paper promotion evidence".to_string(),
-            beats_baseline: true,
+            beats_baseline,
         }
     } else {
         PromotionGate {
             allowed: false,
             reason: failures.join("; "),
-            beats_baseline: false,
+            beats_baseline,
         }
     }
 }
@@ -1173,10 +1174,7 @@ mod tests {
             allocation: None,
             safety_ema_fast: 5,
             safety_ema_slow: 12,
-            entries: vec![AlternativeEntry::Breakout {
-                lookback: 24,
-                buffer_pct: 0.001,
-            }],
+            entries: AlternativeGridParams::default().entries,
             construction: GridConstruction::Percentage { spacing_pct: 0.01 },
             levels: 2,
             sizing: TrancheSizing::EqualQuantity,

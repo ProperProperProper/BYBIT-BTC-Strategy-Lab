@@ -60,6 +60,24 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
+fn valid_bar(ts: i64, open: f64, high: f64, low: f64, close: f64, volume: f64) -> Option<Bar> {
+    (ts > 0
+        && open.is_finite()
+        && high.is_finite()
+        && low.is_finite()
+        && close.is_finite()
+        && volume.is_finite()
+        && open > 0.0
+        && high > 0.0
+        && low > 0.0
+        && close > 0.0
+        && volume >= 0.0
+        && high >= low
+        && high >= open.max(close)
+        && low <= open.min(close))
+        .then(|| Bar::new(ts, open, high, low, close, volume))
+}
+
 /// Parse `/api/v3/klines`: arrays of `[open_ms, o, h, l, c, v, close_ms, ...]` with
 /// prices as strings.
 pub fn parse_binance_klines(json: &str) -> Result<Vec<Bar>> {
@@ -67,14 +85,14 @@ pub fn parse_binance_klines(json: &str) -> Result<Vec<Bar>> {
     Ok(rows
         .iter()
         .filter_map(|r| {
-            Some(Bar::new(
+            valid_bar(
                 r.first()?.as_i64()? / 1000,
                 num(r.get(1)?)?,
                 num(r.get(2)?)?,
                 num(r.get(3)?)?,
                 num(r.get(4)?)?,
                 num(r.get(5)?)?,
-            ))
+            )
         })
         .collect())
 }
@@ -108,14 +126,14 @@ pub fn parse_binance_book_ticker(json: &str) -> Result<(f64, f64)> {
 pub fn parse_binance_ws(text: &str) -> Option<Bar> {
     let v: Value = serde_json::from_str(text).ok()?;
     let k = v.get("k")?;
-    Some(Bar::new(
+    valid_bar(
         k["t"].as_i64()? / 1000,
         num(&k["o"])?,
         num(&k["h"])?,
         num(&k["l"])?,
         num(&k["c"])?,
         num(&k["v"])?,
-    ))
+    )
 }
 
 /// Parse Coinbase `/products/{id}/candles`: `[time, low, high, open, close, volume]`,
@@ -124,8 +142,12 @@ pub fn parse_coinbase_candles(json: &str) -> Result<Vec<Bar>> {
     let rows: Vec<Vec<f64>> = serde_json::from_str(json).context("parsing Coinbase candles")?;
     let mut bars: Vec<Bar> = rows
         .iter()
-        .filter(|r| r.len() >= 6)
-        .map(|r| Bar::new(r[0] as i64, r[3], r[2], r[1], r[4], r[5]))
+        .filter_map(|r| {
+            if r.len() < 6 || !r[0].is_finite() {
+                return None;
+            }
+            valid_bar(r[0] as i64, r[3], r[2], r[1], r[4], r[5])
+        })
         .collect();
     bars.sort_by_key(|b| b.ts);
     bars.dedup_by_key(|b| b.ts);
@@ -482,8 +504,10 @@ impl CryptoProvider {
             let mut attempt = 0usize;
             while !tx.is_closed() {
                 let res = match attempt % 3 {
-                    i @ (0 | 1) => binance_ws(&format!("{}/{stream}", BINANCE_WS[i]), &tx).await,
-                    _ => coinbase_ws(&product, tf, &tx).await,
+                    i @ (0 | 1) => {
+                        binance_ws(&format!("{}/{stream}", BINANCE_WS[i]), &tx, &mut backoff).await
+                    }
+                    _ => coinbase_ws(&product, tf, &tx, &mut backoff).await,
                 };
                 if tx.is_closed() {
                     break;
@@ -500,8 +524,9 @@ impl CryptoProvider {
     }
 }
 
-async fn binance_ws(url: &str, tx: &mpsc::Sender<Bar>) -> Result<()> {
+async fn binance_ws(url: &str, tx: &mpsc::Sender<Bar>, backoff: &mut u64) -> Result<()> {
     let mut ws = Socket::connect(url).await.context("binance websocket")?;
+    *backoff = 1;
     while let Some(text) = ws.next().await {
         if let Some(bar) = parse_binance_ws(&text?)
             && tx.send(bar).await.is_err()
@@ -512,10 +537,16 @@ async fn binance_ws(url: &str, tx: &mpsc::Sender<Bar>) -> Result<()> {
     bail!("binance websocket closed")
 }
 
-async fn coinbase_ws(product: &str, tf: Timeframe, tx: &mpsc::Sender<Bar>) -> Result<()> {
+async fn coinbase_ws(
+    product: &str,
+    tf: Timeframe,
+    tx: &mpsc::Sender<Bar>,
+    backoff: &mut u64,
+) -> Result<()> {
     let mut ws = Socket::connect(COINBASE_WS)
         .await
         .context("coinbase websocket")?;
+    *backoff = 1;
     let sub =
         serde_json::json!({"type": "subscribe", "product_ids": [product], "channels": ["ticker"]});
     ws.send(sub.to_string()).await?;
@@ -619,5 +650,39 @@ mod tests {
         assert_eq!(size, 0.0012);
         assert_eq!(ts, 1_791_777_838);
         assert!(parse_coinbase_ws("{\"type\":\"subscriptions\"}").is_none());
+    }
+
+    #[test]
+    fn candle_parsers_reject_invalid_ohlcv() {
+        let bad_binance_klines = r#"[
+            [1700000000000, "100", "90", "95", "98", "10"],
+            [1700000060000, "0", "105", "95", "100", "10"],
+            [1700000120000, "100", "105", "95", "100", "-1"],
+            [1700000150000, "100", "99", "95", "98", "10"],
+            [1700000160000, "100", "105", "99", "98", "10"],
+            [1700000180000, "100", "105", "95", "100", "10"]
+        ]"#;
+        let parsed = parse_binance_klines(bad_binance_klines).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].ts, 1_700_000_180);
+
+        let bad_binance_ws_high =
+            r#"{"k":{"t":1700000000000,"o":"100","h":"99","l":"95","c":"98","v":"10"}}"#;
+        assert!(parse_binance_ws(bad_binance_ws_high).is_none());
+        let bad_binance_ws_low =
+            r#"{"k":{"t":1700000000000,"o":"100","h":"105","l":"99","c":"98","v":"10"}}"#;
+        assert!(parse_binance_ws(bad_binance_ws_low).is_none());
+
+        let bad_binance_ws = r#"{"k":{"t":1700000000000,"o":"100","h":"90","l":"95","c":"98","v":"10"}}"#;
+        assert!(parse_binance_ws(bad_binance_ws).is_none());
+
+        let bad_coinbase = r#"[
+            [1700000000, 95.0, 90.0, 100.0, 98.0, 10.0],
+            [1700000060, 95.0, 105.0, 0.0, 100.0, 10.0],
+            [1700000120, 95.0, 105.0, 100.0, 102.0, 10.0]
+        ]"#;
+        let cb = parse_coinbase_candles(bad_coinbase).unwrap();
+        assert_eq!(cb.len(), 1);
+        assert_eq!(cb[0].ts, 1_700_000_120);
     }
 }

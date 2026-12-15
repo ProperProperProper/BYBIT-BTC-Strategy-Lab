@@ -349,8 +349,12 @@ pub fn run_alternative_ema_grid_backtest(
     if !capital.is_finite() || capital <= 0.0 {
         return Err("capital must be finite and positive".into());
     }
-    if candles.windows(2).any(|pair| pair[1].ts <= pair[0].ts) {
-        return Err("candles must be strictly chronological".into());
+    if candles
+        .windows(2)
+        .any(|pair| pair[1].ts <= pair[0].ts || !valid_completed_bar(&pair[0]))
+        || candles.last().is_some_and(|bar| !valid_completed_bar(bar))
+    {
+        return Err("candles must be finite, valid OHLCV, and strictly chronological".into());
     }
 
     let closes: Vec<f64> = candles.iter().map(|bar| bar.close).collect();
@@ -371,6 +375,7 @@ pub fn run_alternative_ema_grid_backtest(
     let mut max_drawdown: f64 = 0.0;
 
     for i in 0..score_end {
+        let mut exit_occurred = false;
         if pending_entry && i >= score_start && position.is_none() {
             let fill = candles[i].open * (1.0 + slip);
             let unit_margin = fill * (1.0 / leverage + fee_rate);
@@ -417,6 +422,7 @@ pub fn run_alternative_ema_grid_backtest(
                     &mut trades,
                 );
                 engine.fill_stop(qty, stop * (1.0 - slip), candles[i].ts);
+                exit_occurred = true;
             } else {
                 while open.qty > 0.0 && open.next_grid <= candidate.grid.grid_count {
                     let target = open.entry_price
@@ -424,12 +430,12 @@ pub fn run_alternative_ema_grid_backtest(
                     if candles[i].high < target {
                         break;
                     }
-                    let tranche = (open.initial_qty
-                        / candidate.grid.grid_count as f64
-                        / tr_data::EXECUTION_QTY_STEP)
-                        .floor()
-                        * tr_data::EXECUTION_QTY_STEP;
-                    let tranche = tranche.min(open.qty);
+                    let tranche = grid_tranche_qty(
+                        open.initial_qty,
+                        open.qty,
+                        candidate.grid.grid_count,
+                        open.next_grid == candidate.grid.grid_count,
+                    );
                     if tranche <= 0.0 {
                         break;
                     }
@@ -446,6 +452,7 @@ pub fn run_alternative_ema_grid_backtest(
                     );
                     engine.fill_grid_partial(tranche, target * (1.0 - slip), candles[i].ts);
                     open.next_grid += 1;
+                    exit_occurred = true;
                 }
 
                 if open.qty > 0.0 && ema_cross_down(&fast, &slow, i) && !open.cross_down_handled {
@@ -455,13 +462,13 @@ pub fn run_alternative_ema_grid_backtest(
                     let qty = if profitable {
                         open.qty
                     } else {
-                        (open.initial_qty
-                            / candidate.grid.grid_count as f64
-                            / tr_data::EXECUTION_QTY_STEP)
-                            .floor()
-                            * tr_data::EXECUTION_QTY_STEP
-                    }
-                    .min(open.qty);
+                        grid_tranche_qty(
+                            open.initial_qty,
+                            open.qty,
+                            candidate.grid.grid_count,
+                            false,
+                        )
+                    };
                     if qty > 0.0 {
                         close_tranche(
                             open,
@@ -492,6 +499,7 @@ pub fn run_alternative_ema_grid_backtest(
                                 candles[i].ts,
                             );
                         }
+                        exit_occurred = true;
                     }
                 }
             }
@@ -509,7 +517,7 @@ pub fn run_alternative_ema_grid_backtest(
             max_drawdown = max_drawdown.max((peak_equity - current_equity) / peak_equity * 100.0);
         }
 
-        if position.is_none() && i >= score_start && i + 1 < score_end {
+        if !exit_occurred && position.is_none() && i >= score_start && i + 1 < score_end {
             pending_entry = entry_signal(
                 &candidate.entry,
                 i,
@@ -537,6 +545,10 @@ pub fn run_alternative_ema_grid_backtest(
             &mut trades,
         );
         engine.end_of_data(qty, last.close * (1.0 - slip), last.ts);
+        peak_equity = peak_equity.max(cash);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - cash) / peak_equity * 100.0);
+        }
     }
 
     let wins = trades
@@ -569,12 +581,14 @@ pub fn run_alternative_ema_grid_backtest(
         },
         profit_factor: if gross_loss > 0.0 {
             gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            99.9
         } else {
             0.0
         },
         max_drawdown,
         total_trades: trades.len(),
-        sharpe: 0.0,
+        sharpe: crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades)),
         ending_equity: cash,
         funding_pnl: 0.0,
         trades,
@@ -609,7 +623,10 @@ fn entry_signal(
             confirm_bars,
             min_spread_pct,
         } => {
-            if !cross_up || i + 1 < confirm_bars {
+            if confirm_bars == 0 || i + 1 < confirm_bars {
+                return false;
+            }
+            if !ema_cross_up(fast, slow, i + 1 - confirm_bars) {
                 return false;
             }
             let spread = fast[i] / slow[i] - 1.0;
@@ -630,10 +647,16 @@ fn entry_signal(
             slope >= min_slope_pct && roc >= min_roc_pct
         }
         AlternativeEntryFamily::VolatilityAtrFilter {
+            atr_period,
             min_atr_pct,
             max_atr_pct,
-            ..
-        } => cross_up && (min_atr_pct..=max_atr_pct).contains(&(atr[i] / candles[i].close)),
+        } => {
+            cross_up
+                && i + 1 >= atr_period
+                && atr[i].is_finite()
+                && candles[i].close > 0.0
+                && (min_atr_pct..=max_atr_pct).contains(&(atr[i] / candles[i].close))
+        }
         AlternativeEntryFamily::BreakoutConfirmation {
             lookback,
             buffer_atr,
@@ -725,6 +748,45 @@ fn ema_cross_down(fast: &[f64], slow: &[f64], i: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn valid_completed_bar(bar: &Bar) -> bool {
+    bar.open.is_finite()
+        && bar.high.is_finite()
+        && bar.low.is_finite()
+        && bar.close.is_finite()
+        && bar.volume.is_finite()
+        && bar.open > 0.0
+        && bar.high > 0.0
+        && bar.low > 0.0
+        && bar.close > 0.0
+        && bar.volume >= 0.0
+        && bar.high >= bar.low
+        && bar.high >= bar.open
+        && bar.high >= bar.close
+        && bar.low <= bar.open
+        && bar.low <= bar.close
+}
+
+fn grid_tranche_qty(
+    initial_qty: f64,
+    remaining_qty: f64,
+    grid_count: usize,
+    is_final_level: bool,
+) -> f64 {
+    if remaining_qty <= 0.0 || !remaining_qty.is_finite() {
+        return 0.0;
+    }
+    if is_final_level {
+        return remaining_qty;
+    }
+    let raw = (initial_qty / grid_count.max(1) as f64 / tr_data::EXECUTION_QTY_STEP).floor()
+        * tr_data::EXECUTION_QTY_STEP;
+    if raw <= 0.0 {
+        tr_data::EXECUTION_QTY_STEP.min(remaining_qty)
+    } else {
+        raw.min(remaining_qty)
+    }
+}
+
 fn close_tranche(
     open: &mut OpenGrid,
     qty: f64,
@@ -898,5 +960,45 @@ mod tests {
                 .iter()
                 .all(|trade| trade.entry_time.parse::<i64>().unwrap() > source[0].ts)
         );
+    }
+
+    #[test]
+    fn ema_cross_confirmation_supports_multi_bar_confirmations() {
+        let source = bars(&[100.0, 99.0, 98.0, 102.0, 104.0, 106.0, 108.0, 110.0]);
+        for confirm_bars in [2_usize, 3_usize] {
+            let candidate = AlternativeEmaGridCandidate {
+                grid: grid(),
+                entry: AlternativeEntryFamily::EmaCrossConfirmation {
+                    confirm_bars,
+                    min_spread_pct: 0.0,
+                },
+            };
+            let result =
+                run_alternative_ema_grid_backtest(&source, &candidate, 10_000.0, 1, source.len())
+                    .unwrap();
+            assert!(
+                !result.trades.is_empty(),
+                "confirm_bars={confirm_bars} must trigger an entry after sustained cross"
+            );
+        }
+    }
+
+    #[test]
+    fn grid_tranche_rounding_handles_small_qty_and_rejects_nonfinite_bars() {
+        let mut bad = bars(&[100.0, 101.0, 102.0]);
+        bad[1].high = f64::INFINITY;
+        let candidate = AlternativeEmaGridCandidate {
+            grid: grid(),
+            entry: AlternativeEntryFamily::EmaCrossConfirmation {
+                confirm_bars: 1,
+                min_spread_pct: 0.0,
+            },
+        };
+        assert!(run_alternative_ema_grid_backtest(&bad, &candidate, 10_000.0, 1, 3).is_err());
+
+        // Small qty (< grid_count * EXECUTION_QTY_STEP) must not floor to 0.0
+        assert!((grid_tranche_qty(0.005, 0.005, 8, false) - 0.001).abs() < 1e-12);
+        // Final grid level assigns full remainder
+        assert!((grid_tranche_qty(0.010, 0.004, 3, true) - 0.004).abs() < 1e-12);
     }
 }

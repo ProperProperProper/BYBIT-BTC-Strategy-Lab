@@ -127,32 +127,55 @@ pub fn psar(o: &Ohlcv, start: f64, inc: f64, max: f64) -> Trail {
         return t;
     }
     let (h, l, c) = (&o.high, &o.low, &o.close);
-    let mut below = c[1] > c[0];
-    let (mut ext, mut sar) = if below { (h[1], l[0]) } else { (l[1], h[0]) };
+    let is_ok = |i: usize| h[i].is_finite() && l[i].is_finite() && c[i].is_finite();
+    let Some(first) = (0..len).find(|&i| is_ok(i)) else {
+        return t;
+    };
+    let Some(second) = (first + 1..len).find(|&i| is_ok(i)) else {
+        return t;
+    };
+    let mut below = c[second] > c[first];
+    let (mut ext, mut sar) = if below {
+        (h[second], l[first])
+    } else {
+        (l[second], h[first])
+    };
     let mut af = start;
-    for i in 1..len {
-        let mut fresh = i == 1;
+    let (mut prev_l1, mut prev_l2) = (l[first], l[first]);
+    let (mut prev_h1, mut prev_h2) = (h[first], h[first]);
+    let mut seen_finite = 1usize;
+    for i in second..len {
+        if !is_ok(i) {
+            continue;
+        }
+        let fresh = seen_finite == 1;
+        seen_finite += 1;
+        let mut flipped = fresh;
         sar += af * (ext - sar);
         if below && sar > l[i] {
-            (fresh, below, sar, ext, af) = (true, false, h[i].max(ext), l[i], start);
+            (flipped, below, sar, ext, af) = (true, false, h[i].max(ext), l[i], start);
         } else if !below && sar < h[i] {
-            (fresh, below, sar, ext, af) = (true, true, l[i].min(ext), h[i], start);
+            (flipped, below, sar, ext, af) = (true, true, l[i].min(ext), h[i], start);
         }
-        if !fresh && ((below && h[i] > ext) || (!below && l[i] < ext)) {
+        if !flipped && ((below && h[i] > ext) || (!below && l[i] < ext)) {
             ext = if below { h[i] } else { l[i] };
             af = (af + inc).min(max);
         }
         if below {
-            sar = sar.min(l[i - 1]);
-            if i > 1 {
-                sar = sar.min(l[i - 2]);
+            sar = sar.min(prev_l1);
+            if seen_finite > 2 {
+                sar = sar.min(prev_l2);
             }
         } else {
-            sar = sar.max(h[i - 1]);
-            if i > 1 {
-                sar = sar.max(h[i - 2]);
+            sar = sar.max(prev_h1);
+            if seen_finite > 2 {
+                sar = sar.max(prev_h2);
             }
         }
+        prev_l2 = prev_l1;
+        prev_l1 = l[i];
+        prev_h2 = prev_h1;
+        prev_h1 = h[i];
         t.value[i] = sar;
         t.up[i] = below;
     }
@@ -194,11 +217,25 @@ pub fn volatility_stop(o: &Ohlcv, n: usize, factor: f64) -> Trail {
     let (a, tr) = (atr(o, n), true_range(o));
     let c = &o.close;
     let mut t = Trail::new(c.len());
-    let Some(&first) = c.first() else { return t };
+    let Some(start) = c.iter().position(|x| x.is_finite()) else {
+        return t;
+    };
+    let first = c[start];
     let (mut hi, mut lo, mut up, mut stop) = (first, first, true, 0.0f64);
-    for i in 0..c.len() {
+    for i in start..c.len() {
         let src = c[i];
-        let m = if a[i].is_nan() { tr[i] } else { a[i] * factor };
+        if !src.is_finite() {
+            t.up[i] = up;
+            continue;
+        }
+        let m = if a[i].is_finite() {
+            a[i] * factor
+        } else if tr[i].is_finite() {
+            tr[i]
+        } else {
+            t.up[i] = up;
+            continue;
+        };
         hi = hi.max(src);
         lo = lo.min(src);
         stop = if up {
@@ -312,6 +349,9 @@ pub fn gator(o: &Ohlcv, lengths: [usize; 3], offsets: [usize; 3]) -> (Vec<f64>, 
 pub fn fractals(o: &Ohlcv, n: usize) -> (Vec<f64>, Vec<f64>) {
     let len = o.len();
     let (mut up, mut down) = (vec![NAN; len], vec![NAN; len]);
+    if n == 0 {
+        return (up, down);
+    }
     for i in n..len.saturating_sub(n) {
         let mut around = (i - n..i).chain(i + 1..=i + n);
         if around.clone().all(|j| o.high[j] < o.high[i]) {
@@ -334,10 +374,16 @@ pub fn zigzag(o: &Ohlcv, deviation: f64) -> Vec<f64> {
         return out;
     }
     let (h, l) = (&o.high, &o.low);
+    let Some(start) = (0..len).find(|&i| h[i].is_finite() && l[i].is_finite()) else {
+        return out;
+    };
     let (up_by, down_by) = (1.0 + deviation / 100.0, 1.0 - deviation / 100.0);
     let mut pivots: Vec<(usize, f64)> = Vec::new();
-    let (mut dir, mut hi, mut lo) = (0i8, 0usize, 0usize);
-    for i in 1..len {
+    let (mut dir, mut hi, mut lo) = (0i8, start, start);
+    for i in (start + 1)..len {
+        if !h[i].is_finite() || !l[i].is_finite() {
+            continue;
+        }
         match dir {
             1 if h[i] >= h[hi] => hi = i,
             1 if l[i] <= h[hi] * down_by => {
@@ -384,6 +430,9 @@ pub fn zigzag(o: &Ohlcv, deviation: f64) -> Vec<f64> {
 /// Choppiness index: 100 × log10(ΣTR / (highest high − lowest low)) / log10(n). High values
 /// mean a sideways market, low values a trend.
 pub fn choppiness(o: &Ohlcv, n: usize) -> Vec<f64> {
+    if n < 2 {
+        return vec![NAN; o.len()];
+    }
     let tr = sum(&true_range(o), n);
     let (hh, ll) = (highest(&o.high, n), lowest(&o.low, n));
     let k = (n as f64).log10();
@@ -614,5 +663,48 @@ mod tests {
         ));
         let s = squeeze(&o, 20, 2.0, 20, 1.5);
         assert!(s.momentum[99] > 0.0);
+
+        assert!(choppiness(&o, 0).iter().all(|v| v.is_nan()));
+        assert!(choppiness(&o, 1).iter().all(|v| v.is_nan()));
+        let (fup, fdn) = fractals(&o, 0);
+        assert!(fup.iter().all(|v| v.is_nan()) && fdn.iter().all(|v| v.is_nan()));
+
+        let mut rows: Vec<(f64, f64, f64, f64)> = (0..30)
+            .map(|i| {
+                let b = 100.0 + i as f64;
+                (b, b + 1.0, b - 1.0, b + 0.5)
+            })
+            .collect();
+        rows[10] = (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        rows[15] = (f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let noisy = ohlcv(&rows);
+        let p = psar(&noisy, 0.02, 0.02, 0.2);
+        assert!(p.value[10].is_nan() && p.value[15].is_nan());
+        assert!(p.value[29].is_finite());
+
+        let vs = volatility_stop(&noisy, 5, 2.0);
+        assert!(vs.value[10].is_nan() && vs.value[15].is_nan());
+        assert_eq!(vs.up[10], vs.up[9]);
+        assert_eq!(vs.up[15], vs.up[14]);
+        assert!(vs.value[29].is_finite());
+
+        // Leading non-finite bars should not poison volatility_stop or zigzag.
+        let mut lead_rows = vec![
+            (f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+            (f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::INFINITY),
+        ];
+        for i in 0..10 {
+            let p = 100.0 + (i as f64) * 5.0;
+            lead_rows.push((p, p + 1.0, p - 1.0, p));
+        }
+        lead_rows[6] = (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        let lead_o = ohlcv(&lead_rows);
+        let vs_lead = volatility_stop(&lead_o, 3, 2.0);
+        assert!(vs_lead.value[0].is_nan() && vs_lead.value[1].is_nan());
+        assert!(vs_lead.value[6].is_nan());
+        assert!(vs_lead.value[11].is_finite());
+
+        let zz = zigzag(&lead_o, 5.0);
+        assert!(zz[2].is_finite() && zz[11].is_finite());
     }
 }

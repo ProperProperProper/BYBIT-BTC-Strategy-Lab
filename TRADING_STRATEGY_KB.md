@@ -2,7 +2,7 @@
 
 Status: research catalogue only. Nothing in this document is a promotion or a
 claim of profitability. Every candidate must use the canonical completed-candle
-replay, five-day scored window, real warmup, Bybit fee/slippage model, and paper
+replay, 43.75-day scored window (1,800 × 35m), real warmup, Bybit fee/slippage model, and paper
 parity checks before it can affect the paper account.
 
 ## Design principle
@@ -52,7 +52,7 @@ model.
   costs: [Deep order flow imbalance](https://onlinelibrary.wiley.com/doi/full/10.1111/mafi.12413).
 
 These sources motivate testable families; they do not establish an edge for
-the current Bybit account, current market, or current five-day window.
+the current Bybit account, current market, or current 43.75-day scored window.
 
 ## Evidence-ranked starting order
 
@@ -184,9 +184,9 @@ the full composition without looking at future bars.
 - Indicators must be warm-started from real preceding candles; warmup bars do
   not count toward scored performance.
 - The canonical BTCUSDT score is exactly 1,800 completed 35-minute candles
-  after 256 35-minute warm-up candles (2,056 aggregated candles total). The
-  source contract is 9,200 completed one-minute candles. The score boundary
-  must be explicit in every result.
+  (43.75 days) after 256 35-minute warm-up candles (2,056 aggregated candles
+  total). The source contract is 71,960 completed one-minute candles (`2,056 × 35`).
+  The score boundary must be explicit in every result.
 - Crypto has no equity-session close. Any “session” feature must declare its UTC
   reset convention and be tested against alternate boundaries.
 - Fees, slippage, funding, minimum quantity, leverage, and one-position rules
@@ -212,7 +212,7 @@ Use staged selection to control multiple testing:
    staged gate is strictly positive net return, with drawdown reported for
    evaluation, plus structural, data-integrity, exact-candidate-provenance, and
    paper-compatibility checks. Drawdown is reported for risk awareness and is not
-   promotable.
+   a promotion gate.
 6. Keep the best entry, best exit, and best composition as separate audit rows.
 7. Promote only a complete composition with exact paper parity. For staged
    JEPA, the active gate is positive net return with drawdown reported, plus
@@ -290,7 +290,7 @@ RVOL_n    = V_t / max(SMA_n(V), epsilon)
 ER_n      = |C_t-C_{t-n}| / max(sum(|C_i-C_{i-1}|), epsilon)
 BBmid_n   = SMA_n(C); BBupper/lower = BBmid +/- k*stdev_n(C)
 Kmid_n    = EMA_n(C); Kupper/lower = Kmid +/- k*ATR_n
-DI+/-      = directional movement / ATR; ADX_n = EMA_n((DI+ - DI-)/(DI+ + DI-))
+DI+/-      = directional movement / ATR; ADX_n = RMA_n(|DI+ - DI-| / (DI+ + DI-))
 OFI       = signed bid/ask size or trade-flow imbalance over the event window
 FundingZ  = Z_n(funding_rate); OIZ = Z_n(open_interest_change)
 ``` 
@@ -366,7 +366,7 @@ independent in storage and optimization.
 
 | ID | Entry | Exit | ID | Entry | Exit | ID | Entry | Exit | ID | Entry | Exit |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| S001 | E01 | X01 | S026 | E07 | X02 | S051 | E13 | X03 | S076 | E20 | X04 |
+| S001 | E01 | X01 | S026 | E07 | X02 | S051 | E13 | X03 | S076 | E19 | X04 |
 | S002 | E01 | X02 | S027 | E07 | X03 | S052 | E13 | X04 | S077 | E21 | X01 |
 | S003 | E01 | X03 | S028 | E07 | X04 | S053 | E14 | X01 | S078 | E21 | X02 |
 | S004 | E01 | X04 | S029 | E08 | X01 | S054 | E14 | X02 | S079 | E21 | X03 |
@@ -387,16 +387,14 @@ independent in storage and optimization.
 | S019 | E05 | X03 | S044 | E11 | X04 | S069 | E18 | X01 | S094 | E25 | X02 |
 | S020 | E05 | X04 | S045 | E12 | X01 | S070 | E18 | X02 | S095 | E25 | X03 |
 | S021 | E06 | X01 | S046 | E12 | X02 | S071 | E18 | X03 | S096 | E25 | X04 |
-| S022 | E06 | X02 | S047 | E12 | X03 | S072 | E18 | X04 | S097 | E19 | X01 |
-| S023 | E06 | X03 | S048 | E12 | X04 | S073 | E19 | X02 | S098 | E19 | X02 |
-| S024 | E06 | X04 | S049 | E13 | X01 | S074 | E19 | X03 | S099 | E20 | X03 |
-| S025 | E07 | X01 | S050 | E13 | X02 | S075 | E19 | X04 | S100 | E20 | X04 |
+| S022 | E06 | X02 | S047 | E12 | X03 | S072 | E18 | X04 | S097 | E20 | X01 |
+| S023 | E06 | X03 | S048 | E12 | X04 | S073 | E19 | X01 | S098 | E20 | X02 |
+| S024 | E06 | X04 | S049 | E13 | X01 | S074 | E19 | X02 | S099 | E20 | X03 |
+| S025 | E07 | X01 | S050 | E13 | X02 | S075 | E19 | X03 | S100 | E20 | X04 |
 
-The duplicate-looking S097/S098 rows are intentionally different IDs only if
-their parameter namespaces differ; otherwise one should be removed during
-registry validation. The registry must enforce unique `(entry_id, exit_id,
-entry_params, exit_params, filter_params)` fingerprints so the 100 count is a
-count of materially distinct hypotheses, not duplicated rows.
+The registry enforces unique `(entry_id, exit_id, entry_params, exit_params,
+filter_params)` fingerprints so the 100 count is a count of materially distinct
+hypotheses, not duplicated rows.
 
 ## Parameter namespaces
 
@@ -469,7 +467,7 @@ produces exactly 200 combinations: 25 entries × 8 exits.
 
 | ID | Entry | Exit | ID | Entry | Exit | ID | Entry | Exit | ID | Entry | Exit |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| S101 | E01 | X05 | S126 | E07 | X06 | S151 | E13 | X07 | S176 | E20 | X08 |
+| S101 | E01 | X05 | S126 | E07 | X06 | S151 | E13 | X07 | S176 | E19 | X08 |
 | S102 | E01 | X06 | S127 | E07 | X07 | S152 | E13 | X08 | S177 | E21 | X05 |
 | S103 | E01 | X07 | S128 | E07 | X08 | S153 | E14 | X05 | S178 | E21 | X06 |
 | S104 | E01 | X08 | S129 | E08 | X05 | S154 | E14 | X06 | S179 | E21 | X07 |
@@ -490,10 +488,10 @@ produces exactly 200 combinations: 25 entries × 8 exits.
 | S119 | E05 | X07 | S144 | E11 | X08 | S169 | E18 | X05 | S194 | E25 | X06 |
 | S120 | E05 | X08 | S145 | E12 | X05 | S170 | E18 | X06 | S195 | E25 | X07 |
 | S121 | E06 | X05 | S146 | E12 | X06 | S171 | E18 | X07 | S196 | E25 | X08 |
-| S122 | E06 | X06 | S147 | E12 | X07 | S172 | E18 | X08 | S197 | E19 | X05 |
-| S123 | E06 | X07 | S148 | E12 | X08 | S173 | E19 | X06 | S198 | E19 | X06 |
-| S124 | E06 | X08 | S149 | E13 | X05 | S174 | E19 | X07 | S199 | E20 | X07 |
-| S125 | E07 | X05 | S150 | E13 | X06 | S175 | E19 | X08 | S200 | E20 | X08 |
+| S122 | E06 | X06 | S147 | E12 | X07 | S172 | E18 | X08 | S197 | E20 | X05 |
+| S123 | E06 | X07 | S148 | E12 | X08 | S173 | E19 | X05 | S198 | E20 | X06 |
+| S124 | E06 | X08 | S149 | E13 | X05 | S174 | E19 | X06 | S199 | E20 | X07 |
+| S125 | E07 | X05 | S150 | E13 | X06 | S175 | E19 | X07 | S200 | E20 | X08 |
 
 The registry should reject duplicate fingerprints and store each strategy as:
 

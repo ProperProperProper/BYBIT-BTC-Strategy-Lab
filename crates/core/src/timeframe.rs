@@ -141,6 +141,10 @@ impl Timeframe {
         Timeframe::H1,
     ];
 
+    /// Nominal duration in minutes.
+    ///
+    /// Note: `CustomDaily` returns `360` (6 hours, matching the 10:00–16:00 Sydney session)
+    /// rather than 1440.
     pub fn minutes(self) -> i64 {
         match self {
             Timeframe::CustomDaily => 360,
@@ -303,6 +307,8 @@ impl Timeframe {
     }
 
     /// Aggregate bars into this timeframe bucket.
+    ///
+    /// Precondition: `bars` must be sorted in ascending timestamp order (`b.ts`).
     pub fn resample(self, bars: &[Bar]) -> Vec<Bar> {
         if self == Timeframe::CustomDaily {
             return crate::bar::aggregate_custom_daily(bars);
@@ -336,13 +342,15 @@ impl fmt::Display for Timeframe {
 impl FromStr for Timeframe {
     type Err = String;
 
-    /// Accepts interval spellings: `1h`, `60m`, `1m`..`9m`.
+    /// Accepts interval spellings: `1`..`60`, `1m`..`60m`, `1min`..`60min`, `1h`, `6h`, `360m`, `daily`, `custom daily`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let t = s.trim().to_ascii_lowercase();
         let numeric = t
             .strip_suffix("min")
             .or_else(|| t.strip_suffix('m'))
-            .and_then(|v| v.parse::<usize>().ok());
+            .unwrap_or(&t)
+            .parse::<usize>()
+            .ok();
         if let Some(minutes) = numeric.and_then(|m| {
             Timeframe::ALL
                 .iter()
@@ -355,23 +363,8 @@ impl FromStr for Timeframe {
             "custom daily" | "customdaily" | "cdaily" | "cd" | "1d" | "d" | "daily" => {
                 Ok(Timeframe::CustomDaily)
             }
-            "1h" | "60m" | "60" | "h" | "1hour" | "1hr" | "h1" => Ok(Timeframe::H1),
+            "1h" | "h" | "1hour" | "1hr" | "h1" => Ok(Timeframe::H1),
             "6h" | "360m" | "360" | "6hour" | "6hr" | "h6" => Ok(Timeframe::H6),
-            "1" | "1m" | "1min" => Ok(Timeframe::M1),
-            "2" | "2m" | "2min" => Ok(Timeframe::M2),
-            "3" | "3m" | "3min" => Ok(Timeframe::M3),
-            "4" | "4m" | "4min" => Ok(Timeframe::M4),
-            "5" | "5m" | "5min" => Ok(Timeframe::M5),
-            "6" | "6m" | "6min" => Ok(Timeframe::M6),
-            "7" | "7m" | "7min" => Ok(Timeframe::M7),
-            "8" | "8m" | "8min" => Ok(Timeframe::M8),
-            "9" | "9m" | "9min" => Ok(Timeframe::M9),
-            "14" | "14m" | "14min" => Ok(Timeframe::M14),
-            "19" | "19m" | "19min" => Ok(Timeframe::M19),
-            "29" | "29m" | "29min" => Ok(Timeframe::M29),
-            "44" | "44m" | "44min" => Ok(Timeframe::M44),
-            "49" | "49m" | "49min" => Ok(Timeframe::M49),
-            "59" | "59m" | "59min" => Ok(Timeframe::M59),
             _ => Err(format!("unknown interval: {s}")),
         }
     }
@@ -399,7 +392,13 @@ mod tests {
         assert_eq!("29m".parse::<Timeframe>().unwrap(), Timeframe::M29);
         assert_eq!("44m".parse::<Timeframe>().unwrap(), Timeframe::M44);
         assert_eq!("59m".parse::<Timeframe>().unwrap(), Timeframe::M59);
+        assert_eq!("35".parse::<Timeframe>().unwrap(), Timeframe::M35);
+        assert_eq!("35m".parse::<Timeframe>().unwrap(), Timeframe::M35);
+        assert_eq!("35min".parse::<Timeframe>().unwrap(), Timeframe::M35);
+        assert_eq!("60".parse::<Timeframe>().unwrap(), Timeframe::H1);
         assert_eq!("360m".parse::<Timeframe>().unwrap(), Timeframe::H6);
+        assert!("0".parse::<Timeframe>().is_err());
+        assert!("61".parse::<Timeframe>().is_err());
         assert!("12x".parse::<Timeframe>().is_err());
     }
 

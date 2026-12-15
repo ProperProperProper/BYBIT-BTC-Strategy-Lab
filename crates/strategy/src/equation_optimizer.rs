@@ -8,7 +8,7 @@
 
 use crate::agents::EquationRewrite;
 use crate::equation_backtest::{
-    EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites,
+    EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites_range,
 };
 use crate::model::{BacktestResult, PromotionGate};
 use std::collections::BTreeSet;
@@ -36,6 +36,31 @@ impl EquationSearchEvidence {
         search: &EquationSearchSpace,
         evaluated_count: usize,
     ) -> Result<Self, String> {
+        Self::build_evidence(
+            search,
+            evaluated_count,
+            crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS,
+            crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS,
+        )
+    }
+
+    pub fn from_search_window(
+        search: &EquationSearchSpace,
+        evaluated_count: usize,
+        full_window_candles: &[Bar],
+    ) -> Result<Self, String> {
+        validate_full_window_35m_candles(full_window_candles)?;
+        let warmup_candles = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS;
+        let scored_candles = full_window_candles.len().saturating_sub(warmup_candles);
+        Self::build_evidence(search, evaluated_count, warmup_candles, scored_candles)
+    }
+
+    fn build_evidence(
+        search: &EquationSearchSpace,
+        evaluated_count: usize,
+        warmup_candles: usize,
+        scored_candles: usize,
+    ) -> Result<Self, String> {
         search.validate()?;
         let mut required = BTreeSet::new();
         for rewrite in &search.candidates {
@@ -52,8 +77,8 @@ impl EquationSearchEvidence {
             evaluated_count,
             required_parameter_count: required.len(),
             supplied_parameter_bounds: supplied,
-            warmup_candles: crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS,
-            scored_candles: crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS,
+            warmup_candles,
+            scored_candles,
         })
     }
 
@@ -127,7 +152,7 @@ pub fn evaluate_equation_promotion_gate(
                 candidate.total_return_pct - baseline.total_return_pct,
                 candidate.max_drawdown
             ),
-            beats_baseline: true,
+            beats_baseline,
         }
     } else {
         PromotionGate {
@@ -187,6 +212,24 @@ pub fn select_equation_rewrite(
         .find(|candidate| candidate.gate.allowed)
 }
 
+fn validate_full_window_35m_candles(full_window_candles: &[Bar]) -> Result<(), String> {
+    let expected = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS
+        + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
+    if full_window_candles.len() != expected {
+        return Err(format!(
+            "equation optimizer requires {expected} completed 35m candles (256 warm-up + 1,800 scored), got {}",
+            full_window_candles.len()
+        ));
+    }
+    if full_window_candles
+        .windows(2)
+        .any(|w| w[1].ts - w[0].ts != 35 * 60)
+    {
+        return Err("equation optimizer requires strictly chronological 35-minute candles".into());
+    }
+    Ok(())
+}
+
 /// Replays, ranks, and selects JEPA rewrites against the canonical full
 /// window. Every candidate in `search` is evaluated before selection.
 #[allow(clippy::too_many_arguments)]
@@ -202,7 +245,13 @@ pub fn optimize_select_equation_rewrite(
     commission: f64,
     baseline: &BacktestResult,
 ) -> Result<EquationOptimizationResult, String> {
-    let evaluations = evaluate_equation_rewrites(
+    if interval != 35 {
+        return Err(format!(
+            "equation optimizer requires 35-minute interval, got {interval}"
+        ));
+    }
+    validate_full_window_35m_candles(full_window_candles)?;
+    let evaluations = evaluate_equation_rewrites_range(
         search,
         symbol,
         interval,
@@ -212,8 +261,10 @@ pub fn optimize_select_equation_rewrite(
         allocation,
         slippage_bps,
         commission,
+        crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS,
     )?;
-    let evidence = EquationSearchEvidence::from_search(search, evaluations.len())?;
+    let evidence =
+        EquationSearchEvidence::from_search_window(search, evaluations.len(), full_window_candles)?;
     let ranked = rank_equation_rewrites(&evaluations, baseline, &evidence);
     let selected = ranked
         .iter()
@@ -369,14 +420,17 @@ mod tests {
     }
 
     #[test]
-    fn equation_promotion_uses_the_shared_four_campaign_minimum() {
+    fn equation_promotion_uses_the_shared_three_campaign_minimum() {
         let mut candidate = result(5.0, 40.0, 2.0);
         let baseline = result(1.0, 1.0, 1.2);
         candidate
             .trades
             .truncate(crate::model::MIN_BACKTEST_TRADES - 1);
         candidate.total_trades = candidate.trades.len();
-        assert_eq!(candidate.entry_campaign_count(), 3);
+        assert_eq!(
+            candidate.entry_campaign_count(),
+            crate::model::MIN_BACKTEST_TRADES - 1
+        );
         assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2)).allowed);
     }
 }

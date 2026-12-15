@@ -9,7 +9,8 @@ use crate::agents::{EquationExpr, EquationRewrite};
 use crate::equation::EquationContext;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
-    exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price,
+    exit_fill_accounting_signed, long_stop_fill_price, long_trigger_fill_price,
+    short_stop_fill_price, short_trigger_fill_price,
 };
 use crate::jepa::{FEATURE_COUNT, JepaFeatures, JepaRegime, features_at};
 use crate::model::{BacktestResult, StrategyParams, Trade, TradeDirection};
@@ -34,10 +35,51 @@ pub fn run_equation_backtest(
     slippage_bps: f64,
     commission: f64,
 ) -> Result<BacktestResult, String> {
+    run_equation_backtest_range(
+        rewrite,
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        0,
+    )
+}
+
+/// Evaluates an equation rewrite on completed candles, trading and scoring
+/// only from `score_start` onward while still allowing indicator/AST warmup
+/// over earlier candles.
+#[allow(clippy::too_many_arguments)]
+pub fn run_equation_backtest_range(
+    rewrite: &EquationRewrite,
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    score_start: usize,
+) -> Result<BacktestResult, String> {
     rewrite.validate()?;
-    if candles.len() < 2 || capital <= 0.0 || !(0.0..=1.0).contains(&allocation) {
+    if candles.len() < 2
+        || score_start >= candles.len()
+        || !capital.is_finite()
+        || capital <= 0.0
+        || !allocation.is_finite()
+        || !(0.0..=1.0).contains(&allocation)
+        || !slippage_bps.is_finite()
+        || slippage_bps < 0.0
+        || !commission.is_finite()
+        || commission < 0.0
+    {
         return Err(
-            "equation replay requires candles, positive capital, and bounded allocation".into(),
+            "equation replay requires candles, valid score_start, finite positive capital, bounded allocation, and finite non-negative slippage/commission"
+                .into(),
         );
     }
     let mut cash = capital;
@@ -48,7 +90,6 @@ pub fn run_equation_backtest(
     let mut entry_ts = 0_i64;
     let mut tracker: Option<RiskTracker> = None;
     let mut pending = false;
-    let mut pending_ts = None;
     let mut engine = PaperOrderEngine::default();
     let mut trades = Vec::new();
     let mut peak_equity = capital;
@@ -78,12 +119,17 @@ pub fn run_equation_backtest(
     for (i, candle) in candles.iter().enumerate() {
         let execute = pending;
         pending = false;
-        pending_ts.take();
+        let mut exit_occurred = false;
 
         if qty > 0.0 {
             let t = tracker.as_mut().expect("position has risk tracker");
             t.update_extreme(candle.close);
-            let risk = [candle.low, candle.high]
+            let probes = if is_short {
+                [candle.high, candle.low]
+            } else {
+                [candle.low, candle.high]
+            };
+            let risk = probes
                 .into_iter()
                 .find_map(|p| t.evaluate_intrabar_exit(p).map(|r| (r, p)));
             let (risk_reason, risk_price) = risk.map_or((None, None), |(reason, price)| {
@@ -123,24 +169,24 @@ pub fn run_equation_backtest(
                 }
                 let exit_price = if reason == "STOP_LOSS" {
                     if is_short {
-                        base * (1.0 + slip)
+                        short_stop_fill_price(base, candle.high, slippage_bps)
                     } else {
                         long_stop_fill_price(base, candle.low, slippage_bps)
                     }
                 } else if reason == "TAKE_PROFIT" {
-                    long_trigger_fill_price(base, slippage_bps)
+                    if is_short {
+                        short_trigger_fill_price(base, slippage_bps)
+                    } else {
+                        long_trigger_fill_price(base, slippage_bps)
+                    }
                 } else if is_short {
                     base * (1.0 + slip)
                 } else {
                     base * (1.0 - slip)
                 };
                 let exit_fee = exit_price * qty * fee_rate;
-                let gross = if is_short {
-                    (entry - exit_price) * qty
-                } else {
-                    (exit_price - entry) * qty
-                };
-                let (_, costs, net, released, _) = exit_fill_accounting(
+                let (gross, costs, net, released, _) = exit_fill_accounting_signed(
+                    params.direction,
                     entry,
                     exit_price,
                     qty,
@@ -172,10 +218,11 @@ pub fn run_equation_backtest(
                 entry = 0.0;
                 entry_fee = 0.0;
                 tracker = None;
+                exit_occurred = true;
             }
         }
 
-        if qty == 0.0 && execute && i > 0 {
+        if qty == 0.0 && execute && i > 0 && i >= score_start {
             let fill = if is_short {
                 candle.open * (1.0 - slip)
             } else {
@@ -210,12 +257,13 @@ pub fn run_equation_backtest(
                     fill,
                     next_qty,
                     tracker.as_ref().unwrap().entry_atr,
+                    Some(params.take_profit_pct),
                     candle.ts,
                 );
             }
         }
 
-        if qty == 0.0 && i + 1 < candles.len() {
+        if !exit_occurred && qty == 0.0 && i >= score_start && i + 1 < candles.len() {
             let entry_expr = if is_short {
                 rewrite.entry_short.as_ref().unwrap_or(&rewrite.entry_long)
             } else {
@@ -227,7 +275,6 @@ pub fn run_equation_backtest(
                     .is_sign_positive()
             {
                 pending = true;
-                pending_ts = Some(candle.ts);
             }
         }
 
@@ -249,12 +296,8 @@ pub fn run_equation_backtest(
             last.close * (1.0 - slip)
         };
         let exit_fee = exit_price * qty * fee_rate;
-        let gross = if is_short {
-            (entry - exit_price) * qty
-        } else {
-            (exit_price - entry) * qty
-        };
-        let (_, costs, net, released, _) = exit_fill_accounting(
+        let (gross, costs, net, released, _) = exit_fill_accounting_signed(
+            params.direction,
             entry,
             exit_price,
             qty,
@@ -299,6 +342,8 @@ pub fn run_equation_backtest(
         .filter(|t| t.net_pnl < 0.0)
         .map(|t| -t.net_pnl)
         .sum();
+    let sharpe =
+        crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades));
     Ok(BacktestResult {
         symbol: symbol.into(),
         interval,
@@ -311,12 +356,14 @@ pub fn run_equation_backtest(
         },
         profit_factor: if gross_loss > 0.0 {
             gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            99.9
         } else {
             0.0
         },
         max_drawdown,
         total_trades: trades.len(),
-        sharpe: 0.0,
+        sharpe,
         ending_equity: cash,
         funding_pnl: 0.0,
         trades,
@@ -425,6 +472,34 @@ pub fn evaluate_equation_rewrites(
     slippage_bps: f64,
     commission: f64,
 ) -> Result<Vec<(EquationRewrite, BacktestResult)>, String> {
+    evaluate_equation_rewrites_range(
+        search,
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        0,
+    )
+}
+
+/// Replays every JEPA-produced candidate independently over `score_start..`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_equation_rewrites_range(
+    search: &EquationSearchSpace,
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    score_start: usize,
+) -> Result<Vec<(EquationRewrite, BacktestResult)>, String> {
     search.validate()?;
     let mut output = Vec::with_capacity(search.candidates.len());
     for rewrite in &search.candidates {
@@ -445,7 +520,7 @@ pub fn evaluate_equation_rewrites(
         }
         output.push((
             rewrite.clone(),
-            run_equation_backtest(
+            run_equation_backtest_range(
                 rewrite,
                 symbol,
                 interval,
@@ -455,6 +530,7 @@ pub fn evaluate_equation_rewrites(
                 allocation,
                 slippage_bps,
                 commission,
+                score_start,
             )?,
         ));
     }
@@ -612,5 +688,85 @@ mod tests {
             out.max_drawdown > 0.0,
             "equation replay must expose open-position drawdown"
         );
+    }
+
+    #[test]
+    fn short_candle_hitting_both_levels_fills_stop_loss() {
+        let bars = vec![
+            Bar::new(1, 100.0, 101.0, 99.0, 100.0, 1.0),
+            Bar::new(2, 100.0, 100.5, 99.5, 100.0, 1.0),
+            // Enters short at bar 2 open (100.0); bar 3 hits both stop (high=110) and TP (low=90).
+            Bar::new(3, 100.0, 110.0, 90.0, 95.0, 1.0),
+        ];
+        let rewrite = EquationRewrite {
+            strategy_id: "short-collision-test".into(),
+            entry_long: EquationExpr::Constant(1.0),
+            entry_short: Some(EquationExpr::Constant(1.0)),
+            exit: EquationExpr::Constant(-1.0),
+            rationale: "short-collision-test".into(),
+            parent_commit: "test".into(),
+            data_manifest: "test".into(),
+        };
+        let params = StrategyParams {
+            direction: TradeDirection::Short,
+            stop_loss_pct: 0.02,
+            take_profit_pct: 0.02,
+            ..Default::default()
+        };
+        let out = run_equation_backtest(
+            &rewrite,
+            "TEST",
+            35,
+            &bars,
+            &params,
+            1_000.0,
+            0.5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(out.trades.len(), 1);
+        assert_eq!(out.trades[0].reason, "STOP_LOSS");
+        assert!((out.trades[0].exit_price - 110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn run_equation_backtest_range_does_not_trade_before_score_start() {
+        let bars: Vec<Bar> = (0..10)
+            .map(|i| Bar::new(1_000 + i as i64 * 2100, 100.0, 101.0, 99.0, 100.0, 1.0))
+            .collect();
+        let rewrite = EquationRewrite {
+            strategy_id: "score-start-test".into(),
+            entry_long: EquationExpr::Constant(1.0),
+            entry_short: None,
+            exit: EquationExpr::Constant(1.0),
+            rationale: "score-start-test".into(),
+            parent_commit: "test".into(),
+            data_manifest: "test".into(),
+        };
+        let params = StrategyParams::default();
+        let score_start = 6;
+        let out = run_equation_backtest_range(
+            &rewrite,
+            "TEST",
+            35,
+            &bars,
+            &params,
+            1_000.0,
+            0.5,
+            0.0,
+            0.0,
+            score_start,
+        )
+        .unwrap();
+        assert!(!out.trades.is_empty());
+        let earliest_allowed_entry_ts = bars[score_start + 1].ts;
+        for trade in &out.trades {
+            let entry_ts: i64 = trade.entry_time.parse().unwrap();
+            assert!(
+                entry_ts >= earliest_allowed_entry_ts,
+                "trade entered at {entry_ts} before score_start+1 timestamp {earliest_allowed_entry_ts}"
+            );
+        }
     }
 }

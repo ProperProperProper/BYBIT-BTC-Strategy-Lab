@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tr_core::Bar;
 
+/// Canonical 1,800-bar 35-minute campaign window (~43.75 days; historically
+/// named `FIVE_DAY_35M_CANDLE_COUNT` from `5 * 24 * 15`).
 pub const FIVE_DAY_35M_CANDLE_COUNT: usize = 5 * 24 * 15;
 /// The canonical research input: indicator warm-up followed by five full
 /// scored days.  Keeping this distinct from the scored-day count prevents a
@@ -238,11 +240,10 @@ pub fn exact_trailing_five_day_35m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, 
             bars_1m.len()
         ));
     }
-    // The production contract is the exact trailing 71,960 completed 1m bars:
-    // 256 warm-up 35m bars plus 1,800 scored 35m bars. Do not
-    // let a larger cache silently change the campaign origin.
-    let canonical_1m = &bars_1m[bars_1m.len() - crate::canonical::SOURCE_ONE_MINUTE_BARS..];
-    let completed_35m = crate::optimizer::resolve_interval_bars(canonical_1m, None, 35);
+    // Resolve completed 35m candles across the supplied 1m slice before
+    // trimming to the trailing 2,056 completed 35m candles so a leading partial
+    // bucket or trailing forming bucket does not shrink the window to 2,055.
+    let completed_35m = crate::optimizer::resolve_interval_bars(bars_1m, None, 35);
     let required = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS
         + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
     if completed_35m.len() < required {
@@ -336,6 +337,16 @@ pub fn run_ema_grid_backtest(
     if score_start < 1 || score_start >= score_end || score_end > candles.len() {
         return Err("invalid causal score range".into());
     }
+    if !capital.is_finite() || capital <= 0.0 {
+        return Err("capital must be finite and positive".into());
+    }
+    if candles
+        .windows(2)
+        .any(|pair| pair[1].ts <= pair[0].ts || !valid_completed_bar(&pair[0]))
+        || candles.last().is_some_and(|bar| !valid_completed_bar(bar))
+    {
+        return Err("candles must be finite, valid OHLCV, and strictly chronological".into());
+    }
     let mut cash = capital;
     let mut qty = 0.0;
     let mut initial_qty = 0.0;
@@ -349,11 +360,15 @@ pub fn run_ema_grid_backtest(
     let mut trades = Vec::new();
     let slip = tr_data::BACKTEST_SLIPPAGE_BPS / 10_000.0;
     let fee_rate = tr_data::TAKER_FEE_RATE;
+    let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+    let mut peak_equity = capital;
+    let mut max_drawdown = 0.0_f64;
     let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
     let fast_ema = ema_series(&closes, params.ema_fast);
     let slow_ema = ema_series(&closes, params.ema_slow);
 
     for (i, candle) in candles.iter().copied().enumerate().take(score_end) {
+        let mut exit_occurred = false;
         let execute_pending = std::mem::take(&mut pending_entry);
         if execute_pending && i >= score_start && qty == 0.0 {
             let fill = candle.open * (1.0 + slip);
@@ -371,11 +386,11 @@ pub fn run_ema_grid_backtest(
                 entry_ts = candle.ts;
                 next_grid = 1;
                 cross_down_handled = false;
-                paper_orders.place_long(
+                paper_orders.place_long_grid(
                     "BTCUSDT",
-                    fill,
                     candidate_qty,
-                    fill * params.stop_loss_pct / 1.5,
+                    fill * (1.0 - params.stop_loss_pct),
+                    fill * (1.0 + params.grid_spacing_pct),
                     candle.ts,
                 );
             }
@@ -399,22 +414,20 @@ pub fn run_ema_grid_backtest(
                     "STOP_LOSS",
                     fee_rate,
                 );
-                paper_orders.fill_stop(initial_qty, stop * (1.0 - slip), candle.ts);
+                paper_orders.fill_stop(requested_qty, stop * (1.0 - slip), candle.ts);
+                exit_occurred = true;
             } else {
                 while qty > 0.0 && next_grid <= params.grid_count {
                     let target = entry_price * (1.0 + params.grid_spacing_pct * next_grid as f64);
                     if candle.high < target {
                         break;
                     }
-                    let tranche =
-                        (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP)
-                            .floor()
-                            * tr_data::EXECUTION_QTY_STEP;
-                    let tranche = tranche.min(qty).max(if qty < tr_data::EXECUTION_QTY_STEP {
-                        qty
-                    } else {
-                        0.0
-                    });
+                    let tranche = grid_tranche_qty(
+                        initial_qty,
+                        qty,
+                        params.grid_count,
+                        next_grid == params.grid_count,
+                    );
                     if tranche <= 0.0 {
                         break;
                     }
@@ -432,7 +445,9 @@ pub fn run_ema_grid_backtest(
                         "GRID_TP",
                         fee_rate,
                     );
+                    paper_orders.fill_grid_partial(tranche, target * (1.0 - slip), candle.ts);
                     next_grid += 1;
+                    exit_occurred = true;
                 }
 
                 let cross_down = ema_cross_down(&fast_ema, &slow_ema, i);
@@ -455,12 +470,15 @@ pub fn run_ema_grid_backtest(
                             "EMA_CROSS_DOWN_TP",
                             fee_rate,
                         );
+                        paper_orders.fill_tp1(
+                            requested_qty,
+                            candle.close * (1.0 - slip),
+                            entry_price,
+                            candle.ts,
+                        );
+                        exit_occurred = true;
                     } else {
-                        let tranche =
-                            (initial_qty / params.grid_count as f64 / tr_data::EXECUTION_QTY_STEP)
-                                .floor()
-                                * tr_data::EXECUTION_QTY_STEP;
-                        let tranche = tranche.min(qty);
+                        let tranche = grid_tranche_qty(initial_qty, qty, params.grid_count, false);
                         if tranche > 0.0 {
                             close_tranche(
                                 &mut cash,
@@ -476,13 +494,30 @@ pub fn run_ema_grid_backtest(
                                 "EMA_CROSS_DOWN_SL",
                                 fee_rate,
                             );
+                            paper_orders.fill_grid_partial(
+                                tranche,
+                                candle.close * (1.0 - slip),
+                                candle.ts,
+                            );
+                            exit_occurred = true;
                         }
                     }
                 }
             }
         }
 
-        if qty == 0.0
+        let current_equity = if qty > 0.0 {
+            cash + qty * entry_price / leverage + qty * (candle.close - entry_price)
+        } else {
+            cash
+        };
+        peak_equity = peak_equity.max(current_equity);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - current_equity) / peak_equity * 100.0);
+        }
+
+        if !exit_occurred
+            && qty == 0.0
             && i + 1 < score_end
             && i >= score_start
             && ema_cross_up(&fast_ema, &slow_ema, i)
@@ -510,7 +545,11 @@ pub fn run_ema_grid_backtest(
             "END_OF_DATA",
             fee_rate,
         );
-        paper_orders.end_of_data(initial_qty, candle.close, candle.ts);
+        paper_orders.end_of_data(requested_qty, candle.close * (1.0 - slip), candle.ts);
+        peak_equity = peak_equity.max(cash);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - cash) / peak_equity * 100.0);
+        }
     }
 
     let wins = trades
@@ -540,16 +579,39 @@ pub fn run_ema_grid_backtest(
         },
         profit_factor: if gross_loss > 0.0 {
             gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            99.9
         } else {
             0.0
         },
-        max_drawdown: 0.0,
+        max_drawdown,
         total_trades: trades.len(),
-        sharpe: 0.0,
+        sharpe: crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades)),
         ending_equity,
         funding_pnl: 0.0,
         trades,
     })
+}
+
+fn grid_tranche_qty(
+    initial_qty: f64,
+    remaining_qty: f64,
+    grid_count: usize,
+    is_final_level: bool,
+) -> f64 {
+    if remaining_qty <= 0.0 || !remaining_qty.is_finite() {
+        return 0.0;
+    }
+    if is_final_level {
+        return remaining_qty;
+    }
+    let raw = (initial_qty / grid_count.max(1) as f64 / tr_data::EXECUTION_QTY_STEP).floor()
+        * tr_data::EXECUTION_QTY_STEP;
+    if raw <= 0.0 {
+        tr_data::EXECUTION_QTY_STEP.min(remaining_qty)
+    } else {
+        raw.min(remaining_qty)
+    }
 }
 
 fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
@@ -732,5 +794,46 @@ mod tests {
             assert!(entry > 0);
             assert!(!ema_cross_up(&fast, &slow, entry));
         }
+    }
+
+    #[test]
+    fn grid_backtest_tracks_drawdown_and_rejects_nonfinite_ohlcv() {
+        let mut bad = bars(300);
+        bad[10].close = f64::NAN;
+        let params = EmaGridParams {
+            ema_fast: 2,
+            ema_slow: 8,
+            grid_count: 3,
+            grid_spacing_pct: 0.004,
+            allocation: 0.5,
+            stop_loss_pct: 0.02,
+            cross_down_take_profit_pct: 0.0,
+        };
+        assert!(run_ema_grid_backtest(&bad, &params, 1_000.0, 20, 300).is_err());
+
+        let mut grid_params = params;
+        grid_params.grid_spacing_pct = 0.10;
+        let mut source = bars(60);
+        // Downtrend first so fast EMA starts below slow EMA, then cross up and sharp drawdown
+        for idx in 0..15 {
+            source[idx].close = 110.0 - idx as f64 * 0.5;
+            source[idx].open = source[idx].close + 0.2;
+            source[idx].high = source[idx].open + 0.2;
+            source[idx].low = source[idx].close - 0.2;
+        }
+        for idx in 15..25 {
+            source[idx].close = 110.0 + idx as f64;
+            source[idx].open = source[idx].close - 0.2;
+            source[idx].high = source[idx].close + 0.5;
+            source[idx].low = source[idx].open - 0.2;
+        }
+        for idx in 25..40 {
+            source[idx].open = source[idx - 1].close;
+            source[idx].close = 100.0;
+            source[idx].high = source[idx].open.max(100.0) + 0.2;
+            source[idx].low = 99.0;
+        }
+        let result = run_ema_grid_backtest(&source, &grid_params, 1_000.0, 10, 40).unwrap();
+        assert!(result.max_drawdown > 0.0);
     }
 }

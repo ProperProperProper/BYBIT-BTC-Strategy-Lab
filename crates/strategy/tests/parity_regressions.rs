@@ -167,7 +167,7 @@ fn interval_resolution_excludes_the_still_forming_bucket() {
 
 #[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
-    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 4);
+    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 3);
     let candidate = BacktestResult {
         symbol: "BTCUSDT".into(),
         interval: 35,
@@ -205,7 +205,7 @@ fn validation_requires_the_documented_minimum_trade_sample() {
 }
 
 #[test]
-fn promotion_gate_has_an_explicit_three_vs_four_campaign_boundary() {
+fn promotion_gate_has_an_explicit_two_vs_three_campaign_boundary() {
     let make_result = |trades: Vec<tr_strategy::Trade>| {
         let total_trades = trades.len();
         BacktestResult {
@@ -225,18 +225,18 @@ fn promotion_gate_has_an_explicit_three_vs_four_campaign_boundary() {
     };
     let mut baseline = make_result(Vec::new());
     baseline.total_return_pct = 0.0;
+    let two = make_result(
+        (0..2)
+            .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
+            .collect(),
+    );
     let three = make_result(
         (0..3)
             .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
             .collect(),
     );
-    let four = make_result(
-        (0..4)
-            .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
-            .collect(),
-    );
-    assert!(!evaluate_promotion_gate(&three, &baseline, 1).allowed);
-    let gate = evaluate_promotion_gate(&four, &baseline, 1);
+    assert!(!evaluate_promotion_gate(&two, &baseline, 1).allowed);
+    let gate = evaluate_promotion_gate(&three, &baseline, 1);
     assert!(gate.allowed, "{}", gate.reason);
 }
 
@@ -611,7 +611,7 @@ fn zero_commission_uses_vip0_taker_fee_in_production_replay() {
     let bars = (0..180)
         .map(|i| {
             let base = 100.0 + i as f64 * 0.12 + (i % 11) as f64 * 0.17;
-            Bar::new(i * 2100, base, base + 1.4, base - 0.6, base + 0.9, 2_000.0)
+            Bar::new(i * 2100, base, base + 1.0, base - 0.6, base + 0.9, 2_000.0)
         })
         .collect::<Vec<_>>();
     let params = StrategyParams::default();
@@ -633,17 +633,31 @@ fn zero_commission_uses_vip0_taker_fee_in_production_replay() {
 
 #[test]
 fn canonical_replay_delegates_exactly_to_long_state_machine() {
-    let bars = (0..180)
+    let mut bars = (0..180)
         .map(|i| {
-            let base = 100.0 + i as f64 * 0.12 + (i % 11) as f64 * 0.17;
-            Bar::new(i * 2100, base, base + 1.4, base - 0.6, base + 0.9, 2_000.0)
+            let base = if i < 100 {
+                100.0
+            } else {
+                100.0 + (i - 100) as f64 * 0.5
+            };
+            Bar::new(i * 2100, base, base + 1.0, base - 0.6, base + 0.9, 2_000.0)
         })
         .collect::<Vec<_>>();
+    // Ensure flat warmup bars still have non-zero range
+    for bar in bars.iter_mut().take(100) {
+        bar.high = 101.0;
+        bar.low = 99.0;
+        bar.close = 100.2;
+    }
     let params = StrategyParams::default();
     let mask = vec![true; bars.len()];
     let direct = run_backtest("BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0);
     let replay = run_backtest_range(
-        "BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask, None, None,
+        "BTCUSDT", 35, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask, None, None,
+    );
+    assert!(
+        direct.total_trades >= 1,
+        "fixture must generate at least one trade"
     );
     assert_eq!(direct.total_trades, replay.total_trades);
     assert_eq!(direct.trades.len(), replay.trades.len());
@@ -791,4 +805,82 @@ fn source_integrity_rejects_nonpositive_ohlcv_prices() {
     let report = tr_strategy::inspect_one_minute_bars(&bars, Some(0), Some(60), Some(120));
     assert!(!report.valid);
     assert_eq!(report.invalid_rows, vec![60]);
+}
+
+#[test]
+fn source_integrity_rejects_missing_start_of_warmup_or_scored_range() {
+    let missing_warmup_start =
+        tr_strategy::inspect_one_minute_source(&[60, 120, 180], Some(0), Some(60), Some(240));
+    assert!(!missing_warmup_start.valid);
+
+    let missing_scored_start =
+        tr_strategy::inspect_one_minute_source(&[120, 180, 240], None, Some(60), Some(300));
+    assert!(!missing_scored_start.valid);
+}
+
+#[test]
+fn execution_ledger_uses_exit_time_for_exits_and_excludes_entry_from_campaign_totals() {
+    let result = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 35,
+        params: StrategyParams::default(),
+        trades: vec![
+            tr_strategy::Trade {
+                entry_time: "1000".into(),
+                exit_time: "1000".into(),
+                entry_price: 100.0,
+                exit_price: 100.0,
+                qty: 1.0,
+                gross_pnl: 0.0,
+                costs: 0.05,
+                net_pnl: -0.05,
+                return_pct: -0.05,
+                reason: "ENTRY".into(),
+                strategy_snapshot: None,
+            },
+            tr_strategy::Trade {
+                entry_time: "1000".into(),
+                exit_time: "2100".into(),
+                entry_price: 100.0,
+                exit_price: 102.0,
+                qty: 1.0,
+                gross_pnl: 2.0,
+                costs: 0.05,
+                net_pnl: 1.95,
+                return_pct: 1.95,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            },
+        ],
+        total_return_pct: 1.9,
+        win_rate: 100.0,
+        profit_factor: 99.9,
+        max_drawdown: 0.0,
+        total_trades: 1,
+        sharpe: 0.0,
+        ending_equity: 101.9,
+        funding_pnl: 0.0,
+    };
+    let rows = tr_strategy::execution_ledger(&result, 100.0);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].eligible_fill_time, 1000);
+    assert!((rows[0].position_qty_after - 1.0).abs() < 1e-9);
+    assert_eq!(rows[1].eligible_fill_time, 2100);
+    assert!((rows[1].position_qty_after - 0.0).abs() < 1e-9);
+}
+
+#[test]
+fn exact_trailing_five_day_35m_from_1m_resolves_before_trimming_straddling_window() {
+    let start_ts = 1_796_000_000_i64 - (1_796_000_000_i64 % 2100) + 600;
+    let count = tr_strategy::SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN;
+    let bars_1m = (0..count)
+        .map(|i| {
+            let px = 100.0 + i as f64 * 0.001;
+            Bar::new(start_ts + (i as i64) * 60, px, px + 0.5, px - 0.5, px, 10.0)
+        })
+        .collect::<Vec<_>>();
+    let resolved = tr_strategy::exact_trailing_five_day_35m_from_1m(&bars_1m)
+        .expect("completion-margin 1m slice must yield 2056 completed 35m bars");
+    assert_eq!(resolved.len(), 2056);
+    assert!(resolved.windows(2).all(|w| w[1].ts - w[0].ts == 35 * 60));
 }

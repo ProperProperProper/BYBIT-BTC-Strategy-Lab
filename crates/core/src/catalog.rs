@@ -118,8 +118,9 @@ pub fn treasury_curve() -> Vec<&'static Listing> {
 
 /// Search only the canonical BTCUSDT instrument.
 pub fn search(query: &str, limit: usize) -> Vec<&'static Listing> {
+    const TERMS: [&str; 3] = ["BTCUSDT", "BITCOIN", "BTC"];
     let query = query.trim().to_ascii_uppercase();
-    if query.is_empty() || !"BTCUSDT BITCOIN BTC".contains(&query) {
+    if query.is_empty() || !TERMS.iter().any(|term| term.contains(&query)) {
         return Vec::new();
     }
     CATALOG.iter().take(limit).collect()
@@ -142,7 +143,11 @@ mod tests {
     #[test]
     fn search_only_returns_btcusdt() {
         assert_eq!(search("btc", 10)[0].ticker, "BTCUSDT");
+        assert_eq!(search("usdt", 10)[0].ticker, "BTCUSDT");
+        assert_eq!(search("bitcoin", 10)[0].ticker, "BTCUSDT");
         assert!(search("gold", 10).is_empty());
+        assert!(search("T B", 10).is_empty());
+        assert!(search("N B", 10).is_empty());
     }
 
     #[test]

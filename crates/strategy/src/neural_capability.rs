@@ -78,6 +78,53 @@ pub fn parse_offline_capability(line: &str) -> Result<NeuralCapabilityRecord, St
     Ok(record)
 }
 
+/// Load the latest point-in-time causal neural capability record at or before
+/// `decision_ts` from `neural_jepa_capability.json` or
+/// `neural_jepa_capabilities.jsonl` under `config_root`.
+///
+/// Missing or malformed files/lines are ignored so callers never panic or fail.
+pub fn load_latest_neural_capability(
+    config_root: &std::path::Path,
+    decision_ts: i64,
+) -> Option<NeuralCapabilityRecord> {
+    let mut best: Option<NeuralCapabilityRecord> = None;
+    let mut consider = |record: NeuralCapabilityRecord| {
+        if record.available_ts <= decision_ts
+            && record.decision_ts <= decision_ts
+            && best
+                .as_ref()
+                .is_none_or(|current| {
+                    (record.decision_ts, record.available_ts)
+                        > (current.decision_ts, current.available_ts)
+                })
+        {
+            best = Some(record);
+        }
+    };
+
+    if let Ok(contents) = std::fs::read_to_string(config_root.join("neural_jepa_capability.json"))
+        && let Ok(record) = parse_offline_capability(&contents)
+    {
+        consider(record);
+    }
+
+    if let Ok(contents) =
+        std::fs::read_to_string(config_root.join("neural_jepa_capabilities.jsonl"))
+    {
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(record) = parse_offline_capability(trimmed) {
+                consider(record);
+            }
+        }
+    }
+
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +148,85 @@ mod tests {
         );
         assert!(parse_offline_capability(&valid().replace("0.4", "NaN")).is_err());
         assert!(parse_offline_capability(&valid().replace("NeuralJEPA", "unknown")).is_err());
+    }
+
+    fn record_json(decision_ts: i64, available_ts: i64) -> String {
+        valid()
+            .replace("\"decision_ts\":100", &format!("\"decision_ts\":{decision_ts}"))
+            .replace(
+                "\"available_ts\":100",
+                &format!("\"available_ts\":{available_ts}"),
+            )
+    }
+
+    fn temp_test_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tr_strategy_neural_cap_{label}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn load_latest_neural_capability_from_json_and_jsonl_respects_decision_ts() {
+        let dir = temp_test_dir("json_and_jsonl");
+        std::fs::write(
+            dir.join("neural_jepa_capability.json"),
+            record_json(150, 140),
+        )
+        .expect("write json");
+        std::fs::write(
+            dir.join("neural_jepa_capabilities.jsonl"),
+            format!(
+                "{}\n{}\n{{\"malformed\":true}}\n{}\n",
+                record_json(120, 110),
+                record_json(180, 175),
+                record_json(250, 240),
+            ),
+        )
+        .expect("write jsonl");
+
+        let at_200 = load_latest_neural_capability(&dir, 200).expect("record <= 200");
+        assert_eq!(at_200.decision_ts, 180);
+        assert_eq!(at_200.available_ts, 175);
+
+        let at_160 = load_latest_neural_capability(&dir, 160).expect("record <= 160");
+        assert_eq!(at_160.decision_ts, 150);
+        assert_eq!(at_160.available_ts, 140);
+
+        // Future records relative to decision_ts are filtered out.
+        assert!(load_latest_neural_capability(&dir, 100).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_latest_neural_capability_handles_missing_and_malformed_files() {
+        let dir = temp_test_dir("missing_and_malformed");
+        assert!(load_latest_neural_capability(&dir, 500).is_none());
+
+        std::fs::write(dir.join("neural_jepa_capability.json"), "not valid json").expect("write");
+        std::fs::write(
+            dir.join("neural_jepa_capabilities.jsonl"),
+            "bad line 1\n{\"schema_version\":\"wrong\"}\n",
+        )
+        .expect("write");
+        assert!(load_latest_neural_capability(&dir, 500).is_none());
+
+        // Non-causal record (available_ts > decision_ts) is rejected by parser and ignored.
+        std::fs::write(
+            dir.join("neural_jepa_capability.json"),
+            record_json(100, 101),
+        )
+        .expect("write");
+        assert!(load_latest_neural_capability(&dir, 500).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

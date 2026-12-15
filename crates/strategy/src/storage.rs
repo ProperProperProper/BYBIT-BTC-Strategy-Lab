@@ -6,7 +6,7 @@ use crate::optimizer::{STRATEGY_INTERVALS, is_promotion_eligible};
 use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -198,7 +198,7 @@ pub fn save_live_recovery_snapshot(
 ) -> Result<LiveRecoverySnapshot> {
     anyhow::ensure!(cursor_ms >= 0, "recovery cursor must be non-negative");
     let mut conn = open_param_db(root)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for fill in fills {
         validate_live_fill(fill)?;
         let existing: Option<LiveExecutionFill> = tx
@@ -279,99 +279,113 @@ pub fn load_live_recovery_snapshot(
     }))
 }
 
+static INITIALIZED_PARAM_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
 fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     let path = root.join("bars.sqlite3");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut conn = rusqlite::Connection::open(path)?;
+    let mut conn = rusqlite::Connection::open(&path)?;
     conn.busy_timeout(std::time::Duration::from_secs(15))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS profitable_strategy_params (
-            symbol TEXT NOT NULL, interval INTEGER NOT NULL, params_json TEXT NOT NULL,
-            return_pct REAL NOT NULL, total_trades INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-            PRIMARY KEY(symbol, interval, params_json)
-        );
-        CREATE TABLE IF NOT EXISTS best_interval_evidence (
-            symbol TEXT PRIMARY KEY, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
-            win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS research_runs (
-            run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
-            scored_start_ts INTEGER, scored_end_ts INTEGER, input_rows INTEGER NOT NULL,
-            scored_rows INTEGER NOT NULL, expected_scored_rows INTEGER NOT NULL,
-            data_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS interval_evidence (
-            symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
-            win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY(symbol, interval)
-        );
-        CREATE TABLE IF NOT EXISTS staged_promotion_evidence (
-            digest TEXT PRIMARY KEY, evidence BLOB NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS winning_strategies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
-            direction TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
-            params_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS winning_strategies_batch
-            ON winning_strategies(symbol, source, interval, rank, created_at, id);
-        CREATE TABLE IF NOT EXISTS equation_winning_strategies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
-            strategy_id TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
-            rewrite_json TEXT NOT NULL, result_json TEXT NOT NULL, evidence_json TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
-            direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS live_execution_fills (
-            exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
-            side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
-            fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS live_recovery_snapshot (
-            id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL,
-            cursor_ms INTEGER NOT NULL, risk_json TEXT
-        );
-        CREATE TABLE IF NOT EXISTS research_tasks (
-            id TEXT PRIMARY KEY, hypothesis_type TEXT NOT NULL, params_json TEXT NOT NULL,
-            config_json TEXT NOT NULL, source_start_ts INTEGER NOT NULL, source_end_ts INTEGER NOT NULL,
-            source_candle_hash TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL, claimed_at INTEGER, attempt_count INTEGER NOT NULL DEFAULT 0,
-            error TEXT, result_manifest_ref TEXT
-        );",
-    )?;
-    // The production contract is a single F35-minute interval.  Older
-    // workers wrote 5/7-minute rows into these tables; remove them whenever
-    // the database is opened so stale evidence cannot influence selection or
-    // dashboard reads.
-    conn.execute("DELETE FROM interval_evidence WHERE interval != 35", [])?;
-    conn.execute(
-        "DELETE FROM best_interval_evidence WHERE interval != 35",
-        [],
-    )?;
-    conn.execute(
-        "DELETE FROM profitable_strategy_params WHERE interval != 35",
-        [],
-    )?;
-    conn.execute("DELETE FROM winning_strategies WHERE interval != 35", [])?;
-    conn.execute(
-        "DELETE FROM equation_winning_strategies WHERE interval != 35",
-        [],
-    )?;
-    conn.execute(
-        "DELETE FROM optimizer_direction_runs WHERE interval != 35",
-        [],
-    )?;
-    migrate_strategy_catalogue(&mut conn)?;
+
+    let cache = INITIALIZED_PARAM_DBS.get_or_init(|| Mutex::new(HashSet::new()));
+    let already_initialized = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&path);
+    if !already_initialized {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS profitable_strategy_params (
+                symbol TEXT NOT NULL, interval INTEGER NOT NULL, params_json TEXT NOT NULL,
+                return_pct REAL NOT NULL, total_trades INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                PRIMARY KEY(symbol, interval, params_json)
+            );
+            CREATE TABLE IF NOT EXISTS best_interval_evidence (
+                symbol TEXT PRIMARY KEY, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
+                win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS research_runs (
+                run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+                scored_start_ts INTEGER, scored_end_ts INTEGER, input_rows INTEGER NOT NULL,
+                scored_rows INTEGER NOT NULL, expected_scored_rows INTEGER NOT NULL,
+                data_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS interval_evidence (
+                symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
+                win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY(symbol, interval)
+            );
+            CREATE TABLE IF NOT EXISTS staged_promotion_evidence (
+                digest TEXT PRIMARY KEY, evidence BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS winning_strategies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+                direction TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
+                params_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS winning_strategies_batch
+                ON winning_strategies(symbol, source, interval, rank, created_at, id);
+            CREATE TABLE IF NOT EXISTS equation_winning_strategies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+                strategy_id TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
+                rewrite_json TEXT NOT NULL, result_json TEXT NOT NULL, evidence_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+                direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS live_execution_fills (
+                exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
+                side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
+                fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS live_recovery_snapshot (
+                id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL,
+                cursor_ms INTEGER NOT NULL, risk_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS research_tasks (
+                id TEXT PRIMARY KEY, hypothesis_type TEXT NOT NULL, params_json TEXT NOT NULL,
+                config_json TEXT NOT NULL, source_start_ts INTEGER NOT NULL, source_end_ts INTEGER NOT NULL,
+                source_candle_hash TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, claimed_at INTEGER, attempt_count INTEGER NOT NULL DEFAULT 0,
+                error TEXT, result_manifest_ref TEXT
+            );",
+        )?;
+        // The production contract is a single F35-minute interval.  Older
+        // workers wrote 5/7-minute rows into these tables; remove them whenever
+        // the database is opened so stale evidence cannot influence selection or
+        // dashboard reads.
+        conn.execute("DELETE FROM interval_evidence WHERE interval != 35", [])?;
+        conn.execute(
+            "DELETE FROM best_interval_evidence WHERE interval != 35",
+            [],
+        )?;
+        conn.execute(
+            "DELETE FROM profitable_strategy_params WHERE interval != 35",
+            [],
+        )?;
+        conn.execute("DELETE FROM winning_strategies WHERE interval != 35", [])?;
+        conn.execute(
+            "DELETE FROM equation_winning_strategies WHERE interval != 35",
+            [],
+        )?;
+        conn.execute(
+            "DELETE FROM optimizer_direction_runs WHERE interval != 35",
+            [],
+        )?;
+        migrate_strategy_catalogue(&mut conn)?;
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path);
+    }
     Ok(conn)
 }
 
@@ -656,13 +670,7 @@ pub fn finish_research_task(
 /// Append an immutable machine-readable manifest for a completed replay.
 /// Reusing a run id is rejected: evidence must never be silently overwritten.
 pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()> {
-    let dir = root.join("strategies").join(symbol_slug(&manifest.symbol));
-    std::fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(manifest)?;
-    std::fs::write(
-        dir.join(format!("replay_manifest_{}.json", manifest.run_id)),
-        &json,
-    )?;
     let conn = open_param_db(root)?;
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO research_runs(run_id,symbol,interval,scored_start_ts,scored_end_ts,input_rows,scored_rows,expected_scored_rows,data_hash,manifest_json,created_at)
@@ -675,13 +683,19 @@ pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()
     if inserted == 0 {
         anyhow::bail!("research run id already exists: {}", manifest.run_id);
     }
+    let dir = root.join("strategies").join(symbol_slug(&manifest.symbol));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join(format!("replay_manifest_{}.json", manifest.run_id)),
+        &json,
+    )?;
     Ok(())
 }
 
 /// Upserts actual Bybit fills by execution ID; repeated polling is idempotent.
 pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Result<()> {
-    let conn = open_param_db(root)?;
-    let tx = conn.unchecked_transaction()?;
+    let mut conn = open_param_db(root)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for fill in fills {
         anyhow::ensure!(
             !fill.exec_id.trim().is_empty() && !fill.order_id.trim().is_empty(),
@@ -879,7 +893,7 @@ pub fn save_unified_strategy_pair(
         return Ok(());
     }
     let mut conn = open_param_db(root)?;
-    let transaction = conn.transaction()?;
+    let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let created_at = chrono::Utc::now().timestamp();
     let params_json = serde_json::to_string(long_params)?;
     let result_json = serde_json::to_string(long_result)?;
@@ -1157,11 +1171,12 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
         if Some(created_at) != latest_batch {
             break;
         }
+        let (_, _, campaign_profit_factor) = result.campaign_metrics();
         let record = BacktestStatsRecord {
             interval: crate::optimizer::normalize_strategy_interval(result.interval),
             return_pct: result.total_return_pct,
             win_rate: result.win_rate,
-            profit_factor: result.profit_factor,
+            profit_factor: campaign_profit_factor,
             total_trades: result.entry_campaign_count(),
             cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
             campaign_count: result.entry_campaign_count(),
@@ -1277,11 +1292,7 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
     let slug = symbol_slug(symbol);
     let dir = root.join("strategies").join(&slug);
     std::fs::create_dir_all(&dir)?;
-    let cum_pnl_usd = if res.ending_equity > 0.0 {
-        res.ending_equity - DEFAULT_TESTING_BALANCE
-    } else {
-        DEFAULT_TESTING_BALANCE * (res.total_return_pct / 100.0)
-    };
+    let cum_pnl_usd = res.trades.iter().map(|t| t.net_pnl).sum::<f64>() + res.funding_pnl;
     let (campaign_count, _, campaign_profit_factor) = res.campaign_metrics();
     let rec = BacktestStatsRecord {
         interval: res.interval,
@@ -1434,11 +1445,36 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
     }
 }
 
+fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let write_res = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 pub fn save_trading_system(root: &Path, config: &TradingSystemConfig) -> Result<()> {
+    std::fs::create_dir_all(root)?;
     let path = root.join("trading_system.json");
     let content = serde_json::to_string_pretty(config)?;
     if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
-        std::fs::write(&path, content)?;
+        atomic_write(&path, content.as_bytes())?;
     }
     Ok(())
 }
@@ -1505,7 +1541,7 @@ pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<(
     }
     let content = serde_json::to_string_pretty(&value)?;
     if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
-        std::fs::write(&path, content)?;
+        atomic_write(&path, content.as_bytes())?;
     }
     Ok(())
 }
@@ -1517,9 +1553,11 @@ pub fn list_configured_symbols(root: &Path) -> Vec<String> {
         for entry in entries.flatten() {
             if entry.path().is_dir()
                 && let Some(name) = entry.file_name().to_str()
-                && !name.starts_with("AU-")
             {
-                symbols.push(slug_to_symbol(name));
+                let sym = slug_to_symbol(name);
+                if !sym.is_empty() {
+                    symbols.push(sym);
+                }
             }
         }
     }
@@ -1538,8 +1576,8 @@ mod profitable_seed_tests {
         let root = std::env::temp_dir().join(format!("qfex_seed_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut result = crate::backtest::run_backtest(
-            "MRNA-USD",
-            4,
+            "BTCUSDT",
+            35,
             &[Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1.0); 40],
             &StrategyParams::default(),
             100.0,
@@ -1549,8 +1587,8 @@ mod profitable_seed_tests {
         );
         result.total_trades = 35;
         result.total_return_pct = 2.5;
-        save_profitable_params(&root, "MRNA-USD", 35, &StrategyParams::default(), &result).unwrap();
-        let seeds = load_profitable_params(&root, "MRNA-USD", 10);
+        save_profitable_params(&root, "BTCUSDT", 35, &StrategyParams::default(), &result).unwrap();
+        let seeds = load_profitable_params(&root, "BTCUSDT", 10);
         assert_eq!(seeds.len(), 1);
         assert_eq!(seeds[0].interval, 35);
         let _ = std::fs::remove_dir_all(root);
@@ -2021,6 +2059,120 @@ mod profitable_seed_tests {
                 .cursor_ms,
             2000
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_replay_manifest_rejects_duplicate_without_overwriting_file() {
+        let root = std::env::temp_dir().join(format!("replay_manifest_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let first = ReplayManifest {
+            schema_version: 1,
+            run_id: "run-1".into(),
+            symbol: "BTCUSDT".into(),
+            interval_minutes: 35,
+            source_interval_seconds: 2100,
+            warmup_start_ts: Some(0),
+            scored_start_ts: Some(100),
+            scored_end_ts: Some(200),
+            source_first_ts: Some(0),
+            source_last_ts: Some(200),
+            input_rows: 10,
+            scored_rows: 5,
+            scored_interval_rows: 5,
+            expected_scored_rows: 5,
+            data_hash: "hash-a".into(),
+            integrity: crate::parity::DataIntegrityReport {
+                valid: true,
+                interval_seconds: 2100,
+                input_rows: 10,
+                duplicate_timestamps: Vec::new(),
+                missing_minutes: Vec::new(),
+                warmup_start: Some(0),
+                scored_start: Some(100),
+                scored_end: Some(200),
+                forming_bucket_excluded: false,
+                timestamps_monotonic: true,
+                finite_timestamps: true,
+                invalid_rows: Vec::new(),
+            },
+            taker_fee_rate: 0.00055,
+            maker_fee_rate: 0.0002,
+            slippage_bps: 2.0,
+            funding_event_count: 0,
+            funding_pnl: 0.0,
+            candidate_count: 1,
+            completed_trades: 0,
+            entry_campaigns: 0,
+            created_at_ts: 1,
+        };
+        save_replay_manifest(&root, &first).unwrap();
+        let file_path = root
+            .join("strategies")
+            .join(symbol_slug("BTCUSDT"))
+            .join("replay_manifest_run-1.json");
+        let original_bytes = std::fs::read(&file_path).unwrap();
+
+        let duplicate = ReplayManifest {
+            data_hash: "hash-b".into(),
+            ..first
+        };
+        assert!(save_replay_manifest(&root, &duplicate).is_err());
+        assert_eq!(std::fs::read(&file_path).unwrap(), original_bytes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_trading_system_creates_root_and_list_configured_symbols_skips_empty() {
+        let root = std::env::temp_dir().join(format!("save_sys_root_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let nested = root.join("nested_dir");
+        save_trading_system(&nested, &TradingSystemConfig::default()).unwrap();
+        assert!(nested.join("trading_system.json").exists());
+
+        std::fs::create_dir_all(nested.join("strategies").join(symbol_slug("BTCUSDT"))).unwrap();
+        std::fs::create_dir_all(nested.join("strategies").join("OTHER")).unwrap();
+        let symbols = list_configured_symbols(&nested);
+        assert_eq!(symbols, vec!["BTCUSDT".to_string()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn atomic_write_replaces_target_without_leaving_temp_file() {
+        let root = std::env::temp_dir().join(format!("atomic_write_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("config.json");
+        atomic_write(&target, br#"{"v":1}"#).unwrap();
+        atomic_write(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"v":2}"#);
+        let entries: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["config.json".to_string()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_param_db_caches_initialization_per_path() {
+        let root = std::env::temp_dir().join(format!("open_param_db_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let conn1 = open_param_db(&root).unwrap();
+        drop(conn1);
+        let db_path = root.join("bars.sqlite3");
+        let cache = INITIALIZED_PARAM_DBS
+            .get()
+            .expect("INITIALIZED_PARAM_DBS must be initialized");
+        assert!(cache.lock().unwrap().contains(&db_path));
+        let conn2 = open_param_db(&root).unwrap();
+        let count: i64 = conn2
+            .query_row("SELECT COUNT(*) FROM profitable_strategy_params", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

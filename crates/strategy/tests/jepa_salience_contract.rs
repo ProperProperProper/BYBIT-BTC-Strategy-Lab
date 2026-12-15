@@ -5,7 +5,9 @@
 //! tests are the boundary it must preserve.
 
 use tr_core::Bar;
-use tr_strategy::{JepaState, completed_features, forecast, observe_completed};
+use tr_strategy::{
+    JepaState, completed_features, forecast, observe_completed, observe_completed_batch,
+};
 
 fn candles(count: usize) -> Vec<Bar> {
     (0..count)
@@ -124,4 +126,31 @@ fn replay_and_paper_have_identical_salience_inputs_for_each_completed_bar() {
             "forecast diverged at candle {end}"
         );
     }
+}
+
+#[test]
+fn observe_completed_batch_matches_bar_by_bar_observe_completed_bit_for_bit() {
+    let input = candles(96);
+    let mut bar_by_bar = JepaState::default();
+    let mut expected_observed = 0usize;
+    for end in 0..input.len() {
+        if observe_completed(&mut bar_by_bar, &input[..=end]) {
+            expected_observed += 1;
+        }
+    }
+
+    let mut batched = JepaState::default();
+    let batch_observed = observe_completed_batch(&mut batched, &input);
+    assert_eq!(batch_observed, expected_observed);
+    assert_eq!(batched.samples, bar_by_bar.samples);
+    assert_eq!(batched.mean_error.to_bits(), bar_by_bar.mean_error.to_bits());
+    assert_eq!(
+        batched.regime_bias.to_bits(),
+        bar_by_bar.regime_bias.to_bits()
+    );
+    assert_eq!(forecast(&batched), forecast(&bar_by_bar));
+    assert_eq!(
+        serde_json::to_vec(&batched).expect("serialize batched"),
+        serde_json::to_vec(&bar_by_bar).expect("serialize bar_by_bar")
+    );
 }

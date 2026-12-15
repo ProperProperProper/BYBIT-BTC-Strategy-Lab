@@ -134,6 +134,20 @@ impl BarCache {
         start_ts: i64,
         end_ts: i64,
     ) -> Result<Vec<(i64, String)>> {
+        if kind == "bbo" && start_ts < 100_000_000_000 && end_ts < 100_000_000_000 {
+            let start_ms = start_ts.saturating_mul(1_000);
+            let end_ms = end_ts.saturating_mul(1_000).saturating_add(999);
+            let mut stmt = self.conn.prepare(
+                "SELECT ts,payload FROM market_events
+                 WHERE symbol='BTCUSDT' AND kind=?1
+                   AND ((ts>=?2 AND ts<=?3) OR (ts>=?4 AND ts<=?5))
+                 ORDER BY ts ASC",
+            )?;
+            let rows = stmt.query_map(params![kind, start_ts, end_ts, start_ms, end_ms], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            return Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
         let mut stmt = self.conn.prepare(
             "SELECT ts,payload FROM market_events
              WHERE symbol='BTCUSDT' AND kind=?1 AND ts>=?2 AND ts<=?3
@@ -263,7 +277,9 @@ impl BarCache {
             "SELECT ts, o, h, l, c, v FROM bars WHERE symbol = ?1 AND tf = ?2 ORDER BY ts DESC LIMIT ?3",
         )?;
         let mut bars: Vec<Bar> = st
-            .query_map(params![symbol, tf.label(), limit as i64], |r| {
+            .query_map(
+                params![symbol, tf.label(), i64::try_from(limit).unwrap_or(i64::MAX)],
+                |r| {
                 Ok(Bar::new(
                     r.get(0)?,
                     r.get(1)?,
@@ -386,6 +402,23 @@ mod universe_tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn bbo_events_preserve_millisecond_precision_and_query_by_seconds() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        cache
+            .store_market_event("bbo", 1_700_000_000_100, r#"{"bid":100.0,"ask":101.0}"#)
+            .unwrap();
+        cache
+            .store_market_event("bbo", 1_700_000_000_500, r#"{"bid":100.5,"ask":101.5}"#)
+            .unwrap();
+        let events = cache
+            .load_market_events("bbo", 1_700_000_000, 1_700_000_000)
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].0, 1_700_000_000_100);
+        assert_eq!(events[1].0, 1_700_000_000_500);
     }
 
     #[test]

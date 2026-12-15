@@ -1,25 +1,15 @@
-//! Market data behind a pluggable [`MarketData`] trait, addressed by Bloomberg-style
-//! market keys (`AAPL US Equity`, `BTCUSD Curncy`, `US10Y Govt`, `CL1 Comdty`, `SPX Index`).
+//! Market data behind a pluggable [`MarketData`] trait for the Bybit BTCUSDT
+//! linear perpetual runtime (`BTCUSDT`, with legacy aliases normalized at the boundary).
 //!
 //! Provider selection ([`from_env`]):
-//! - Desktop BTCUSDT runtime always uses the Bybit provider; synthetic sample
-//!   data is available only to explicit test/demo providers and never as a
-//!   production fallback.
-//! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
-//!   REST/websocket (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
-//!   Treasury data and legacy providers are not part of the BTCUSDT runtime.
+//! - Desktop BTCUSDT runtime always uses [`markets::Markets`] (Bybit public
+//!   REST/WebSocket plus the local SQLite bar cache), wrapped in [`Fallback`].
+//! - [`Fallback`] fails closed whenever the primary provider name contains
+//!   `"Bybit"`, so synthetic sample data is never used as a production fallback.
 //!
-//! The router is wrapped in [`Fallback`], which serves sample data if a source is
-//! unreachable, so the terminal always has something to draw.
-//!
-//! `TR_SERVER_URL` (`ws://` or `wss://`) opts in to the Terminal data server
-//! ([`remote::RemoteMarkets`]): crypto markets then come from Hyperliquid perps through the
-//! server, and everything else, or anything the server can't serve, from the sources above.
-//!
-//! The browser build (`wasm32`) can only reach sources that allow cross-origin requests:
-//! [`for_browser`] serves live crypto through [`web::WebMarkets`] and sample data for the
-//! rest. It has no SQLite bar cache. When the page was built with a Terminal server URL
-//! ([`web::server_url`]), crypto comes through the server first, as on the desktop.
+//! The browser build (`wasm32`, [`for_browser`]) has no SQLite bar cache and
+//! serves live crypto through [`web::WebMarkets`], or through
+//! [`remote::RemoteMarkets`] when a Terminal server URL is provided.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bybit;
@@ -198,23 +188,31 @@ impl OrderBook {
 
     /// Bucket levels to multiples of `tick` (bids round down, asks up), summing sizes.
     pub fn grouped(&self, tick: f64) -> OrderBook {
-        if tick <= 0.0 {
+        if tick <= 0.0 || !tick.is_finite() {
             return self.clone();
         }
         let group = |levels: &[Level], up: bool| {
-            let mut out: Vec<Level> = Vec::new();
+            let mut buckets = std::collections::BTreeMap::<i64, f64>::new();
             for &(p, q) in levels {
-                let b = if up {
+                let bucket = if up {
                     (p / tick).ceil()
                 } else {
                     (p / tick).floor()
-                } * tick;
-                match out.last_mut() {
-                    Some(last) if (last.0 - b).abs() < tick * 1e-6 => last.1 += q,
-                    _ => out.push((b, q)),
-                }
+                } as i64;
+                *buckets.entry(bucket).or_insert(0.0) += q;
             }
-            out
+            if up {
+                buckets
+                    .into_iter()
+                    .map(|(bucket, qty)| (bucket as f64 * tick, qty))
+                    .collect()
+            } else {
+                buckets
+                    .into_iter()
+                    .rev()
+                    .map(|(bucket, qty)| (bucket as f64 * tick, qty))
+                    .collect()
+            }
         };
         OrderBook {
             bids: group(&self.bids, false),
@@ -466,15 +464,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
         match self.primary.history(symbol, tf, end, limit).await {
             Ok(b) => Ok(b),
             // Paging older history: never splice sample bars onto real ones. Perps never get them.
-            Err(e)
-                if end.is_some()
-                    || is_perp(symbol)
-                    || (self.name.contains("Bybit")
-                        && !symbol.eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)) =>
-            {
-                Err(e)
-            }
-            Err(e) if self.name.contains("Bybit") => Err(e),
+            Err(e) if end.is_some() || is_perp(symbol) || self.name.contains("Bybit") => Err(e),
             Err(e) => {
                 tracing::warn!(
                     "{} history {symbol} {tf} failed, using sample data: {e:#}",
@@ -556,6 +546,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
     async fn yield_curves(&self) -> Result<YieldCurves> {
         match self.primary.yield_curves().await {
             Ok(c) => Ok(c),
+            Err(e) if self.name.contains("Bybit") => Err(e),
             Err(e) => {
                 tracing::warn!("{} yield curve failed, using sample data: {e:#}", self.name);
                 self.sample.yield_curves().await
@@ -749,6 +740,21 @@ mod tests {
         assert!(p.quotes(&["BTCUSDT".into()]).await.is_err());
         assert!(p.order_book("BTCUSDT", 10).await.is_err());
         assert!(p.options("BTCUSDT", None).await.is_err());
+        assert!(p.yield_curves().await.is_err());
+    }
+
+    #[test]
+    fn grouped_merges_non_adjacent_levels_in_same_bucket() {
+        let book = OrderBook {
+            symbol: "BTCUSDT".into(),
+            bids: vec![(100.4, 1.0), (99.5, 2.0), (100.1, 3.0)],
+            asks: vec![(101.1, 1.5), (102.2, 2.5), (101.9, 3.5)],
+            source: "Bybit".into(),
+            simulated: false,
+        };
+        let grouped = book.grouped(1.0);
+        assert_eq!(grouped.bids, vec![(100.0, 4.0), (99.0, 2.0)]);
+        assert_eq!(grouped.asks, vec![(102.0, 5.0), (103.0, 2.5)]);
     }
 
     /// A HIP-3 perp has no source but the Terminal server, so nothing stands in for it: no

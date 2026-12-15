@@ -125,7 +125,9 @@ fn load_bars(args: &Args) -> Result<Vec<Bar>> {
 fn main() -> Result<()> {
     let args = parse_args();
     let bars = load_bars(&args)?;
-    if let Some(parent) = args.output.parent() {
+    if let Some(parent) = args.output.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
     let mut writer = BufWriter::new(File::create(&args.output)?);

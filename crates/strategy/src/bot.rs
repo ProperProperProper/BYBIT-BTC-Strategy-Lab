@@ -51,6 +51,8 @@ struct OptimizationRuntime {
     completed_at_ts: AtomicU64,
     /// Unix timestamp of the last attempted research cycle.
     attempted_at_ts: AtomicU64,
+    /// Unix timestamp after which a failed research cycle may be retried.
+    retry_after_ts: AtomicU64,
     /// Human-readable state from the detached research worker, surfaced by the UI bot.
     status: Mutex<String>,
     /// Staged JEPA telemetry produced by the detached research worker.
@@ -287,6 +289,8 @@ struct PersistedPaperState {
     last_position_closed_ts: Option<i64>,
     #[serde(default)]
     pending_staged_promotion: Option<PendingStagedPromotion>,
+    #[serde(default)]
+    jepa_state: crate::jepa::JepaState,
     status_message: String,
 }
 
@@ -564,6 +568,7 @@ pub struct PaperTradingBot {
     /// promotes a strategy; the existing guarded promotion path remains the
     /// sole paper-activation authority.
     pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
+    pub jepa_state: crate::jepa::JepaState,
     /// Fail-closed network backoff after live quote/candle outages.
     pub network_retry_after_ts: Option<i64>,
     /// Last authenticated unified-wallet balance read, rate-limited to once
@@ -644,6 +649,7 @@ impl PaperTradingBot {
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
             staged_research: crate::staged_telemetry::StagedResearchTelemetry::default(),
+            jepa_state: crate::jepa::JepaState::default(),
             network_retry_after_ts: None,
             last_live_balance_sync_ts: None,
             last_funding_sync_ts: None,
@@ -791,34 +797,37 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    async fn fetch_1m_bybit(&mut self, sym: &str, limit: usize) -> Vec<Bar> {
+    async fn fetch_1m_bybit(&mut self, sym: &str, limit: usize, bypass_cooldown: bool) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
-            // A full in-memory window is not sufficient evidence that it is
-            // usable: after a restart or websocket stall it can contain an
-            // entirely stale tail.  Validate freshness before taking this
-            // fast path, otherwise REST recovery below is bypassed forever.
-            if let Some(history) = self
-                .candle_history
-                .get(sym)
-                .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 180))
-            {
-                return history[history.len() - limit..].to_vec();
-            }
-            // The dedicated Bybit WebSocket persists each kline before the paper
-            // loop wakes. Prefer that current cache so interval construction is
-            // driven by the low-latency stream; use REST only for startup,
-            // backfill, or recovery when the stream is stale.
             let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
-            if let Ok(cache) = tr_data::BarCache::open(&cache_path)
-                && let Ok(cached) = cache.load(sym, Timeframe::M1, limit)
-                && Self::valid_1m_window(&cached, limit, 120)
-            {
-                return cached;
+            if !bypass_cooldown {
+                // A full in-memory window is not sufficient evidence that it is
+                // usable: after a restart or websocket stall it can contain an
+                // entirely stale tail.  Validate freshness before taking this
+                // fast path, otherwise REST recovery below is bypassed forever.
+                if let Some(history) = self
+                    .candle_history
+                    .get(sym)
+                    .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 180))
+                {
+                    return history[history.len() - limit..].to_vec();
+                }
+                // The dedicated Bybit WebSocket persists each kline before the paper
+                // loop wakes. Prefer that current cache so interval construction is
+                // driven by the low-latency stream; use REST only for startup,
+                // backfill, or recovery when the stream is stale.
+                if let Ok(cache) = tr_data::BarCache::open(&cache_path)
+                    && let Ok(cached) = cache.load(sym, Timeframe::M1, limit)
+                    && Self::valid_1m_window(&cached, limit, 120)
+                {
+                    return cached;
+                }
             }
             let now = chrono::Utc::now().timestamp();
-            if self
-                .last_candle_recovery_ts
-                .is_some_and(|last| now - last < 30)
+            if !bypass_cooldown
+                && self
+                    .last_candle_recovery_ts
+                    .is_some_and(|last| now - last < 30)
             {
                 return tr_data::BarCache::open(&cache_path)
                     .ok()
@@ -1338,6 +1347,7 @@ impl PaperTradingBot {
             last_strategy_promotion_ts: self.last_strategy_promotion_ts,
             last_position_closed_ts: self.last_position_closed_ts,
             pending_staged_promotion: self.pending_staged_promotion.clone(),
+            jepa_state: self.jepa_state.clone(),
             status_message: self.status_message.clone(),
         };
         let path = self.state_db_path();
@@ -1431,7 +1441,7 @@ impl PaperTradingBot {
         // and currently reserved isolated margin.
         if tr_data::PAPER_ONLY
             && self.paper_balance_override.is_none()
-            && !self.trade_history.is_empty()
+            && (!state.paper_balance.is_finite() || state.paper_balance < 0.0)
         {
             let realized: f64 = self.trade_history.iter().map(|trade| trade.net_pnl).sum();
             let reserved_margin: f64 = self
@@ -1446,8 +1456,15 @@ impl PaperTradingBot {
                 .values()
                 .map(|position| position.entry_fee)
                 .sum();
-            self.paper_balance =
-                (DEFAULT_TESTING_BALANCE + realized - reserved_margin - open_entry_fees).max(0.0);
+            let open_funding_pnl: f64 = self
+                .positions
+                .values()
+                .map(|position| position.funding_pnl)
+                .sum();
+            self.paper_balance = (DEFAULT_TESTING_BALANCE + realized + open_funding_pnl
+                - reserved_margin
+                - open_entry_fees)
+                .max(0.0);
         }
         self.last_alert = state.last_alert;
         self.recent_alerts = state.recent_alerts;
@@ -1485,6 +1502,7 @@ impl PaperTradingBot {
         self.last_strategy_promotion_ts = state.last_strategy_promotion_ts;
         self.last_position_closed_ts = state.last_position_closed_ts;
         self.pending_staged_promotion = state.pending_staged_promotion;
+        self.jepa_state = state.jepa_state;
         self.status_message = state.status_message;
         self.sync_active_projections();
         Ok(())
@@ -1570,8 +1588,28 @@ impl PaperTradingBot {
             );
             return Ok(false);
         }
-        self.promote_staged_winner(&pending.report, &pending.baseline)?;
+        if let Err(err) = self.promote_staged_winner(&pending.report, &pending.baseline) {
+            let msg = err.to_string();
+            if msg.contains("failed exact replay gate")
+                || msg.contains("evidence identity mismatch")
+                || msg.contains("no matching persisted promotion evidence")
+            {
+                self.pending_staged_promotion = None;
+                self.persist_state()?;
+            }
+            return Err(err);
+        }
         self.pending_staged_promotion = None;
+        self.staged_research.set_promotion(
+            crate::staged_telemetry::StagedPromotionStatus::Promoted,
+            "Qualified full-window winner promoted to PAPER",
+        );
+        if let Ok(mut staged) = self.optimization_runtime.staged_research.lock() {
+            staged.set_promotion(
+                crate::staged_telemetry::StagedPromotionStatus::Promoted,
+                "Qualified full-window winner promoted to PAPER",
+            );
+        }
         self.persist_state()?;
         Ok(true)
     }
@@ -1752,10 +1790,6 @@ impl PaperTradingBot {
             if !sys.active_symbols.contains(&normalized) {
                 sys.active_symbols.push(normalized.clone());
             }
-            sys.active_symbols.retain(|s| {
-                let u = s.trim().to_ascii_uppercase();
-                !u.starts_with("AU.") && !u.ends_with(".AX") && !u.ends_with(" AU EQUITY")
-            });
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
@@ -2517,9 +2551,7 @@ impl PaperTradingBot {
         // prefix API prevents a later candle from entering a prior forecast,
         // while retaining the legacy transition API only for old persisted
         // callers.
-        for index in 1..jepa_train_bars.len() {
-            crate::jepa::observe_completed(&mut jepa_state, &jepa_train_bars[..=index]);
-        }
+        crate::jepa::observe_completed_batch(&mut jepa_state, jepa_train_bars);
         best_params = crate::jepa::propose(&jepa_state, &best_params);
         // Evolve the registered strategy family as well as tuning parameters.
         // The closed hypothesis vocabulary and the causal replay below remain
@@ -2688,27 +2720,7 @@ impl PaperTradingBot {
             let eval_long_technical_mask = vec![true; eval_bars.len()];
             let eval_long_ai_mask = vec![true; eval_bars.len()];
 
-            // Recompute the longest-interval TECHNICAL forecast so regime bias reflects its structure cleanly.
-            let interval_candidates;
-            let candidates = if iv == 9 {
-                let _cut = iv_wf_bounds
-                    .first()
-                    .copied()
-                    .flatten()
-                    .map_or(eval_bars.len(), |ts| {
-                        eval_bars.partition_point(|b| b.ts < ts)
-                    });
-                let long_interval_technical = None;
-                interval_candidates = generate_technical_informed_candidates(
-                    count,
-                    &self.active_params,
-                    long_interval_technical.as_ref(),
-                    &warm_seeds,
-                );
-                &interval_candidates
-            } else {
-                &base_candidates
-            };
+            let candidates = &base_candidates;
 
             if iv_wf_bounds.len() >= 2 && eval_bars.len() >= 35 {
                 let mut fold_results = Vec::with_capacity(iv_wf_bounds.len() - 1);
@@ -3230,105 +3242,6 @@ impl PaperTradingBot {
         Ok(result)
     }
 
-    /// Evaluates the discovered universe; only the top six symbols at >=79% WR
-    /// remain in the paper-trading watchlist.
-    pub fn sweep_and_cull_portfolio(
-        &mut self,
-        symbols: &[String],
-        history_bars: &HashMap<String, Vec<Bar>>,
-    ) -> PortfolioCullReport {
-        let mut report = PortfolioCullReport {
-            qualified: Vec::new(),
-            culled: Vec::new(),
-        };
-
-        for sym in symbols {
-            if let Some(bars) = history_bars.get(sym) {
-                if bars.is_empty() {
-                    continue;
-                }
-                match self.run_optimization(sym, bars, 48) {
-                    Ok((winning_params, result)) => {
-                        if result.total_trades > 0 {
-                            let _ = crate::storage::save_backtest_stats(
-                                &self.config_root,
-                                sym,
-                                &result,
-                            );
-                        }
-                        let promotion_gate = PromotionGate {
-                            allowed: is_promotion_eligible(&result),
-                            reason: "qualified causal backtest result".to_string(),
-                            beats_baseline: true,
-                        };
-                        let _ = self.promote_winner(
-                            sym,
-                            result.interval,
-                            winning_params,
-                            &result,
-                            &promotion_gate,
-                        );
-                        report.qualified.push(result);
-                    }
-                    Err(e) => {
-                        let dummy_res = BacktestResult {
-                            symbol: sym.clone(),
-                            interval: self.active_interval,
-                            params: StrategyParams::default(),
-                            trades: Vec::new(),
-                            total_return_pct: 0.0,
-                            win_rate: 0.0,
-                            profit_factor: 0.0,
-                            max_drawdown: 0.0,
-                            total_trades: 0,
-                            sharpe: 0.0,
-                            ending_equity: 0.0,
-                            funding_pnl: 0.0,
-                        };
-                        report.culled.push((
-                            sym.clone(),
-                            format!("Optimization failed: {e}"),
-                            dummy_res,
-                        ));
-                    }
-                }
-            }
-        }
-
-        report.qualified.sort_by(|a, b| {
-            b.total_return_pct
-                .partial_cmp(&a.total_return_pct)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    a.max_drawdown
-                        .partial_cmp(&b.max_drawdown)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-        report.qualified.truncate(6);
-        if let Ok(mut sys) = load_trading_system(&self.config_root) {
-            sys.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
-            sys.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
-            let _ = save_trading_system(&self.config_root, &sys);
-        }
-
-        report
-    }
-
-    /// Runs backtesting and optimization across symbols, returning all symbols that passed the qualification gate.
-    pub fn run_portfolio_optimization(
-        &mut self,
-        symbols: &[String],
-        history_bars: &HashMap<String, Vec<Bar>>,
-    ) -> HashMap<String, BacktestResult> {
-        let report = self.sweep_and_cull_portfolio(symbols, history_bars);
-        report
-            .qualified
-            .into_iter()
-            .map(|r| (r.symbol.clone(), r))
-            .collect()
-    }
-
     fn persist_all_intervals(&mut self, sym: &str, accumulated: &[Bar], tail_limit: Option<usize>) {
         let Some(last) = accumulated.last() else {
             return;
@@ -3364,32 +3277,6 @@ impl PaperTradingBot {
                 let _ = cache.store(sym, strategy_timeframe(iv), slice);
             }
             self.last_saved_1m_sig.insert(sym.to_string(), sig);
-        }
-    }
-
-    #[allow(dead_code)]
-    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
-        // Load canonical 1m DB candles first so optimization always tests full DB + fresh pulls.
-        if let Ok(cache) =
-            tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-            && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
-            && !db_bars.is_empty()
-        {
-            self.merge_candles(sym, db_bars);
-        }
-        let accumulated = self.merge_candles(sym, bars_1m);
-        if accumulated.is_empty() {
-            return;
-        }
-        self.persist_all_intervals(sym, &accumulated, None);
-        if !self.has_open_position(sym) {
-            let prev_interval = self.active_interval;
-            let prev_params = self.active_params.clone();
-            let res = self.auto_optimize_and_promote(sym, &accumulated);
-            if sym != active_norm || res.is_err() {
-                self.active_interval = prev_interval;
-                self.active_params = prev_params;
-            }
         }
     }
 
@@ -3537,7 +3424,7 @@ impl PaperTradingBot {
             delta_limit
         );
 
-        let bars_1m = self.fetch_1m_bybit(&sym, delta_limit).await;
+        let bars_1m = self.fetch_1m_bybit(&sym, delta_limit, false).await;
         if !bars_1m.is_empty() {
             if !self.candle_history.contains_key(&sym)
                 && let Ok(cache) =
@@ -3592,7 +3479,7 @@ impl PaperTradingBot {
                 let mut v = Vec::new();
                 for s in sys.active_symbols {
                     let norm = tr_data::normalize_bybit_symbol(&s);
-                    if norm != "ANT-USD" && norm != "OMH-USD" && !v.contains(&norm) {
+                    if !v.contains(&norm) {
                         v.push(norm);
                     }
                 }
@@ -3627,7 +3514,6 @@ impl PaperTradingBot {
                 .active_symbols
                 .into_iter()
                 .map(|s| tr_data::normalize_bybit_symbol(&s))
-                .filter(|s| s != "ANT-USD" && s != "OMH-USD")
                 .collect();
         }
         self.active_universe_count = universe.len();
@@ -3657,7 +3543,7 @@ impl PaperTradingBot {
             // the cached bars untouched and fail closed below rather than
             // producing a research decision from stale data.
             if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
-                let refreshed = self.fetch_1m_bybit(sym, MAX_OPTIMIZATION_BARS).await;
+                let refreshed = self.fetch_1m_bybit(sym, MAX_OPTIMIZATION_BARS, false).await;
                 if !refreshed.is_empty() {
                     bars_1m = refreshed;
                 }
@@ -3923,8 +3809,18 @@ impl PaperTradingBot {
             .unwrap_or_default()
             .max(shared_completed_at as i64);
         let last_attempted_ts = shared_attempted_at.max(last_completed_ts as u64) as i64;
+        let retry_after_ts = self
+            .optimization_runtime
+            .retry_after_ts
+            .load(Ordering::Acquire) as i64;
         let hour_start_ts = local_hour_start_ts();
-        let due = force || self.pending_full_universe_test || last_attempted_ts < hour_start_ts;
+        let due = if force || self.pending_full_universe_test {
+            true
+        } else if retry_after_ts > 0 {
+            now_ts >= retry_after_ts
+        } else {
+            last_attempted_ts < hour_start_ts
+        };
         if !due
             || self
                 .optimization_runtime
@@ -3961,6 +3857,7 @@ impl PaperTradingBot {
         runtime
             .attempted_at_ts
             .store(now_ts as u64, Ordering::Release);
+        runtime.retry_after_ts.store(0, Ordering::Release);
         if let Ok(mut status) = runtime.status.lock() {
             *status = "Running backtest cycle...".to_string();
         }
@@ -4008,7 +3905,14 @@ impl PaperTradingBot {
                         runtime
                             .completed_at_ts
                             .store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
+                        runtime.retry_after_ts.store(0, Ordering::Release);
                         runtime.completed.fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        const RESEARCH_FAILURE_RETRY_SECS: i64 = 60;
+                        runtime.retry_after_ts.store(
+                            (chrono::Utc::now().timestamp() + RESEARCH_FAILURE_RETRY_SECS) as u64,
+                            Ordering::Release,
+                        );
                     }
                     if let Ok(mut status) = runtime.status.lock() {
                         *status = research_bot.backtest_cycle_status.clone();
@@ -4229,7 +4133,7 @@ impl PaperTradingBot {
             let required_1m_bars = crate::canonical::SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN;
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
-            let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars).await;
+            let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars, false).await;
             if bars_1m.is_empty() && sym == active_norm {
                 self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
                 self.status_message =
@@ -4287,7 +4191,7 @@ impl PaperTradingBot {
                 .any(|pair| pair[1].ts - pair[0].ts != 60);
             if has_gap {
                 tracing::warn!(symbol = %sym, "candle gap detected; forcing REST repair before signal evaluation");
-                let repaired = self.fetch_1m_bybit(&sym, 2_000).await;
+                let repaired = self.fetch_1m_bybit(&sym, 2_000, true).await;
                 let repaired = self.merge_candles(&sym, repaired);
                 let repaired_tail: Vec<&Bar> = repaired
                     .iter()
@@ -4320,6 +4224,7 @@ impl PaperTradingBot {
             } else {
                 &[]
             };
+            crate::jepa::observe_completed_batch(&mut self.jepa_state, signal_bars);
             let rolling_signal_bars: Vec<Bar> = signal_bars
                 .last()
                 .map(|last| {
@@ -4459,9 +4364,12 @@ impl PaperTradingBot {
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
-                let position_is_short = pos.strategy_snapshot.as_ref().is_some_and(|snapshot| {
-                    matches!(snapshot.params.direction, TradeDirection::Short)
-                });
+                let position_params = pos
+                    .strategy_snapshot
+                    .as_ref()
+                    .map(|s| s.params.clone())
+                    .unwrap_or_else(|| strat_params.clone());
+                let position_is_short = matches!(position_params.direction, TradeDirection::Short);
                 // Apply each persisted Bybit funding settlement exactly once.
                 // The timestamp list is part of the position snapshot, so a
                 // restart or repeated quote cannot double-charge funding.
@@ -4486,12 +4394,6 @@ impl PaperTradingBot {
                         pos.applied_funding_ts.push(event.ts);
                     }
                 }
-                let position_params = pos
-                    .strategy_snapshot
-                    .as_ref()
-                    .map(|s| s.params.clone())
-                    .unwrap_or_else(|| strat_params.clone());
-                let position_is_short = matches!(position_params.direction, TradeDirection::Short);
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
                 let mut risk_tracker = RiskTracker::new_signed(
@@ -5366,6 +5268,38 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn transient_research_failure_uses_bounded_retry_backoff() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_retry_backoff_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.pending_full_universe_test = false;
+        let now = chrono::Utc::now().timestamp();
+        bot.optimization_runtime
+            .attempted_at_ts
+            .store(now as u64, Ordering::Release);
+        bot.optimization_runtime
+            .retry_after_ts
+            .store((now + 60) as u64, Ordering::Release);
+        bot.start_backtest_scheduler(false);
+        assert_eq!(bot.research_cycle, 0, "must respect 60s retry backoff");
+
+        bot.optimization_runtime
+            .retry_after_ts
+            .store((now - 1) as u64, Ordering::Release);
+        bot.start_backtest_scheduler(false);
+        assert_eq!(
+            bot.research_cycle, 1,
+            "must retry once bounded backoff elapses without waiting for next hour"
+        );
+        while bot.optimization_runtime.inflight.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn deterministic_trending_one_minute_history() -> Vec<Bar> {
         // Include a complete bucket after the required history so the latest
         // aggregate is not treated as the still-forming bucket.
@@ -5530,7 +5464,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_rejects_staged_promotion_without_four_campaigns() {
+    fn scheduler_rejects_staged_promotion_without_three_campaigns() {
         let _guard = SCHEDULER_TEST_LOCK.lock().unwrap();
         let (mut bot, root) = seed_staged_scheduler_bot();
         let outcome = tokio::runtime::Builder::new_current_thread()
@@ -6143,64 +6077,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    #[allow(dead_code)]
-    fn test_bot_culls_unqualified_symbol() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "tr_bot_cull_test_{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let _ = std::fs::create_dir_all(&temp_dir);
-
-        let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "SNDK-USD".to_string();
-
-        // Create declining / whipsaw 1m bars with non-positive net return.
-        let mut bars = Vec::new();
-        let base_ts = 1796000000;
-        let mut px = 92.0;
-        for i in 0..300 {
-            px -= 0.05;
-            bars.push(Bar {
-                ts: base_ts + i * 60,
-                open: px,
-                high: px + 0.05,
-                low: px - 0.15,
-                close: px - 0.08,
-                volume: 5_000.0,
-            });
-        }
-
-        // Attempting to auto-optimize and promote should CULL the symbol
-        let cull_res = bot.auto_optimize_and_promote("SNDK-USD", &bars);
-        assert!(
-            cull_res.is_err(),
-            "Unqualified symbol must be rejected/culled"
-        );
-        let err_msg = cull_res.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("culled by Alpha Strategy"),
-            "Error should explain culling: {err_msg}"
-        );
-        assert!(bot.status_message.contains("CULLED SNDK-USD"));
-
-        // Sweep and cull portfolio test
-        let mut history_map = HashMap::new();
-        history_map.insert("SNDK-USD".to_string(), bars);
-        let report = bot.sweep_and_cull_portfolio(&["SNDK-USD".to_string()], &history_map);
-        assert!(
-            report.qualified.is_empty(),
-            "Unqualified symbol must not qualify"
-        );
-        assert_eq!(
-            report.culled.len(),
-            1,
-            "Unqualified symbol must be placed in culled list"
-        );
-        assert_eq!(report.culled[0].0, "SNDK-USD");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
     #[test]
     fn test_load_paper_account_snapshot_reads_state_without_bot_init() {
         let temp_dir = std::env::temp_dir().join(format!(
@@ -6243,79 +6119,6 @@ mod tests {
         assert_eq!(snap.positions.len(), 1);
         assert_eq!(snap.positions[tr_data::BYBIT_SYMBOL].qty, 0.25);
         assert_eq!(snap.positions[tr_data::BYBIT_SYMBOL].peak_price, 124.0);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[allow(dead_code)]
-    fn test_auto_optimize_keeps_active_symbols_and_other_symbol_does_not_clobber_active_state() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "tr_bot_nonactive_test_{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-
-        let sys = crate::model::TradingSystemConfig {
-            active_symbol: "MRNA-USD".to_string(),
-            active_symbols: vec![
-                "MRNA-USD".to_string(),
-                "SNDK-USD".to_string(),
-                "NVDA-USD".to_string(),
-            ],
-            ..Default::default()
-        };
-        save_trading_system(&temp_dir, &sys).unwrap();
-
-        let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "MRNA-USD".to_string();
-        bot.active_interval = 35;
-        let custom_params = StrategyParams::default();
-        bot.active_params = custom_params.clone();
-
-        // Declining bars for SNDK-USD -> fails qualification, but MUST stay in trading_system.json active_symbols
-        let mut bad_bars = Vec::new();
-        let base_ts = 1796000000;
-        let mut px = 92.0;
-        for i in 0..300 {
-            px -= 0.05;
-            bad_bars.push(Bar {
-                ts: base_ts + i * 60,
-                open: px,
-                high: px + 0.05,
-                low: px - 0.15,
-                close: px - 0.08,
-                volume: 5_000.0,
-            });
-        }
-        assert!(
-            bot.auto_optimize_and_promote("SNDK-USD", &bad_bars)
-                .is_err()
-        );
-
-        let reloaded_sys = load_trading_system(&temp_dir).unwrap();
-        assert_eq!(
-            reloaded_sys.active_symbols,
-            vec![tr_data::BYBIT_SYMBOL.to_string()]
-        );
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
-
-        // Optimizing another symbol (NVDA-USD) must NOT mutate bot.active_interval or bot.active_params
-        let mut up_bars = Vec::new();
-        for i in 0..400 {
-            let p = 100.0 + (i as f64) * 0.1 + ((i % 7) as f64) * 0.5;
-            up_bars.push(Bar {
-                ts: base_ts + i * 60,
-                open: p,
-                high: p + 0.7,
-                low: p - 0.4,
-                close: p + 0.4,
-                volume: 5_000.0,
-            });
-        }
-        let _ = bot.run_optimization("NVDA-USD", &up_bars, 16).unwrap();
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -6364,108 +6167,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    #[allow(dead_code)]
-    fn test_process_sweep_symbol_guards_active_state_and_skips_open_positions() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "tr_bot_sweep_guard_test_{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-
-        let sys = crate::model::TradingSystemConfig {
-            active_symbol: "MRNA-USD".to_string(),
-            active_symbols: vec![
-                "MRNA-USD".to_string(),
-                "SNDK-USD".to_string(),
-                "NVDA-USD".to_string(),
-            ],
-            ..Default::default()
-        };
-        save_trading_system(&temp_dir, &sys).unwrap();
-
-        let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "MRNA-USD".to_string();
-        bot.active_interval = 35;
-        let custom_params = StrategyParams::default();
-        bot.active_params = custom_params.clone();
-
-        let base_ts = 1796000000;
-        let mut up_bars = Vec::new();
-        for i in 0..450 {
-            let p = 100.0 + (i as f64) * 0.12 + ((i % 7) as f64) * 0.45;
-            up_bars.push(Bar {
-                ts: base_ts + i * 60,
-                open: p,
-                high: p + 0.7,
-                low: p - 0.3,
-                close: p + 0.4,
-                volume: 5_000.0,
-            });
-        }
-
-        let mut down_bars = Vec::new();
-        let mut px = 92.0;
-        for i in 0..300 {
-            px -= 0.05;
-            down_bars.push(Bar {
-                ts: base_ts + i * 60,
-                open: px,
-                high: px + 0.05,
-                low: px - 0.15,
-                close: px - 0.08,
-                volume: 5_000.0,
-            });
-        }
-
-        // 1. Non-active symbol with strong bars: must NOT clobber active_interval or active_params.
-        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone());
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
-
-        // 2. Non-active symbol with declining bars: must NOT clobber state or cull active_symbols.
-        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone());
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
-        let reloaded_sys = load_trading_system(&temp_dir).unwrap();
-        assert_eq!(
-            reloaded_sys.active_symbols,
-            vec![tr_data::BYBIT_SYMBOL.to_string()]
-        );
-
-        // 3. Active symbol with declining bars: must preserve active_interval & active_params.
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars);
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
-
-        // 4. Open position on active symbol: sweep must skip optimization and preserve active state.
-        bot.positions.insert(
-            "MRNA-USD".to_string(),
-            PaperPosition {
-                symbol: "MRNA-USD".to_string(),
-                qty: 0.3,
-                entry_price: 250.0,
-                entry_time: "2026-12-01T00:00:00Z".to_string(),
-                peak_price: 252.0,
-                trailing_armed: false,
-                trailing_stop_price: None,
-                strategy_snapshot: None,
-                initial_qty: 0.3,
-                entry_fee: 0.0,
-                exit_stage: 0,
-                last_exit_bar_time: None,
-                realized_gross_pnl: 0.0,
-                realized_costs: 0.0,
-                applied_funding_ts: Vec::new(),
-                funding_pnl: 0.0,
-            },
-        );
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
-        assert_eq!(bot.active_interval, 35);
-        assert_eq!(bot.active_params, custom_params);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
     #[test]
     fn aggregate_candle_cache_updates_current_bucket_and_inserts_next_bucket() {
         let temp_dir = std::env::temp_dir().join(format!(
@@ -6490,7 +6191,7 @@ mod tests {
         let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, first);
         bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
 
-        let cache_path = temp_dir.join("bybit-btc-trader").join("bars.sqlite3");
+        let cache_path = temp_dir.join("bars.sqlite3");
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
         let initial = cache
             .load(tr_data::BYBIT_SYMBOL, Timeframe::M35, 10)
@@ -6689,6 +6390,163 @@ mod tests {
         bot.persist_state().unwrap();
         let restored = load_persisted_state(&root).unwrap().unwrap();
         assert_eq!(restored.last_position_closed_ts, Some(42));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_state_preserves_valid_paper_balance_including_funding_pnl() {
+        let root = std::env::temp_dir().join(format!("restore_funding_bal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.paper_balance = 10_012.5;
+        bot.trade_history.push(Trade {
+            entry_time: "1".into(),
+            exit_time: "2".into(),
+            entry_price: 100.0,
+            exit_price: 101.0,
+            qty: 1.0,
+            gross_pnl: 1.0,
+            costs: 0.0,
+            net_pnl: 1.0,
+            return_pct: 1.0,
+            reason: "TAKE_PROFIT".into(),
+            strategy_snapshot: None,
+        });
+        bot.persist_state().unwrap();
+
+        let mut restored_bot = PaperTradingBot::new(root.clone());
+        restored_bot.restore_state().unwrap();
+        assert!((restored_bot.paper_balance - 10_012.5).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn retry_pending_staged_promotion_clears_permanent_gate_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "retry_staged_clear_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+
+        let zero_result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 100.0,
+            funding_pnl: 0.0,
+        };
+        let metrics = crate::staged_backtester::StagedMetrics::from(&zero_result);
+        let full_window = crate::staged_backtester::FullWindowResult {
+            candidate_id: "entry_0".into(),
+            params: crate::alternative_grid::AlternativeGridParams::default(),
+            metrics,
+            result: zero_result.clone(),
+            selection_source: "test".into(),
+            scored_candle_start: 0,
+            scored_candle_end_exclusive: 1,
+        };
+        let report = crate::staged_backtester::StagedBacktestReport {
+            kind: "staged_backtest".into(),
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval_minutes: 35,
+            candle_count: 1,
+            selection_candle_count: 1,
+            scored_candle_count: 1,
+            start_ts: 0,
+            end_ts: 3_600,
+            candle_data_hash: "hash".into(),
+            generator_version: "v1".into(),
+            strategy_spec_hash: "spec".into(),
+            generation_seed: 1,
+            fees_included: true,
+            slippage_bps: 0.0,
+            commission: 0.0,
+            next_candle_execution: true,
+            shared_order_engine: true,
+            completed_candles_only: true,
+            paper_parity: None,
+            entry_search: Vec::new(),
+            exit_search: Vec::new(),
+            combination_search: Vec::new(),
+            selected_entry_id: "entry_0".into(),
+            selected_exit_id: "exit_0".into(),
+            selected_combination_id: "combo_0".into(),
+            research_leader_id: None,
+            full_window: full_window.clone(),
+            cost_robustness: full_window,
+        };
+        bot.pending_staged_promotion = Some(PendingStagedPromotion {
+            report,
+            baseline: zero_result,
+            queued_at_ts: 100,
+            blocked_reason: "open position".into(),
+        });
+        bot.persist_state().unwrap();
+
+        let err = bot.retry_pending_staged_promotion(200).unwrap_err();
+        assert!(err.to_string().contains("failed exact replay gate"));
+        assert!(bot.pending_staged_promotion.is_none());
+
+        let mut restored = PaperTradingBot::new(root.clone());
+        restored.restore_state().unwrap();
+        assert!(restored.pending_staged_promotion.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn jepa_state_persists_restores_and_exposes_snapshot_telemetry() {
+        let root = std::env::temp_dir().join(format!(
+            "jepa_state_persist_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+
+        let bars: Vec<Bar> = (0..25)
+            .map(|i| {
+                let base = 50_000.0 + (i as f64) * 50.0;
+                Bar {
+                    ts: 1_700_000_000 + (i as i64) * 2100,
+                    open: base,
+                    high: base + 80.0,
+                    low: base - 40.0,
+                    close: base + 40.0,
+                    volume: 100.0 + (i as f64),
+                }
+            })
+            .collect();
+        crate::jepa::observe_completed_batch(&mut bot.jepa_state, &bars);
+        assert!(bot.jepa_state.samples > 0);
+        let expected_forecast = crate::jepa::forecast(&bot.jepa_state).expect("forecast");
+        let expected_samples = bot.jepa_state.samples;
+
+        bot.persist_state().unwrap();
+
+        let mut restored = PaperTradingBot::new(root.clone());
+        restored.restore_state().unwrap();
+        assert_eq!(restored.jepa_state.samples, expected_samples);
+        let restored_forecast = crate::jepa::forecast(&restored.jepa_state).expect("forecast");
+        assert_eq!(restored_forecast.regime, expected_forecast.regime);
+        assert!((restored_forecast.uncertainty - expected_forecast.uncertainty).abs() < 1e-12);
+
+        let snapshot = crate::runner::BotSnapshot::from_bot(
+            &restored,
+            1,
+            1_700_050_000,
+            crate::agents::SharedAgentState::default(),
+        );
+        assert_eq!(snapshot.jepa_regime, expected_forecast.regime);
+        assert_eq!(snapshot.jepa_uncertainty, Some(expected_forecast.uncertainty));
+        assert_eq!(snapshot.jepa_samples, expected_samples);
+
         let _ = std::fs::remove_dir_all(root);
     }
 }

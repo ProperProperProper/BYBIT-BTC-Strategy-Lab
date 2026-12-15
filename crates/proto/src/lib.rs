@@ -1,5 +1,4 @@
-//! The protocol between Terminal clients (desktop, web, CLI) and the Terminal data server
-//! (`tr-gateway`), as designed in `docs/architecture/server.md` §4.
+//! Market data wire protocol types and codecs used by Bybit BTCUSDT Strategy Lab.
 //!
 //! Each message is one websocket frame. postcard over binary frames is the default encoding;
 //! JSON over text frames is a debug encoding a client asks for in [`ClientMsg::Hello`]. The
@@ -757,6 +756,8 @@ mod tests {
             .map(|tf| t(postcard::to_stdvec(tf).unwrap()))
             .collect();
         assert_eq!(tfs, (0..Timeframe::ALL.len() as u8).collect::<Vec<_>>());
+        assert_eq!(t(postcard::to_stdvec(&Timeframe::CustomDaily).unwrap()), 60);
+        assert_eq!(t(postcard::to_stdvec(&Timeframe::H6).unwrap()), 61);
         let b = postcard::to_stdvec(&Bar::new(1, 2.0, 3.0, 4.0, 5.0, 6.0)).unwrap();
         assert_eq!(
             b.len(),

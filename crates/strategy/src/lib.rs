@@ -71,10 +71,11 @@ pub use ema_grid_optimizer::{
     exact_trailing_five_day_35m_from_1m, optimize_ema_grid, optimize_ema_grid_on_exact_window,
     run_ema_grid_backtest,
 };
-pub use equation::{EquationContext, EquationParameterBounds, EquationRewriteSpec};
+pub use equation::EquationContext;
 pub use equation_backtest::{
     EquationParameterBound, EquationSearchSpace, equation_parameter_paths,
-    evaluate_equation_rewrites, run_equation_backtest,
+    evaluate_equation_rewrites, evaluate_equation_rewrites_range, run_equation_backtest,
+    run_equation_backtest_range,
 };
 pub use equation_optimizer::{
     EquationCandidateEvaluation, EquationOptimizationResult, EquationSearchEvidence,
@@ -84,7 +85,7 @@ pub use equation_optimizer::{
 };
 pub use exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
-    exit_fill_accounting,
+    exit_fill_accounting, exit_fill_accounting_signed,
 };
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status,
@@ -96,8 +97,8 @@ pub use hypotheses::{
 };
 pub use jepa::{
     JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features,
-    forecast, observe as jepa_observe, observe_completed, propose as jepa_propose,
-    refine_from_backtest as jepa_refine_from_backtest,
+    forecast, observe as jepa_observe, observe_completed, observe_completed_batch,
+    propose as jepa_propose, refine_from_backtest as jepa_refine_from_backtest,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase,
@@ -129,10 +130,9 @@ pub use randomized_research::{
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{
-    evaluate_router_signals, hypothesis_entry_router_direction, hypothesis_router_entry_direction,
-};
-pub use signals::{
-    evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern,
+    evaluate_router_signals, evaluate_signals, get_market_session_phase,
+    hypothesis_entry_router_direction, hypothesis_router_entry_direction, strategy_signal_latest,
+    utc_to_us_eastern,
 };
 pub use staged_backtester::{
     FullWindowResult, STAGED_INTERVAL_MINUTES, STAGED_SELECTION_CANDLE_COUNT, StagedBacktestConfig,

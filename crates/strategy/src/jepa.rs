@@ -268,7 +268,20 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
         return None;
     }
     let current = prefix.last()?;
-    let previous = prefix.get(prefix.len() - 2)?;
+    let fast_ema = ema(prefix.iter().map(|bar| bar.close), EMA_FAST)?;
+    let slow_ema = ema(prefix.iter().map(|bar| bar.close), EMA_SLOW)?;
+    let vwap = session_vwap(prefix, current)?;
+    features_from_running(prefix, fast_ema, slow_ema, vwap)
+}
+
+fn features_from_running(
+    prefix: &[Bar],
+    fast_ema: f64,
+    slow_ema: f64,
+    vwap: f64,
+) -> Option<JepaFeatures> {
+    let current = prefix.last()?;
+    let previous = prefix.get(prefix.len().checked_sub(2)?)?;
     let ranges: Vec<f64> = prefix
         .windows(2)
         .rev()
@@ -315,8 +328,6 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
     let channel_width = (prior_channel.0 - prior_channel.1).max(EPSILON);
     let channel_position = ((current.close - prior_channel.1) / channel_width).clamp(-2.0, 2.0);
 
-    let fast_ema = ema(prefix.iter().map(|bar| bar.close), EMA_FAST)?;
-    let slow_ema = ema(prefix.iter().map(|bar| bar.close), EMA_SLOW)?;
     let ema_spread = (fast_ema - slow_ema) / atr;
 
     let efficiency_values: Vec<f64> = prefix
@@ -336,7 +347,6 @@ pub fn features_at(candles: &[Bar], index: usize) -> Option<JepaFeatures> {
         0.0
     };
 
-    let vwap = session_vwap(prefix, current)?;
     let values = [
         (current.close / previous.close.max(EPSILON))
             .ln()
@@ -426,23 +436,12 @@ pub fn forecast(state: &JepaState) -> Option<JepaForecast> {
     forecast_for(state).or(state.last_forecast)
 }
 
-/// Observe one completed-candle prefix and update the causal latent predictor.
-///
-/// The newest candle is the decision boundary. The function rejects duplicate
-/// or out-of-order timestamps, so a forming-bar update cannot silently replace
-/// a previously observed completed candle. Forecasts are produced only for
-/// future horizons and never use future labels.
-pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
-    let Some(current) = candles.last() else {
-        return false;
-    };
-    let Some(features) = completed_features(candles) else {
-        return false;
-    };
-    if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
-        return false;
-    }
-
+fn apply_completed_features(
+    state: &mut JepaState,
+    current: &Bar,
+    features: JepaFeatures,
+    recent_candles: &[Bar],
+) {
     // Label only prior completed feature snapshots. The current candle is the
     // observation boundary and never contributes features to its own label.
     for (horizon_index, horizon) in HORIZONS.iter().enumerate() {
@@ -522,9 +521,91 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
         let drain = state.salience_history.len() - 8;
         state.salience_history.drain(..drain);
     }
-    state.recent_candles = candles.iter().rev().take(64).copied().collect();
+    state.recent_candles = recent_candles.iter().rev().take(64).copied().collect();
     state.recent_candles.reverse();
+}
+
+/// Observe one completed-candle prefix and update the causal latent predictor.
+///
+/// The newest candle is the decision boundary. The function rejects duplicate
+/// or out-of-order timestamps, so a forming-bar update cannot silently replace
+/// a previously observed completed candle. Forecasts are produced only for
+/// future horizons and never use future labels.
+pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
+    let Some(current) = candles.last() else {
+        return false;
+    };
+    let Some(features) = completed_features(candles) else {
+        return false;
+    };
+    if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
+        return false;
+    }
+
+    apply_completed_features(state, current, features, candles);
     true
+}
+
+/// Observe a completed-candle series in O(n) time, matching bar-by-bar
+/// [`observe_completed`] bit-for-bit.
+///
+/// Pre-validates `candles` once, maintains running EMAs and same-day session
+/// VWAP across `1..candles.len()`, skips bars with `bar.ts <= last_ts`, and
+/// returns the number of newly observed completed bars.
+pub fn observe_completed_batch(state: &mut JepaState, candles: &[Bar]) -> usize {
+    if candles.len() < 2 || !valid_prefix(candles) {
+        return 0;
+    }
+    let alpha_fast = 2.0 / (EMA_FAST.max(1) as f64 + 1.0);
+    let alpha_slow = 2.0 / (EMA_SLOW.max(1) as f64 + 1.0);
+    let mut fast_ema = candles[0].close;
+    let mut slow_ema = candles[0].close;
+    let mut current_session = candles[0].ts.div_euclid(86_400);
+    let typical0 = candles[0].hlc3();
+    let mut vwap_valid = typical0.is_finite() && typical0 > 0.0;
+    let mut vwap_weighted = if vwap_valid {
+        typical0 * candles[0].volume
+    } else {
+        0.0
+    };
+    let mut vwap_volume = if vwap_valid { candles[0].volume } else { 0.0 };
+
+    let mut observed = 0usize;
+    for index in 1..candles.len() {
+        let current = &candles[index];
+        fast_ema = alpha_fast * current.close + (1.0 - alpha_fast) * fast_ema;
+        slow_ema = alpha_slow * current.close + (1.0 - alpha_slow) * slow_ema;
+
+        let bar_session = current.ts.div_euclid(86_400);
+        if bar_session != current_session {
+            current_session = bar_session;
+            vwap_valid = true;
+            vwap_weighted = 0.0;
+            vwap_volume = 0.0;
+        }
+        let typical = current.hlc3();
+        if !typical.is_finite() || typical <= 0.0 {
+            vwap_valid = false;
+        } else if vwap_valid {
+            vwap_weighted += typical * current.volume;
+            vwap_volume += current.volume;
+        }
+
+        if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
+            continue;
+        }
+        if !vwap_valid || vwap_volume <= EPSILON {
+            continue;
+        }
+        let vwap = vwap_weighted / vwap_volume;
+        let prefix = &candles[..=index];
+        let Some(features) = features_from_running(prefix, fast_ema, slow_ema, vwap) else {
+            continue;
+        };
+        apply_completed_features(state, current, features, prefix);
+        observed += 1;
+    }
+    observed
 }
 
 fn embedding(prev: &Bar, bar: &Bar) -> Option<[f64; 4]> {
@@ -915,5 +996,86 @@ mod tests {
             base.validated_for_entry(),
             refine_from_backtest(&state, &result, &base)
         );
+    }
+
+    #[test]
+    fn observe_completed_batch_matches_bar_by_bar_bit_for_bit() {
+        // Span multiple UTC days (86_400s) so session VWAP resets are exercised.
+        let input = bars(120);
+        let mut bar_by_bar = JepaState::default();
+        let mut expected_count = 0usize;
+        for index in 0..input.len() {
+            if observe_completed(&mut bar_by_bar, &input[..=index]) {
+                expected_count += 1;
+            }
+        }
+
+        let mut batched = JepaState::default();
+        let batch_count = observe_completed_batch(&mut batched, &input);
+        assert_eq!(batch_count, expected_count);
+        assert_eq!(batched.samples, bar_by_bar.samples);
+        assert_eq!(batched.mean_error.to_bits(), bar_by_bar.mean_error.to_bits());
+        assert_eq!(
+            batched.regime_bias.to_bits(),
+            bar_by_bar.regime_bias.to_bits()
+        );
+        assert_eq!(batched.last_ts, bar_by_bar.last_ts);
+        assert_eq!(batched.last_regime, bar_by_bar.last_regime);
+        assert_eq!(batched.last_features, bar_by_bar.last_features);
+        for (b_v, s_v) in batched.velocity.iter().zip(bar_by_bar.velocity.iter()) {
+            assert_eq!(b_v.to_bits(), s_v.to_bits());
+        }
+        assert_eq!(batched.last_forecast, bar_by_bar.last_forecast);
+        assert_eq!(forecast(&batched), forecast(&bar_by_bar));
+        for h in 0..3 {
+            assert_eq!(
+                batched.horizon_error[h].to_bits(),
+                bar_by_bar.horizon_error[h].to_bits()
+            );
+            for r in 0..REGIME_COUNT {
+                assert_eq!(
+                    batched.salience[h][r].observations,
+                    bar_by_bar.salience[h][r].observations
+                );
+                assert_eq!(
+                    batched.salience[h][r].confidence.to_bits(),
+                    bar_by_bar.salience[h][r].confidence.to_bits()
+                );
+                for f in 0..FEATURE_COUNT {
+                    assert_eq!(
+                        batched.salience[h][r].weights[f].to_bits(),
+                        bar_by_bar.salience[h][r].weights[f].to_bits()
+                    );
+                }
+            }
+        }
+        assert_eq!(batched.recent_candles.len(), bar_by_bar.recent_candles.len());
+        assert_eq!(
+            serde_json::to_vec(&batched).expect("serialize batch"),
+            serde_json::to_vec(&bar_by_bar).expect("serialize bar_by_bar")
+        );
+    }
+
+    #[test]
+    fn observe_completed_batch_skips_already_observed_and_rejects_invalid() {
+        let input = bars(60);
+        let mut partial = JepaState::default();
+        assert_eq!(observe_completed_batch(&mut partial, &input[..25]), 24);
+        // Re-observing the full slice skips ts <= last_ts and only applies the remaining 35 bars.
+        assert_eq!(observe_completed_batch(&mut partial, &input), 35);
+
+        let mut full = JepaState::default();
+        assert_eq!(observe_completed_batch(&mut full, &input), 59);
+        assert_eq!(
+            serde_json::to_vec(&partial).expect("serialize partial"),
+            serde_json::to_vec(&full).expect("serialize full")
+        );
+
+        let mut invalid = input.clone();
+        invalid[10].ts = invalid[9].ts;
+        let mut untouched = JepaState::default();
+        assert_eq!(observe_completed_batch(&mut untouched, &invalid), 0);
+        assert_eq!(untouched.samples, 0);
+        assert!(untouched.last_ts.is_none());
     }
 }

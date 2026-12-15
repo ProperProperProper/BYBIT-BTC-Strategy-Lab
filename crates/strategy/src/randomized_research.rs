@@ -306,9 +306,6 @@ pub fn run_randomized_research(
             RANDOMIZED_RESEARCH_CANDLES
         ));
     }
-    if window.is_empty() {
-        return Err("randomized research window is empty".into());
-    }
     let candidates = sample_randomized_candidates(config, bounds)?;
     let mut evaluations = Vec::with_capacity(candidates.len());
     for (candidate_index, params) in candidates.into_iter().enumerate() {
@@ -390,7 +387,7 @@ pub fn sample_randomized_exit_candidates(
             break;
         }
         let candidate = AlternativeGridParams {
-            exits: canonical_exit_stack(&[sample_exit(&mut rng, bounds, index.min(7))]),
+            exits: canonical_exit_stack(&[sample_exit(&mut rng, bounds, index)]),
             ..base.clone()
         };
         if candidate.validate().is_ok() {
@@ -442,13 +439,15 @@ fn run_candidates(
     let bounds = bounds.validate()?;
     let window = exact_trailing_five_day_35m(candles)?;
     if window.len() != RANDOMIZED_RESEARCH_CANDLES {
-        return Err("research requires exactly 1800 candles".into());
+        return Err(format!(
+            "research requires exactly {RANDOMIZED_RESEARCH_CANDLES} candles"
+        ));
     }
     let mut evaluations = Vec::with_capacity(candidates.len());
     for (candidate_index, params) in candidates.into_iter().enumerate() {
         let result = run_alternative_grid_backtest(
             symbol,
-            4,
+            RANDOMIZED_RESEARCH_INTERVAL_MINUTES,
             &window,
             params.clone(),
             config.capital,
@@ -588,11 +587,12 @@ pub fn persist_randomized_research_report(
     {
         return Err("refusing to persist an incomplete randomized research report".into());
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| "report path has no parent directory".to_string())?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("creating report directory failed: {error}"))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("creating report directory failed: {error}"))?;
+    }
     let bytes = serde_json::to_vec_pretty(report)
         .map_err(|error| format!("serializing report failed: {error}"))?;
     fs::write(path, bytes).map_err(|error| format!("writing report failed: {error}"))
@@ -604,15 +604,27 @@ fn sample_candidate(
     ordinal: usize,
     allocation: f64,
 ) -> AlternativeGridParams {
-    // Complementary scenarios are represented by separate candidates. A
-    // candidate must never become a multi-entry live position.
-    let entry_count = 1;
+    let (min_entries, max_entries) = crate::alternative_grid::ALT_GRID_ENTRY_STACK_BOUNDS;
+    let entry_count = rng.usize(min_entries, max_entries);
     let mut entries = Vec::with_capacity(entry_count);
     let mut seen = HashSet::new();
+    let mut scenarios = HashSet::new();
     while entries.len() < entry_count {
         let entry = sample_non_cross_entry(rng, bounds);
+        let scenario = match entry {
+            crate::alternative_grid::AlternativeEntry::Breakout { .. } => "breakout",
+            crate::alternative_grid::AlternativeEntry::EmaSlope { .. } => "ema_slope",
+            crate::alternative_grid::AlternativeEntry::VolatilityExpansion { .. } => {
+                "volatility_expansion"
+            }
+            crate::alternative_grid::AlternativeEntry::EmaCross { .. } => "legacy_cross",
+        };
+        if entries.len() + 1 == entry_count && scenarios.len() < 2 && scenarios.contains(scenario) {
+            continue;
+        }
         let key = serde_json::to_string(&entry).expect("entry serialization cannot fail");
         if seen.insert(key) {
+            scenarios.insert(scenario);
             entries.push(entry);
         }
     }
@@ -1216,5 +1228,28 @@ mod tests {
             assert_eq!(left.exit_time, right.exit_time);
             assert_eq!(left.net_pnl.to_bits(), right.net_pnl.to_bits());
         }
+    }
+
+    #[test]
+    fn exit_research_samples_beyond_ordinal_seven_and_runs_with_35m_interval() {
+        let mut config = RandomizedResearchConfig::default();
+        config.candidate_count = 16;
+        let bounds = RandomizedResearchBounds::default();
+        let source = synthetic_five_days();
+        let report = run_randomized_exit_research(
+            "BTCUSDT",
+            &source,
+            AlternativeGridParams::default(),
+            config,
+            bounds,
+        )
+        .unwrap();
+        assert_eq!(report.evaluations.len(), 16);
+        let distinct_exits: std::collections::BTreeSet<&str> = report
+            .evaluations
+            .iter()
+            .map(|eval| eval.exit_family.as_str())
+            .collect();
+        assert!(distinct_exits.len() >= 3);
     }
 }

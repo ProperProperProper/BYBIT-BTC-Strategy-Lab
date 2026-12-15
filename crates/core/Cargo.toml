@@ -1,6 +1,6 @@
 [package]
 name = "tr-core"
-description = "Core market types, timeframes, indicators and sample data for Terminal"
+description = "Core market types, timeframes, indicators, and sample data for Bybit BTCUSDT Strategy Lab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

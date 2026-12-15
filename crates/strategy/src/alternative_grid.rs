@@ -22,10 +22,10 @@ pub const ALT_GRID_VOL_FACTOR_BOUNDS: (f64, f64) = (0.25, 4.0);
 pub const ALT_GRID_ENTRY_LOOKBACK_BOUNDS: (usize, usize) = (4, 96);
 pub const ALT_GRID_CONFIRMATION_BOUNDS: (usize, usize) = (1, 8);
 pub const ALT_GRID_HOLD_BARS_BOUNDS: (usize, usize) = (1, 2_880);
-/// Production and promotable candidates are strictly single-entry. JEPA
-/// covers complementary scenarios by researching separate candidates; it must
-/// never combine them into a multi-entry execution stack.
-pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (1, 1);
+/// Production and promotable candidates are strictly multi-entry stacks
+/// (`3..=6` distinct strategies spanning at least 2 regime scenarios) to
+/// ensure coverage across BTC 35-minute market regimes.
+pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (3, 6);
 pub const ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS: (usize, usize) = (4, 64);
 /// Mandatory safety-exit EMA search space. These are candidate-owned fields,
 /// independent of whichever entry families happen to be selected.
@@ -333,8 +333,14 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
         },
     ];
     let safety_emas = [(2, 8), (3, 10), (5, 12), (7, 14)];
+    let entry_stacks = [
+        vec![entries[0], entries[1], entries[2]],
+        vec![entries[0], entries[3], entries[2]],
+        vec![entries[0], entries[1], entries[3]],
+        vec![entries[1], entries[2], entries[3]],
+    ];
     let mut candidates = Vec::with_capacity(
-        entries.len()
+        entry_stacks.len()
             * constructions.len()
             * 2
             * 2
@@ -342,7 +348,7 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
             * exits.len()
             * safety_emas.len(),
     );
-    for entry in entries.iter().copied() {
+    for entry_stack in &entry_stacks {
         for construction in constructions {
             for levels in [2, 3] {
                 for sizing in [TrancheSizing::EqualQuantity, TrancheSizing::EqualDollar] {
@@ -353,7 +359,7 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
                                     allocation: None,
                                     safety_ema_fast,
                                     safety_ema_slow,
-                                    entries: vec![entry],
+                                    entries: entry_stack.clone(),
                                     construction,
                                     levels,
                                     sizing,
@@ -413,10 +419,22 @@ impl Default for AlternativeGridParams {
             allocation: None,
             safety_ema_fast: 5,
             safety_ema_slow: 12,
-            entries: vec![AlternativeEntry::Breakout {
-                lookback: 24,
-                buffer_pct: 0.001,
-            }],
+            entries: vec![
+                AlternativeEntry::Breakout {
+                    lookback: 24,
+                    buffer_pct: 0.001,
+                },
+                AlternativeEntry::EmaSlope {
+                    ema_period: 21,
+                    slope_bars: 4,
+                    min_slope_pct: 0.001,
+                },
+                AlternativeEntry::VolatilityExpansion {
+                    atr_period: 14,
+                    min_range_atr: 1.5,
+                    min_close_change_pct: 0.001,
+                },
+            ],
             construction: GridConstruction::Percentage { spacing_pct: 0.006 },
             levels: 4,
             sizing: TrancheSizing::EqualQuantity,
@@ -476,9 +494,9 @@ impl AlternativeGridParams {
         Ok(self.clone())
     }
 
-    /// Validate a newly generated or active/promotable candidate. JEPA
-    /// researches complementary scenario families as separate candidates, but
-    /// every executable candidate has exactly one entry family. EMA/SMA-cross
+    /// Validate a newly generated or active/promotable candidate. Every
+    /// promotable candidate must be a multi-entry stack (`3..=6` distinct
+    /// entries spanning at least 2 distinct regime scenarios). EMA/SMA-cross
     /// entries are legacy-readable only; EMA cross-down remains exit-only.
     pub fn validate_for_promotion(&self) -> Result<Self, String> {
         self.validate()?;
@@ -508,9 +526,10 @@ impl AlternativeGridParams {
             };
             scenarios.insert(scenario);
         }
-        if scenarios.len() != 1 {
+        if scenarios.len() < 2 {
             return Err(
-                "promotable candidates must contain exactly one executable scenario".into(),
+                "promotable multi-entry stack must cover at least 2 distinct regime scenarios"
+                    .into(),
             );
         }
         Ok(self.clone())
@@ -841,6 +860,13 @@ fn run_alternative_grid_replay_range(
     {
         return Err("capital and allocation must be finite and allocation must be in [0,1]".into());
     }
+    if !slippage_bps.is_finite()
+        || slippage_bps < 0.0
+        || !commission.is_finite()
+        || commission < 0.0
+    {
+        return Err("slippage_bps and commission must be finite and non-negative".into());
+    }
     let allocation = params.allocation.unwrap_or(allocation);
     if candles.windows(2).any(|pair| pair[1].ts <= pair[0].ts) {
         return Err("candles must be strictly chronological".into());
@@ -933,12 +959,8 @@ fn run_alternative_grid_replay_range(
         } => Some(atrs_for(candles, atr_period)),
         _ => None,
     });
-    let slip = slippage_bps.max(0.0) / 10_000.0;
-    let fee_rate = if commission > 0.0 {
-        commission
-    } else {
-        tr_data::TAKER_FEE_RATE
-    };
+    let slip = slippage_bps / 10_000.0;
+    let fee_rate = commission;
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
     let mut cash = capital;
     let mut position: Option<OpenPosition> = None;
@@ -1112,10 +1134,16 @@ fn run_alternative_grid_replay_range(
                     });
                 } else if open.next_sl == 0 {
                     open.next_sl = 1;
-                    pending = Some(PendingAction::Partial {
-                        start: 0,
-                        count: 1,
-                        stop: true,
+                    pending = Some(if open.next_sl >= params.levels {
+                        PendingAction::Full {
+                            reason: "STOP_LOSS",
+                        }
+                    } else {
+                        PendingAction::Partial {
+                            start: 0,
+                            count: 1,
+                            stop: true,
+                        }
                     });
                 }
             } else if pending.is_none()
@@ -1137,10 +1165,16 @@ fn run_alternative_grid_replay_range(
                     }
                     CrossDownOverride::FirstStopTranche if open.next_sl == 0 => {
                         open.next_sl = 1;
-                        pending = Some(PendingAction::Partial {
-                            start: 0,
-                            count: 1,
-                            stop: true,
+                        pending = Some(if open.next_sl >= params.levels {
+                            PendingAction::Full {
+                                reason: "STOP_LOSS",
+                            }
+                        } else {
+                            PendingAction::Partial {
+                                start: 0,
+                                count: 1,
+                                stop: true,
+                            }
                         });
                     }
                     _ => {}
@@ -1257,6 +1291,8 @@ fn run_alternative_grid_replay_range(
         },
         profit_factor: if gross_loss > 0.0 {
             gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            99.9
         } else {
             0.0
         },
@@ -1320,7 +1356,11 @@ fn execute_pending(
                 strategy_snapshot: crate::model::TradeStrategySnapshot {
                     symbol: symbol.to_string(),
                     interval: 35,
-                    params: crate::model::StrategyParams::default(),
+                    params: crate::model::StrategyParams {
+                        entry_ema_fast: params.safety_ema_fast,
+                        entry_ema_slow: params.safety_ema_slow,
+                        ..Default::default()
+                    },
                     target_cap_pct: 0.0,
                     stop_cap_pct: 0.0,
                     signal_time: Some(signal_time),
@@ -1351,10 +1391,13 @@ fn execute_pending(
         }
         PendingAction::Partial { start, count, stop } => {
             if let Some(open) = position.as_mut() {
-                let qty = (start..start + count)
+                let mut qty = (start..start + count)
                     .map(|index| tranche_qty(params.sizing, open, index, stop))
                     .sum::<f64>()
                     .min(open.qty);
+                if open.qty - qty < tr_data::EXECUTION_QTY_STEP {
+                    qty = open.qty;
+                }
                 if qty > 0.0 {
                     let trigger_price = if stop {
                         open.sl_levels[start + count - 1]
@@ -1381,6 +1424,12 @@ fn execute_pending(
                         slip,
                     );
                 }
+            }
+            if position
+                .as_ref()
+                .is_some_and(|open| open.qty <= 0.0 || open.qty < tr_data::EXECUTION_QTY_STEP)
+            {
+                *position = None;
             }
         }
         PendingAction::Full { reason } => {
@@ -2079,7 +2128,9 @@ mod tests {
         };
         assert!(multi.validate().is_ok());
         assert!(multi.validate_for_promotion().is_err());
-        assert!(parsed.validate_for_promotion().is_ok());
+        assert!(parsed.validate().is_ok());
+        assert!(parsed.validate_for_promotion().is_err());
+        assert!(AlternativeGridParams::default().validate_for_promotion().is_ok());
     }
 
     #[test]
@@ -2163,10 +2214,15 @@ mod tests {
                 .iter()
                 .all(|entry| !matches!(entry, AlternativeEntry::EmaCross { .. }))
         }));
-        assert!(candidates.iter().any(|candidate| matches!(
-            candidate.entries.as_slice(),
-            [AlternativeEntry::Breakout { .. }]
-        )));
+        assert!(candidates.iter().all(|candidate| {
+            (3..=6).contains(&candidate.entries.len())
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, AlternativeEntry::Breakout { .. }))
+        }));
     }
 
     #[test]
@@ -2902,6 +2958,187 @@ mod tests {
         assert_eq!(
             decoded.strategy_snapshot.unwrap().signal_time,
             Some(signal_time)
+        );
+    }
+
+    #[test]
+    fn levels_one_cross_down_and_first_stop_tranche_emit_full_exit() {
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 103.5, 101.0, 99.0, 98.0, 97.0,
+        ]);
+
+        let mut cross_down_params = base();
+        cross_down_params.levels = 1;
+        cross_down_params.exits = canonical_exit_stack(&[GridExitFamily::CrossDownFull {
+            min_profit_pct: 5.0,
+        }]);
+        let cross_down_result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            cross_down_params,
+            10_000.0,
+            0.5,
+            0.0,
+            0.00055,
+        )
+        .unwrap();
+        assert!(!cross_down_result.trades.is_empty());
+
+        let mut ratchet_params = base();
+        ratchet_params.levels = 1;
+        ratchet_params.exits = canonical_exit_stack(&[GridExitFamily::Ratchet {
+            mode: RatchetMode::Percentage,
+            atr_period: 4,
+            activation_pct: 0.002,
+            step: 0.001,
+            offset: 0.001,
+            cross_down_override: CrossDownOverride::FirstStopTranche,
+        }]);
+        let ratchet_result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            ratchet_params,
+            10_000.0,
+            0.5,
+            0.0,
+            0.00055,
+        )
+        .unwrap();
+        assert!(!ratchet_result.trades.is_empty());
+    }
+
+    #[test]
+    fn partial_exit_clears_position_when_remaining_qty_below_step() {
+        let params = base();
+        let mut cash = 10_000.0;
+        let mut position = Some(OpenPosition {
+            entry_ts: 0,
+            strategy_snapshot: test_snapshot(0),
+            entry_price: 100.0,
+            initial_qty: 1.0005,
+            qty: 0.3335,
+            entry_fee: 0.0,
+            tp_levels: vec![101.0, 102.0, 103.0],
+            sl_levels: vec![99.0, 98.0, 97.0],
+            next_tp: 2,
+            next_sl: 0,
+            peak_close: 102.0,
+            hold_bars: 1,
+            ratchet_stop: None,
+        });
+        let mut engine = PaperOrderEngine::default();
+        let mut trades = Vec::new();
+        let mut events = Vec::new();
+
+        execute_pending(
+            PendingAction::Partial {
+                start: 0,
+                count: 1,
+                stop: false,
+            },
+            101.0,
+            2_100,
+            "BTCUSDT",
+            params,
+            0.5,
+            0.0,
+            0.0,
+            tr_data::ISOLATED_LEVERAGE as f64,
+            &mut cash,
+            &mut position,
+            &mut engine,
+            &mut trades,
+            &mut events,
+        );
+
+        assert!(
+            position.is_none(),
+            "position with dust remainder below EXECUTION_QTY_STEP should be cleared"
+        );
+        assert_eq!(trades.len(), 1);
+        assert!((trades[0].qty - 0.3335).abs() < 1e-12);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, AlternativeGridEventKind::FullExit);
+        assert_eq!(events[0].position_qty, 0.0);
+        assert_eq!(events[0].position_entry_price, None);
+        let expected_released = 0.3335 * 100.0 / tr_data::ISOLATED_LEVERAGE as f64;
+        let expected_gross = (101.0 - 100.0) * 0.3335;
+        assert!((cash - (10_000.0 + expected_released + expected_gross)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn entry_snapshot_copies_safety_emas_and_all_win_profit_factor_is_99_9() {
+        let mut params = base();
+        params.safety_ema_fast = 4;
+        params.safety_ema_slow = 11;
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 105.0, 107.0, 109.0, 111.0, 113.0, 115.0,
+        ]);
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            params,
+            10_000.0,
+            0.5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert!(!result.trades.is_empty());
+        assert!(result.trades.iter().all(|t| t.net_pnl > 0.0));
+        assert_eq!(result.profit_factor, 99.9);
+        let snap = result.trades[0].strategy_snapshot.as_ref().unwrap();
+        assert_eq!(snap.params.entry_ema_fast, 4);
+        assert_eq!(snap.params.entry_ema_slow, 11);
+    }
+
+    #[test]
+    fn explicit_zero_commission_is_respected_and_negative_is_rejected() {
+        let source = bars(&[
+            100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
+        ]);
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            35,
+            &source,
+            base(),
+            10_000.0,
+            0.5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert!(!result.trades.is_empty());
+        assert!(result.trades.iter().all(|trade| trade.costs == 0.0));
+
+        assert!(
+            run_alternative_grid_backtest(
+                "BTCUSDT",
+                35,
+                &source,
+                base(),
+                10_000.0,
+                0.5,
+                0.0,
+                -0.001,
+            )
+            .is_err()
+        );
+        assert!(
+            run_alternative_grid_backtest(
+                "BTCUSDT",
+                35,
+                &source,
+                base(),
+                10_000.0,
+                0.5,
+                -1.0,
+                0.0,
+            )
+            .is_err()
         );
     }
 }

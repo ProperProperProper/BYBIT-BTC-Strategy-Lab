@@ -3,6 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use tracing::error;
 
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
 /// Validates that an address or host resolves STRICTLY to a loopback address (127.0.0.1, ::1, localhost)
 /// and does NOT use prohibited protocols (SSH, FTP, SMTP/email, Telnet, etc.).
 pub fn validate_loopback_only(addr_str: &str) -> Result<()> {
@@ -87,8 +96,13 @@ pub fn validate_loopback_only(addr_str: &str) -> Result<()> {
         return Ok(());
     }
 
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if ip.is_loopback() {
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        if is_loopback_ip(ip) {
             return Ok(());
         } else {
             let msg = format!("⚠️ SECURITY ALERT: Non-loopback IP {ip} blocked in '{addr_str}'.");
@@ -110,8 +124,17 @@ pub fn validate_loopback_only(addr_str: &str) -> Result<()> {
         }
     };
 
+    if addrs.is_empty() {
+        let msg = format!(
+            "⚠️ SECURITY ALERT: Host resolution returned no addresses for '{host}'. Blocked as potential unauthorized destination."
+        );
+        eprintln!("{msg}");
+        error!("{msg}");
+        bail!(msg);
+    }
+
     for sa in addrs {
-        if !sa.ip().is_loopback() {
+        if !is_loopback_ip(sa.ip()) {
             let msg = format!(
                 "⚠️ SECURITY ALERT: External host '{host}' resolved to non-loopback IP {}. Connection blocked by security firewall.",
                 sa.ip()
@@ -172,7 +195,7 @@ pub struct PaperOrder {
     pub update_timestamp: i64,
 }
 
-/// US-QFEX trading environment: Simulation (Paper) vs Real (Live).
+/// Bybit trading environment: Simulation (Paper) vs Real (Live).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TradeEnv {
     #[default]
@@ -183,8 +206,31 @@ pub enum TradeEnv {
 impl TradeEnv {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Simulate => "QFEX Paper Trading (Simulation)",
-            Self::Real => "QFEX Live Trading",
+            Self::Simulate => "Bybit Paper Trading (Simulation)",
+            Self::Real => "Bybit Live Trading",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_loopback_handles_ipv6_and_ipv4_mapped_literals() {
+        assert!(validate_loopback_only("http://127.0.0.1:8080").is_ok());
+        assert!(validate_loopback_only("http://[::1]:8080").is_ok());
+        assert!(validate_loopback_only("http://[::ffff:127.0.0.1]:8080").is_ok());
+        assert!(validate_loopback_only("http://[::ffff:8.8.8.8]:8080").is_err());
+        assert!(validate_loopback_only("http://[2001:4860:4860::8888]:8080").is_err());
+    }
+
+    #[test]
+    fn trade_env_labels_use_bybit_branding() {
+        assert_eq!(
+            TradeEnv::Simulate.label(),
+            "Bybit Paper Trading (Simulation)"
+        );
+        assert_eq!(TradeEnv::Real.label(), "Bybit Live Trading");
     }
 }

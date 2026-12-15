@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fs;
 
 use tr_core::Timeframe;
-use tr_data::{BACKTEST_SLIPPAGE_BPS, BarCache, runtime_dir};
+use tr_data::{BACKTEST_SLIPPAGE_BPS, BarCache, PRODUCTION_STRATEGY_INTERVAL_MINUTES, TAKER_FEE_RATE, runtime_dir};
 use tr_strategy::{
     bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
     exact_trailing_five_day_35m,
@@ -19,13 +19,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let candidates = bounded_alternative_grid_candidates();
     let mut evaluations = evaluate_alternative_grid_candidates(
         "BTCUSDT",
-        4,
+        PRODUCTION_STRATEGY_INTERVAL_MINUTES,
         &candles,
         &candidates,
         10_000.0,
         0.95,
         BACKTEST_SLIPPAGE_BPS,
-        0.0,
+        TAKER_FEE_RATE,
     )?;
     let report_dir = tr_data::runtime_dir().join("research");
     fs::create_dir_all(&report_dir)?;

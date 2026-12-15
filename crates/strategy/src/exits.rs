@@ -15,11 +15,11 @@ pub struct PaperOrderEngine {
 
 impl PaperOrderEngine {
     pub fn place_long(&mut self, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
-        self.place_signed(TradeDirection::Long, symbol, entry, qty, atr, ts);
+        self.place_signed(TradeDirection::Long, symbol, entry, qty, atr, None, ts);
     }
 
     pub fn place_short(&mut self, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
-        self.place_signed(TradeDirection::Short, symbol, entry, qty, atr, ts);
+        self.place_signed(TradeDirection::Short, symbol, entry, qty, atr, None, ts);
     }
 
     /// Places a long bracket whose first protective levels are supplied by a
@@ -111,6 +111,7 @@ impl PaperOrderEngine {
         entry: f64,
         qty: f64,
         atr: f64,
+        take_profit_pct: Option<f64>,
         ts: i64,
     ) {
         let tick = |p: f64| (p / TICK_SIZE).round() * TICK_SIZE;
@@ -120,6 +121,20 @@ impl PaperOrderEngine {
         // The canonical bracket is always all-in/all-out. Quantity thresholds
         // only validate exchange lot sizing; they never create a runner leg.
         let tp_qty = (qty / QTY_STEP).floor() * QTY_STEP;
+        let stop = tick(match direction {
+            TradeDirection::Long => entry - 1.5 * atr,
+            TradeDirection::Short => entry + 1.5 * atr,
+        });
+        let target = tick(match take_profit_pct {
+            Some(pct) if pct.is_finite() && pct > 0.0 => match direction {
+                TradeDirection::Long => entry * (1.0 + pct),
+                TradeDirection::Short => entry * (1.0 - pct),
+            },
+            _ => match direction {
+                TradeDirection::Long => entry + 1.5 * atr,
+                TradeDirection::Short => entry - 1.5 * atr,
+            },
+        });
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -127,10 +142,7 @@ impl PaperOrderEngine {
                 kind: PaperOrderKind::StopMarket,
                 qty,
                 remaining_qty: qty,
-                trigger_or_limit_price: tick(match direction {
-                    TradeDirection::Long => entry - 1.5 * atr,
-                    TradeDirection::Short => entry + 1.5 * atr,
-                }),
+                trigger_or_limit_price: stop,
                 post_only: false,
                 reduce_only: true,
                 status: PaperOrderStatus::Open,
@@ -143,10 +155,7 @@ impl PaperOrderEngine {
                 kind: PaperOrderKind::Tp1Limit,
                 qty: tp_qty,
                 remaining_qty: tp_qty,
-                trigger_or_limit_price: tick(match direction {
-                    TradeDirection::Long => entry + 1.5 * atr,
-                    TradeDirection::Short => entry - 1.5 * atr,
-                }),
+                trigger_or_limit_price: target,
                 // TP1 is a marketable protective exit in the shared execution
                 // model. It must receive taker fees and adverse impact in both
                 // paper and replay; a maker flag would invalidate parity.
@@ -157,14 +166,6 @@ impl PaperOrderEngine {
                 updated_at: ts,
             },
         ];
-        let stop = tick(match direction {
-            TradeDirection::Long => entry - 1.5 * atr,
-            TradeDirection::Short => entry + 1.5 * atr,
-        });
-        let target = tick(match direction {
-            TradeDirection::Long => entry + 1.5 * atr,
-            TradeDirection::Short => entry - 1.5 * atr,
-        });
         self.event(&stop_id, "PLACED_STOP_MARKET", qty, stop, ts);
         self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, target, ts);
     }
@@ -197,10 +198,9 @@ impl PaperOrderEngine {
                 filled_id = Some(order.order_id.clone());
             }
         }
-        if let Some(id) = filled_id {
-            if filled_qty <= 0.0 {
-                return;
-            }
+        if let Some(id) = filled_id
+            && filled_qty > 0.0
+        {
             self.event(&id, "FILLED_TP1", filled_qty, price, ts);
         }
         // A target fill closes the complete position and cancels its OCO stop.
@@ -344,7 +344,13 @@ fn stable_reason(reason: Option<&str>) -> &'static str {
 /// inputs are from the entry snapshot, the current quote, a completed-candle
 /// grid, and the latest completed-candle TECHNICAL forecast.
 pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitAction {
-    if input.qty <= 0.0 || input.entry_price <= 0.0 || input.current_price <= 0.0 {
+    if !input.qty.is_finite()
+        || !input.entry_price.is_finite()
+        || !input.current_price.is_finite()
+        || input.qty <= 0.0
+        || input.entry_price <= 0.0
+        || input.current_price <= 0.0
+    {
         return AdaptiveExitAction::Hold;
     }
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
@@ -422,12 +428,40 @@ pub fn exit_fill_accounting(
     exit_fee: f64,
     leverage: f64,
 ) -> (f64, f64, f64, f64, f64) {
+    exit_fill_accounting_signed(
+        TradeDirection::Long,
+        entry_price,
+        exit_price,
+        qty,
+        initial_qty,
+        total_entry_fee,
+        exit_fee,
+        leverage,
+    )
+}
+
+/// Direction-aware counterpart to [`exit_fill_accounting`]. Shorts earn
+/// `(entry_price - exit_price) * qty`.
+#[allow(clippy::too_many_arguments)]
+pub fn exit_fill_accounting_signed(
+    direction: TradeDirection,
+    entry_price: f64,
+    exit_price: f64,
+    qty: f64,
+    initial_qty: f64,
+    total_entry_fee: f64,
+    exit_fee: f64,
+    leverage: f64,
+) -> (f64, f64, f64, f64, f64) {
     let entry_fee = if initial_qty > 0.0 {
         total_entry_fee * (qty / initial_qty).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let gross = (exit_price - entry_price) * qty;
+    let gross = match direction {
+        TradeDirection::Long => (exit_price - entry_price) * qty,
+        TradeDirection::Short => (entry_price - exit_price) * qty,
+    };
     let costs = entry_fee + exit_fee;
     let net = gross - costs;
     let released_margin = entry_price * qty / leverage.max(1.0);
@@ -482,27 +516,43 @@ impl RiskTracker {
 
     /// Evaluates executable intrabar risk exits without consuming a signal bar.
     pub fn evaluate_intrabar_exit(&mut self, current_price: f64) -> Option<&'static str> {
-        if self.qty <= 0.0 || self.entry_price <= 0.0 || current_price <= 0.0 {
+        if !self.qty.is_finite()
+            || !self.entry_price.is_finite()
+            || !current_price.is_finite()
+            || !self.entry_atr.is_finite()
+            || self.qty <= 0.0
+            || self.entry_price <= 0.0
+            || current_price <= 0.0
+        {
             return None;
         }
 
-        let stop = match self.direction {
-            TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
-            TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
-        };
-        if (self.direction == TradeDirection::Long && current_price <= stop)
-            || (self.direction == TradeDirection::Short && current_price >= stop)
-        {
-            return Some("STOP_LOSS");
+        if self.params.stop_loss_pct.is_finite() && self.entry_atr > 0.0 {
+            let stop = match self.direction {
+                TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
+                TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
+            };
+            if (self.direction == TradeDirection::Long && current_price <= stop)
+                || (self.direction == TradeDirection::Short && current_price >= stop)
+            {
+                return Some("STOP_LOSS");
+            }
         }
 
-        if self.params.take_profit_pct > 0.0
-            && ((self.direction == TradeDirection::Long
-                && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr))
-                || (self.direction == TradeDirection::Short
-                    && current_price <= round_tick(self.entry_price - 1.5 * self.entry_atr)))
-        {
-            return Some("TAKE_PROFIT");
+        if self.params.take_profit_pct.is_finite() && self.params.take_profit_pct > 0.0 {
+            let target = match self.direction {
+                TradeDirection::Long => {
+                    round_tick(self.entry_price * (1.0 + self.params.take_profit_pct))
+                }
+                TradeDirection::Short => {
+                    round_tick(self.entry_price * (1.0 - self.params.take_profit_pct))
+                }
+            };
+            if (self.direction == TradeDirection::Long && current_price >= target)
+                || (self.direction == TradeDirection::Short && current_price <= target)
+            {
+                return Some("TAKE_PROFIT");
+            }
         }
 
         None
@@ -529,8 +579,12 @@ impl RiskTracker {
                 TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
             },
             "TAKE_PROFIT" => match self.direction {
-                TradeDirection::Long => round_tick(self.entry_price + 1.5 * self.entry_atr),
-                TradeDirection::Short => round_tick(self.entry_price - 1.5 * self.entry_atr),
+                TradeDirection::Long => {
+                    round_tick(self.entry_price * (1.0 + self.params.take_profit_pct))
+                }
+                TradeDirection::Short => {
+                    round_tick(self.entry_price * (1.0 - self.params.take_profit_pct))
+                }
             },
             _ => trigger_price,
         }
@@ -554,7 +608,7 @@ mod tests {
         assert_eq!(short.evaluate_intrabar_exit(102.0), Some("STOP_LOSS"));
         let mut short =
             RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
-        assert_eq!(short.evaluate_intrabar_exit(98.0), Some("TAKE_PROFIT"));
+        assert_eq!(short.evaluate_intrabar_exit(97.0), Some("TAKE_PROFIT"));
     }
 
     #[test]
@@ -715,8 +769,8 @@ mod tests {
     #[test]
     fn intrabar_exit_fill_uses_trigger_not_later_candle_close() {
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
-        assert_eq!(tracker.evaluate_intrabar_exit(102.0), Some("TAKE_PROFIT"));
-        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 102.0), 102.0);
+        assert_eq!(tracker.evaluate_intrabar_exit(103.0), Some("TAKE_PROFIT"));
+        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 103.0), 103.0);
     }
 
     #[test]
@@ -748,5 +802,72 @@ mod tests {
         assert!((costs - 0.6).abs() < 1e-9);
         assert!((net - 1.4).abs() < 1e-9);
         assert!((margin - 100.0 * 0.4 / 11.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn asymmetric_take_profit_uses_take_profit_pct_not_stop_loss_pct() {
+        let params = StrategyParams {
+            stop_loss_pct: 0.01,
+            take_profit_pct: 0.05,
+            ..Default::default()
+        };
+        let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params.clone());
+        // 101.0 would have triggered TP if it wrongly reused stop_loss_pct (1%).
+        assert_eq!(long.evaluate_intrabar_exit(101.0), None);
+        assert_eq!(long.evaluate_intrabar_exit(104.9), None);
+        assert_eq!(long.evaluate_intrabar_exit(105.0), Some("TAKE_PROFIT"));
+        assert_eq!(long.executable_exit_price("TAKE_PROFIT", 105.5), 105.0);
+
+        let mut short = RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, params.clone());
+        assert_eq!(short.evaluate_intrabar_exit(99.0), None);
+        assert_eq!(short.evaluate_intrabar_exit(95.1), None);
+        assert_eq!(short.evaluate_intrabar_exit(95.0), Some("TAKE_PROFIT"));
+        assert_eq!(short.executable_exit_price("TAKE_PROFIT", 94.5), 95.0);
+
+        let mut engine = PaperOrderEngine::default();
+        engine.place_signed(
+            TradeDirection::Short,
+            "BTCUSDT",
+            100.0,
+            0.010,
+            long.entry_atr,
+            Some(params.take_profit_pct),
+            1,
+        );
+        assert_eq!(engine.orders[0].trigger_or_limit_price, 101.0);
+        assert_eq!(engine.orders[1].trigger_or_limit_price, 95.0);
+    }
+
+    #[test]
+    fn fill_tp1_signed_cancels_oco_stop_even_when_tp1_remaining_qty_is_zero() {
+        use crate::model::{PaperOrderKind, PaperOrderStatus};
+
+        let mut engine = PaperOrderEngine::default();
+        engine.place_long("BTCUSDT", 100.0, 1.0, 1.0, 1);
+        for order in &mut engine.orders {
+            if matches!(order.kind, PaperOrderKind::Tp1Limit) {
+                order.remaining_qty = 0.0;
+            }
+        }
+        let events_before = engine.events.len();
+
+        engine.fill_tp1_signed(TradeDirection::Long, 1.0, 103.0, 100.0, 2);
+
+        let new_events = &engine.events[events_before..];
+        assert!(
+            !new_events.iter().any(|e| e.event == "FILLED_TP1"),
+            "zero-qty TP1 should not emit FILLED_TP1"
+        );
+        assert!(
+            new_events.iter().any(|e| e.event == "CANCELLED_STOP_OCO"),
+            "OCO StopMarket must still be cancelled when TP1 filled_qty <= 0.0"
+        );
+        let stop = engine
+            .orders
+            .iter()
+            .find(|o| matches!(o.kind, PaperOrderKind::StopMarket))
+            .expect("stop order present");
+        assert!(matches!(stop.status, PaperOrderStatus::Cancelled));
+        assert_eq!(stop.remaining_qty, 0.0);
     }
 }

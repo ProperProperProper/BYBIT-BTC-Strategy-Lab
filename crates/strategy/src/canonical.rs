@@ -111,31 +111,24 @@ pub fn replay(
     if !commission.is_finite() || commission < 0.0 {
         return Err("canonical replay requires finite non-negative commission".into());
     }
-    if candles.windows(2).any(|window| {
-        window[1].ts <= window[0].ts
-            || window[1].ts - window[0].ts != 35 * 60
-            || !window.iter().all(|bar| {
-                bar.open.is_finite()
-                    && bar.high.is_finite()
-                    && bar.low.is_finite()
-                    && bar.close.is_finite()
-                    && bar.volume.is_finite()
-                    && bar.open > 0.0
-                    && bar.high >= bar.open.max(bar.close).max(bar.low)
-                    && bar.low <= bar.open.min(bar.close).min(bar.high)
-                    && bar.volume >= 0.0
-            })
-    }) || candles.last().is_some_and(|bar| {
-        !bar.open.is_finite()
-            || !bar.high.is_finite()
-            || !bar.low.is_finite()
-            || !bar.close.is_finite()
-            || !bar.volume.is_finite()
-            || bar.open <= 0.0
-            || bar.high < bar.open.max(bar.close).max(bar.low)
-            || bar.low > bar.open.min(bar.close).min(bar.high)
-            || bar.volume < 0.0
-    }) {
+    let valid_bar = |bar: &Bar| {
+        bar.open.is_finite()
+            && bar.high.is_finite()
+            && bar.low.is_finite()
+            && bar.close.is_finite()
+            && bar.volume.is_finite()
+            && bar.open > 0.0
+            && bar.low > 0.0
+            && bar.close > 0.0
+            && bar.high >= bar.open.max(bar.close).max(bar.low)
+            && bar.low <= bar.open.min(bar.close).min(bar.high)
+            && bar.volume >= 0.0
+    };
+    if candles
+        .windows(2)
+        .any(|window| window[1].ts <= window[0].ts || window[1].ts - window[0].ts != 35 * 60)
+        || !candles.iter().all(valid_bar)
+    {
         return Err(
             "canonical replay requires valid chronological completed 35-minute candles".into(),
         );
@@ -146,7 +139,7 @@ pub fn replay(
     {
         return Err("canonical replay received an invalid score range".into());
     }
-    if candles.len() > SOURCE_ONE_MINUTE_BARS * 2 {
+    if candles.len() > (WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY_FIVE_MINUTE_BARS) * 2 {
         return Err("canonical replay received unbounded history".into());
     }
     let score_start = range

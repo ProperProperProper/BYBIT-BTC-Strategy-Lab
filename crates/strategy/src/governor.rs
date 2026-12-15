@@ -2,7 +2,10 @@
 //! Resource and cooldown management for the BTC strategy runtime.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+static QOS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuTopology {
@@ -80,14 +83,20 @@ pub fn detect_cpu_topology() -> CpuTopology {
                 .unwrap_or(8)
         };
 
+        let resolved_e_cores = if e_cores > 0 {
+            e_cores
+        } else {
+            total_cores.saturating_sub(4).max(2).min(total_cores)
+        };
+        let resolved_p_cores = if p_cores > 0 {
+            p_cores
+        } else {
+            total_cores.saturating_sub(resolved_e_cores)
+        };
         CpuTopology {
             chip_name,
-            e_cores: if e_cores > 0 {
-                e_cores
-            } else {
-                total_cores.saturating_sub(4).max(2)
-            },
-            p_cores: if p_cores > 0 { p_cores } else { 4 },
+            e_cores: resolved_e_cores,
+            p_cores: resolved_p_cores,
             total_cores,
             is_apple_silicon: is_apple,
         }
@@ -155,19 +164,23 @@ pub fn check_thermal_status() -> (ThermalStatus, Option<f64>) {
 /// Applies Darwin Background QoS to current thread, instructing macOS kernel
 /// to schedule execution strictly onto Efficiency (E-cores), keeping Performance (P-cores) cold.
 pub fn apply_cooling_qos() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    let applied = {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+            }
+            // QOS_CLASS_BACKGROUND = 0x09; QOS_CLASS_UTILITY = 0x11
+            const QOS_CLASS_BACKGROUND: u32 = 0x09;
+            unsafe { pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0 }
         }
-        // QOS_CLASS_BACKGROUND = 0x09; QOS_CLASS_UTILITY = 0x11
-        const QOS_CLASS_BACKGROUND: u32 = 0x09;
-        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0 }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    };
+    QOS_ACTIVE.store(applied, Ordering::Relaxed);
+    applied
 }
 
 pub fn get_governor_state() -> GovernorState {
@@ -198,12 +211,25 @@ pub fn get_governor_state() -> GovernorState {
         load_1m
     );
 
+    let qos_active = QOS_ACTIVE.load(Ordering::Relaxed);
+    build_governor_state(topology, thermal_status, speed_limit, load_1m, status_text, qos_active)
+}
+
+fn build_governor_state(
+    topology: CpuTopology,
+    thermal_status: ThermalStatus,
+    cpu_speed_limit: Option<f64>,
+    load_1m: f64,
+    status_text: String,
+    qos_active: bool,
+) -> GovernorState {
+    let e_core_pinned = qos_active && topology.e_cores > 0;
     GovernorState {
         topology,
         thermal_status,
-        cpu_speed_limit: speed_limit,
-        qos_active: true,
-        e_core_pinned: true,
+        cpu_speed_limit,
+        qos_active,
+        e_core_pinned,
         load_1m,
         status_text,
     }
@@ -222,5 +248,43 @@ pub fn pace_for_cooling(thermal: ThermalStatus) {
         ThermalStatus::Hot | ThermalStatus::Throttled => {
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topology_cores_are_bounded_by_total() {
+        let topology = detect_cpu_topology();
+        assert!(topology.total_cores >= 1);
+        assert!(topology.p_cores <= topology.total_cores.saturating_sub(topology.e_cores));
+    }
+
+    #[test]
+    fn governor_state_reflects_qos_activation() {
+        let topology = detect_cpu_topology();
+        let before = build_governor_state(
+            topology.clone(),
+            ThermalStatus::Nominal,
+            None,
+            0.0,
+            "ok".into(),
+            false,
+        );
+        assert!(!before.qos_active);
+        assert!(!before.e_core_pinned);
+
+        let after = build_governor_state(
+            topology,
+            ThermalStatus::Nominal,
+            None,
+            0.0,
+            "ok".into(),
+            true,
+        );
+        assert!(after.qos_active);
+        assert_eq!(after.e_core_pinned, after.topology.e_cores > 0);
     }
 }

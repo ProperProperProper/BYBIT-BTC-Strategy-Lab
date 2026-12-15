@@ -7,7 +7,7 @@
 //! are live, comes from the Terminal server at run time, so a row here never makes a perp
 //! appear by itself.
 //!
-//! A row needs all of these (docs/architecture/server.md §7.3):
+//! A row needs all of these:
 //! - the venue's own docs say the perp references the underlying the app key means;
 //! - the perp is live (not `isDelisted`) on Hyperliquid;
 //! - the `xyz` dex, unless xyz has no market on that underlying and another dex's match is

@@ -57,53 +57,37 @@ pub fn is_session_trading_day(date: NaiveDate) -> bool {
 
 /// Returns the previous valid weekday trading day before `date`.
 pub fn prev_session_trading_day(mut date: NaiveDate) -> NaiveDate {
-    loop {
-        date -= chrono::Duration::days(1);
+    while let Some(prev) = date.pred_opt() {
+        date = prev;
         if is_session_trading_day(date) {
             return date;
         }
     }
+    date
+}
+
+/// Computes Gregorian Easter Sunday using the Meeus/Jones/Butcher algorithm.
+fn easter_sunday(year: i32) -> Option<NaiveDate> {
+    let a = year.rem_euclid(19);
+    let b = year.div_euclid(100);
+    let c = year.rem_euclid(100);
+    let d = b.div_euclid(4);
+    let e = b.rem_euclid(4);
+    let f = (b + 8).div_euclid(25);
+    let g = (b - f + 1).div_euclid(3);
+    let h = (19 * a + b - d - g + 15).rem_euclid(30);
+    let i = c.div_euclid(4);
+    let k = c.rem_euclid(4);
+    let l = (32 + 2 * e + 2 * i - h - k).rem_euclid(7);
+    let m = (a + 11 * h + 22 * l).div_euclid(451);
+    let month = (h + l - 7 * m + 114).div_euclid(31) as u32;
+    let day = ((h + l - 7 * m + 114).rem_euclid(31) + 1) as u32;
+    NaiveDate::from_ymd_opt(year, month, day)
 }
 
 /// Official session public holidays.
 pub fn is_session_holiday(date: NaiveDate) -> bool {
-    let (year, month, day) = (date.year(), date.month(), date.day());
-    // Fixed / annual holidays:
-    // New Year's Day (Jan 1, or observed Monday if on weekend)
-    if month == 1 && (day == 1 || (day == 2 && date.weekday() == chrono::Weekday::Mon)) {
-        return true;
-    }
-    // Australia Day (Jan 26 or observed Monday Jan 27/28)
-    if month == 1 && (day == 26 || (day == 27 && date.weekday() == chrono::Weekday::Mon)) {
-        return true;
-    }
-    // ANZAC Day (April 25 or observed Monday)
-    if month == 4 && (day == 25 || (day == 27 && date.weekday() == chrono::Weekday::Mon)) {
-        return true;
-    }
-    // Christmas Day & Boxing Day (Dec 25 - Dec 28)
-    if month == 12 && (25..=28).contains(&day) {
-        if day == 25 || day == 26 {
-            return true;
-        }
-        if (day == 27 || day == 28)
-            && (date.weekday() == chrono::Weekday::Mon || date.weekday() == chrono::Weekday::Tue)
-        {
-            return true;
-        }
-    }
-    // King's Birthday: second Monday in June
-    if month == 6 && date.weekday() == chrono::Weekday::Mon && (8..=14).contains(&day) {
-        return true;
-    }
-    // Easter Good Friday and Easter Monday
-    if year == 2026 && ((month == 4 && day == 3) || (month == 4 && day == 6)) {
-        return true;
-    }
-    if year == 2025 && ((month == 4 && day == 18) || (month == 4 && day == 21)) {
-        return true;
-    }
-    false
+    session_holiday_name(date).is_some()
 }
 
 /// Official name of a public holiday or trading shutdown, if any.
@@ -112,7 +96,9 @@ pub fn session_holiday_name(date: NaiveDate) -> Option<&'static str> {
     if month == 1 && (day == 1 || (day == 2 && date.weekday() == chrono::Weekday::Mon)) {
         return Some("New Year's Day");
     }
-    if month == 1 && (day == 26 || (day == 27 && date.weekday() == chrono::Weekday::Mon)) {
+    if month == 1
+        && (day == 26 || ((day == 27 || day == 28) && date.weekday() == chrono::Weekday::Mon))
+    {
         return Some("Australia Day");
     }
     if month == 4 && (day == 25 || (day == 27 && date.weekday() == chrono::Weekday::Mon)) {
@@ -121,17 +107,13 @@ pub fn session_holiday_name(date: NaiveDate) -> Option<&'static str> {
     if month == 6 && date.weekday() == chrono::Weekday::Mon && (8..=14).contains(&day) {
         return Some("King's Birthday");
     }
-    if year == 2026 && month == 4 && day == 3 {
-        return Some("Good Friday");
-    }
-    if year == 2026 && month == 4 && day == 6 {
-        return Some("Easter Monday");
-    }
-    if year == 2025 && month == 4 && day == 18 {
-        return Some("Good Friday");
-    }
-    if year == 2025 && month == 4 && day == 21 {
-        return Some("Easter Monday");
+    if let Some(easter) = easter_sunday(year) {
+        if easter.pred_opt().and_then(|d| d.pred_opt()) == Some(date) {
+            return Some("Good Friday");
+        }
+        if easter.succ_opt() == Some(date) {
+            return Some("Easter Monday");
+        }
     }
     if month == 12 && day == 25 {
         return Some("Christmas Day");
@@ -182,7 +164,11 @@ pub fn group_sessions_by_week(bars: &[Bar]) -> Vec<WeeklySessionBlock> {
     if bars.is_empty() {
         return Vec::new();
     }
-    let daily_bars = if bars.len() > 1 && bars[1].ts - bars[0].ts < 3600 * 20 {
+    let mut sorted_ts: Vec<i64> = bars.iter().map(|b| b.ts).collect();
+    sorted_ts.sort_unstable();
+    sorted_ts.dedup();
+    let is_intraday = sorted_ts.windows(2).any(|w| w[1] - w[0] < 3600 * 20);
+    let daily_bars = if is_intraday {
         aggregate_custom_daily(bars)
     } else {
         bars.to_vec()
@@ -506,7 +492,7 @@ impl Series {
     /// newer, or insert it where a period is missing (a feed backfilling a gap after an outage).
     /// Bars older than the whole series are ignored; paging loads those. Returns true if the
     /// series changed.
-    pub fn apply_live_for(tf: Timeframe, bars: &mut Vec<Bar>, live: Bar) -> bool {
+    pub fn apply_live_for(tf: Timeframe, bars: &mut Vec<Bar>, mut live: Bar) -> bool {
         if tf == Timeframe::CustomDaily
             && live.ts > 946684800
             && let Some(syd_live) = utc_to_sydney_time(live.ts)
@@ -525,21 +511,20 @@ impl Series {
                 return false;
             }
 
+            // Normalize live timestamp to 10:00 Sydney session open.
+            live.ts = Timeframe::CustomDaily.bucket_start(live.ts);
+
             // 3. Intraday quote updates for the current session:
             if let Some(last) = bars.last_mut()
                 && let Some(syd_last) = utc_to_sydney_time(last.ts)
                 && syd_last.date_naive() == syd_live.date_naive()
             {
-                // Custom Daily candle (opened at 10:00 AM Sydney):
-                // Intraday ticks between 10:00 and 15:59 update the custom daily candle
-                if syd_last.hour() == 10 && syd_live.hour() >= 10 && syd_live.hour() <= 15 {
-                    let before = *last;
-                    last.high = last.high.max(live.high);
-                    last.low = last.low.min(live.low);
-                    last.close = live.close;
-                    last.volume = last.volume.max(live.volume);
-                    return *last != before;
-                }
+                let before = *last;
+                last.high = last.high.max(live.high);
+                last.low = last.low.min(live.low);
+                last.close = live.close;
+                last.volume = last.volume.max(live.volume);
+                return *last != before;
             }
         }
 
@@ -882,5 +867,61 @@ mod tests {
         // Regular week
         assert_eq!(weekly[1].session_count, 5);
         assert_eq!(weekly[1].holidays_observed.len(), 0);
+
+        // Unsorted daily bars should still group into daily sessions rather than misdetecting intraday.
+        let mut reversed = bars.clone();
+        reversed.reverse();
+        let weekly_rev = group_sessions_by_week(&reversed);
+        assert_eq!(weekly_rev.len(), 2);
+        assert_eq!(weekly_rev[0].session_count, 4);
+        assert_eq!(weekly_rev[1].session_count, 5);
+    }
+
+    #[test]
+    fn holidays_algorithmic_easter_and_observed_australia_day() {
+        // Easter 2024: Mar 31 -> Good Friday Mar 29, Easter Monday Apr 1
+        assert_eq!(
+            session_holiday_name(NaiveDate::from_ymd_opt(2024, 3, 29).unwrap()),
+            Some("Good Friday")
+        );
+        assert_eq!(
+            session_holiday_name(NaiveDate::from_ymd_opt(2024, 4, 1).unwrap()),
+            Some("Easter Monday")
+        );
+        // Easter 2027: Mar 28 -> Good Friday Mar 26, Easter Monday Mar 29
+        assert!(is_session_holiday(NaiveDate::from_ymd_opt(2027, 3, 26).unwrap()));
+        assert!(is_session_holiday(NaiveDate::from_ymd_opt(2027, 3, 29).unwrap()));
+        // Australia Day 2019: Jan 26 was Saturday -> observed Monday Jan 28
+        assert_eq!(
+            session_holiday_name(NaiveDate::from_ymd_opt(2019, 1, 28).unwrap()),
+            Some("Australia Day")
+        );
+        // Guarded NaiveDate::MIN in prev_session_trading_day
+        assert_eq!(prev_session_trading_day(NaiveDate::MIN), NaiveDate::MIN);
+    }
+
+    #[test]
+    fn custom_daily_apply_live_normalizes_empty_and_non_10am_bars() {
+        // Friday 27 Nov 2026: 10:00 Sydney = 1795734000, 11:00 = 1795737600, 14:00 = 1795748400
+        let ts_1000 = 1795734000;
+        let ts_1100 = 1795737600;
+        let ts_1400 = 1795748400;
+        let mut bars = Vec::new();
+        assert!(Series::apply_live_for(
+            Timeframe::CustomDaily,
+            &mut bars,
+            Bar::new(ts_1100, 100.0, 102.0, 99.0, 101.0, 1000.0)
+        ));
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].ts, ts_1000);
+
+        assert!(Series::apply_live_for(
+            Timeframe::CustomDaily,
+            &mut bars,
+            Bar::new(ts_1400, 101.0, 105.0, 100.0, 104.0, 2000.0)
+        ));
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].high, 105.0);
+        assert_eq!(bars[0].close, 104.0);
     }
 }

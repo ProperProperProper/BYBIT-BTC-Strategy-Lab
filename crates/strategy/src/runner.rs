@@ -75,6 +75,12 @@ pub struct BotSnapshot {
     pub snapshot_ts: i64,
     pub tick_count: u64,
     pub agent_state: crate::agents::SharedAgentState,
+    #[serde(default)]
+    pub jepa_regime: crate::jepa::JepaRegime,
+    #[serde(default)]
+    pub jepa_uncertainty: Option<f64>,
+    #[serde(default)]
+    pub jepa_samples: u64,
 }
 
 impl BotSnapshot {
@@ -84,6 +90,7 @@ impl BotSnapshot {
         last_tick_ts: i64,
         agent_state: crate::agents::SharedAgentState,
     ) -> Self {
+        let jepa_forecast = crate::jepa::forecast(&bot.jepa_state);
         Self {
             running: bot.running,
             active_symbol: bot.active_symbol.clone(),
@@ -117,6 +124,9 @@ impl BotSnapshot {
             snapshot_ts: chrono::Utc::now().timestamp(),
             tick_count,
             agent_state,
+            jepa_regime: jepa_forecast.map(|f| f.regime).unwrap_or_default(),
+            jepa_uncertainty: jepa_forecast.map(|f| f.uncertainty),
+            jepa_samples: bot.jepa_state.samples,
         }
     }
 }
@@ -208,12 +218,6 @@ impl PaperTradingRunner {
                 "Paper runner startup remains stopped after a fail-closed bot initialization"
             );
         }
-        // Always begin a fresh research attempt on app startup. The persisted
-        // last-completed timestamp controls the 15-minute cadence after this
-        // attempt; it must not suppress the first run after a restart.
-        if bot.running {
-            bot.start_backtest_scheduler(true);
-        }
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }
@@ -256,6 +260,12 @@ impl PaperTradingRunner {
                         bot.status_message = format!("FAIL-CLOSED STARTUP RECONCILIATION: {error}");
                         tracing::error!(%error, "Bybit position reconciliation failed; paper engine remains stopped");
                         let _ = bot.persist_state();
+                    } else if bot.running {
+                        // Always begin a fresh research attempt on app startup once
+                        // reconciliation succeeds. The persisted last-completed
+                        // timestamp controls the 15-minute cadence after this
+                        // attempt; it must not suppress the first run after a restart.
+                        bot.start_backtest_scheduler(true);
                     }
                     let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
                     let mut tick_count: u64 = 0;
@@ -364,7 +374,10 @@ impl PaperTradingRunner {
 
     /// Reads the latest atomic snapshot of the paper trading engine.
     pub fn get_snapshot(&self) -> BotSnapshot {
-        self.snapshot.read().unwrap().clone()
+        self.snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Sends a command to start the unattended bot.
@@ -421,10 +434,14 @@ impl PaperTradingRunner {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, RwLock};
+
     use super::{
-        runtime_start_failure_message, startup_may_enable_trading, successful_tick_timestamp,
-        thread_start_failure_message,
+        BotSnapshot, PaperTradingRunner, runtime_start_failure_message,
+        startup_may_enable_trading, successful_tick_timestamp, thread_start_failure_message,
     };
+    use crate::agents::SharedAgentState;
+    use crate::bot::PaperTradingBot;
 
     #[test]
     fn failed_bot_initialization_cannot_be_reenabled_by_runner_startup() {
@@ -458,5 +475,24 @@ mod tests {
             successful_tick_timestamp(Err::<(), _>("tick failed"), 123),
             None
         );
+    }
+
+    #[test]
+    fn get_snapshot_recovers_from_poisoned_rwlock() {
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bot = PaperTradingBot::new(
+            std::env::temp_dir().join(format!("runner_poison_{}", std::process::id())),
+        );
+        let initial = BotSnapshot::from_bot(&bot, 42, 100, SharedAgentState::default());
+        let snapshot = Arc::new(RwLock::new(initial));
+        let poisoned_ref = snapshot.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_ref.write().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        let runner = PaperTradingRunner { cmd_tx, snapshot };
+        let recovered = runner.get_snapshot();
+        assert_eq!(recovered.tick_count, 42);
     }
 }

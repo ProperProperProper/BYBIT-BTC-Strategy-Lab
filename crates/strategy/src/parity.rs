@@ -93,11 +93,10 @@ pub struct LedgerParityReport {
 }
 
 fn stable_hash<T: serde::Serialize>(value: &T) -> String {
-    use std::hash::{Hash, Hasher};
+    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(value).unwrap_or_default();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut h);
-    format!("{:016x}", h.finish())
+    let digest = Sha256::digest(&bytes);
+    format!("{digest:x}")
 }
 
 /// Builds provenance from the exact bars supplied to the replay.  `scored_end`
@@ -188,7 +187,7 @@ pub fn compare_execution_ledgers(
             ("funding", a.funding, b.funding),
             ("balance", a.balance, b.balance),
         ] {
-            if (x - y).abs() > 1e-9 {
+            if !x.is_finite() || !y.is_finite() || (x - y).abs() > 1e-9 {
                 mismatches.push(format!("row[{idx}].{name}"));
             }
         }
@@ -260,7 +259,11 @@ pub fn inspect_one_minute_source(
     // smaller window than the manifest claims.
     let scored_range_is_available = scored_start
         .zip(scored_end)
-        .is_none_or(|(_, end)| sorted.last().is_some_and(|last| *last >= end - 60));
+        .is_none_or(|(start, end)| {
+            sorted.first().is_some_and(|first| *first <= start)
+                && sorted.last().is_some_and(|last| *last >= end - 60)
+        })
+        && warmup_start.is_none_or(|w| sorted.first().is_some_and(|first| *first <= w));
     DataIntegrityReport {
         valid: !sorted.is_empty()
             && duplicates.is_empty()
@@ -328,7 +331,15 @@ pub fn inspect_one_minute_bars(
 }
 
 fn ts(value: &str) -> i64 {
-    value.parse().unwrap_or(0)
+    value
+        .parse::<i64>()
+        .ok()
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .ok()
+                .map(|dt| dt.timestamp())
+        })
+        .unwrap_or(0)
 }
 
 /// Converts the canonical trade ledger into stable JSON-ready audit rows.
@@ -340,7 +351,11 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
     let mut balance = initial_balance;
     let mut positions = std::collections::HashMap::<String, f64>::new();
     let mut campaign_totals = std::collections::HashMap::<String, f64>::new();
+    let mut funding_applied = false;
     for trade in &result.trades {
+        if trade.reason == "ENTRY" {
+            continue;
+        }
         let id = format!("{}@{}", trade.entry_time, trade.entry_price.to_bits());
         *campaign_totals.entry(id).or_default() += trade.qty;
     }
@@ -349,42 +364,53 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
         .iter()
         .map(|trade: &Trade| {
             let id = format!("{}@{}", trade.entry_time, trade.entry_price.to_bits());
+            let is_entry = trade.reason == "ENTRY";
             let prior = positions
                 .get(&id)
                 .copied()
-                .unwrap_or_else(|| campaign_totals[&id]);
-            let after = (prior - trade.qty).max(0.0);
-            let is_first = !positions.contains_key(&id);
+                .unwrap_or_else(|| campaign_totals.get(&id).copied().unwrap_or(0.0));
+            let after = if is_entry {
+                prior.max(trade.qty)
+            } else {
+                (prior - trade.qty).max(0.0)
+            };
             let signal_time = trade
                 .strategy_snapshot
                 .as_ref()
                 .and_then(|s| s.signal_time)
                 .unwrap_or(0);
-            let funding = if is_first { result.funding_pnl } else { 0.0 };
+            let funding_row = !funding_applied;
+            let funding = if funding_row {
+                funding_applied = true;
+                result.funding_pnl
+            } else {
+                0.0
+            };
             balance += trade.net_pnl + funding;
             positions.insert(id.clone(), after);
+            let cost = trade.costs.max(0.0);
             ExecutionLedgerRow {
                 campaign_id: id,
                 signal_time,
-                eligible_fill_time: ts(&trade.entry_time),
+                eligible_fill_time: if is_entry {
+                    ts(&trade.entry_time)
+                } else {
+                    ts(&trade.exit_time)
+                },
                 bid: None,
                 ask: None,
-                fill_price: if trade.reason == "ENTRY" {
+                fill_price: if is_entry {
                     trade.entry_price
                 } else {
                     trade.exit_price
                 },
                 quantity: trade.qty,
-                entry_fee: if is_first { trade.costs.max(0.0) } else { 0.0 },
-                exit_fee: if trade.reason != "ENTRY" {
-                    trade.costs.max(0.0)
-                } else {
-                    0.0
-                },
+                entry_fee: if is_entry { cost } else { 0.0 },
+                exit_fee: if !is_entry { cost } else { 0.0 },
                 funding,
-                // Funding is allocated exactly once to the first completed
-                // fill of its campaign and included in the running balance.
-                funding_attributed: is_first,
+                // Funding is allocated once per run on the first row and
+                // included in the running balance.
+                funding_attributed: funding_row,
                 quote_attributed: false,
                 exit_reason: trade.reason.clone(),
                 balance,
@@ -392,4 +418,70 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{StrategyParams, Trade};
+
+    #[test]
+    fn execution_ledger_applies_funding_once_and_does_not_double_count_costs() {
+        let result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: vec![
+                Trade {
+                    entry_time: "2026-01-01T00:00:00Z".into(),
+                    exit_time: "2026-01-01T01:00:00Z".into(),
+                    entry_price: 100.0,
+                    exit_price: 102.0,
+                    qty: 1.0,
+                    gross_pnl: 2.0,
+                    costs: 0.25,
+                    net_pnl: 1.75,
+                    return_pct: 1.75,
+                    reason: "TAKE_PROFIT".into(),
+                    strategy_snapshot: None,
+                },
+                Trade {
+                    entry_time: "1767229200".into(),
+                    exit_time: "1767232800".into(),
+                    entry_price: 102.0,
+                    exit_price: 103.0,
+                    qty: 1.0,
+                    gross_pnl: 1.0,
+                    costs: 0.20,
+                    net_pnl: 0.80,
+                    return_pct: 0.80,
+                    reason: "TAKE_PROFIT".into(),
+                    strategy_snapshot: None,
+                },
+            ],
+            total_return_pct: 2.05,
+            win_rate: 100.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 2,
+            sharpe: 0.0,
+            ending_equity: 102.05,
+            funding_pnl: -0.50,
+        };
+        let rows = execution_ledger(&result, 100.0);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].eligible_fill_time > 0);
+        assert!((rows[0].funding - (-0.50)).abs() < 1e-12);
+        assert!(rows[0].funding_attributed);
+        assert_eq!(rows[1].funding, 0.0);
+        assert!(!rows[1].funding_attributed);
+        assert!((rows[0].entry_fee + rows[0].exit_fee - 0.25).abs() < 1e-12);
+        assert!((rows[1].balance - 102.05).abs() < 1e-12);
+
+        let mut nan_rows = rows.clone();
+        nan_rows[0].balance = f64::NAN;
+        let report = compare_execution_ledgers(&rows, &nan_rows);
+        assert!(!report.equal);
+        assert!(report.mismatches.contains(&"row[0].balance".to_string()));
+    }
 }

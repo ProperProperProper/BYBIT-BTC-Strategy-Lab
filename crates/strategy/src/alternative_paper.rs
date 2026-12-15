@@ -37,6 +37,18 @@ pub struct AlternativePaperAdapter {
     last_event_cursor: (i64, usize),
 }
 
+fn validate_completed_35m_candles(candles: &[Bar]) -> Result<(), String> {
+    if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
+        return Err(
+            "alternative paper adapter requires chronological completed 35m candles".into(),
+        );
+    }
+    if candles.last().unwrap().ts % (PRODUCTION_STRATEGY_INTERVAL_MINUTES as i64 * 60) != 0 {
+        return Err("alternative paper adapter rejected non-35m-aligned candle".into());
+    }
+    Ok(())
+}
+
 impl AlternativePaperAdapter {
     pub fn new(
         params: AlternativeGridParams,
@@ -83,14 +95,10 @@ impl AlternativePaperAdapter {
         ),
         String,
     > {
-        if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
-            return Err(
-                "alternative paper adapter requires chronological completed 35m candles".into(),
-            );
-        }
+        validate_completed_35m_candles(candles)?;
         let replay = run_alternative_grid_event_stream_range_incremental(
             symbol,
-            35,
+            PRODUCTION_STRATEGY_INTERVAL_MINUTES,
             candles,
             self.params.clone(),
             self.capital,
@@ -138,14 +146,7 @@ impl AlternativePaperAdapter {
         symbol: &str,
         candles: &[Bar],
     ) -> Result<(AlternativePaperAction, Vec<Trade>), String> {
-        if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
-            return Err(
-                "alternative paper adapter requires chronological completed 35m candles".into(),
-            );
-        }
-        if candles.last().unwrap().ts % (PRODUCTION_STRATEGY_INTERVAL_MINUTES as i64 * 60) != 0 {
-            return Err("alternative paper adapter rejected non-35m-aligned candle".into());
-        }
+        validate_completed_35m_candles(candles)?;
         if candles.len() <= self.processed_candles {
             return Ok((AlternativePaperAction::Wait, Vec::new()));
         }
@@ -332,5 +333,22 @@ mod tests {
                 .iter()
                 .all(|event| event.quantity > 0.0 && event.price > 0.0)
         );
+    }
+
+    #[test]
+    fn event_stream_rejects_non_35m_aligned_candles() {
+        let mut candles = Vec::new();
+        for i in 0..4 {
+            candles.push(Bar::new(1 + i * 2100, 100.0, 101.0, 99.0, 100.0, 1.0));
+        }
+        let mut adapter = AlternativePaperAdapter::new(
+            AlternativeGridParams::default(),
+            1_000.0,
+            0.95,
+            2.0,
+            0.0006,
+        )
+        .unwrap();
+        assert!(adapter.on_completed_event_stream("BTCUSDT", &candles).is_err());
     }
 }

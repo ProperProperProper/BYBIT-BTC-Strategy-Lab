@@ -155,11 +155,14 @@ impl MarketData for Markets {
         let bars_1m = self.bybit.fetch_trailing_1m_candles().await?;
         self.cache_store(&bars_1m);
         let bars_1m = end.map_or(bars_1m.clone(), |end_ts| {
-            bars_1m.into_iter().filter(|b| b.ts <= end_ts).collect()
+            bars_1m.into_iter().filter(|b| b.ts < end_ts).collect()
         });
         let tf = btc_timeframe(tf);
         let candles = if tf == PRODUCTION_STRATEGY_TIMEFRAME {
-            Self::production_candles(&bars_1m, chrono::Utc::now().timestamp())?
+            Self::production_candles(
+                &bars_1m,
+                end.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+            )?
         } else {
             unreachable!("BTC provider timeframe must remain production timeframe")
         };
@@ -188,7 +191,7 @@ impl MarketData for Markets {
         }
         let client = self.bybit.clone();
         let cache_path = self.cache_path.clone();
-        let tf = btc_timeframe(tf);
+        let _tf = btc_timeframe(tf);
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
             // Seed the local resampler so a higher-timeframe candle starts with
@@ -199,19 +202,29 @@ impl MarketData for Markets {
             // silently waits for a full bucket of websocket bars.
             let mut seed_backoff = std::time::Duration::from_secs(1);
             let mut m1_bars = loop {
-                match client.fetch_recent_1m_candles(1_440).await {
+                if tx.is_closed() {
+                    return;
+                }
+                let seed_res = tokio::select! {
+                    _ = tx.closed() => return,
+                    res = client.fetch_recent_1m_candles(1_440) => res,
+                };
+                match seed_res {
                     Ok(bars) if !bars.is_empty() => break bars,
                     Ok(_) => tracing::warn!("Bybit live-feed seed returned no candles; retrying"),
                     Err(error) => {
                         tracing::warn!(%error, "Bybit live-feed seed unavailable; retrying")
                     }
                 }
-                tokio::time::sleep(seed_backoff).await;
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    _ = tokio::time::sleep(seed_backoff) => {}
+                }
                 seed_backoff = (seed_backoff * 2).min(std::time::Duration::from_secs(30));
             };
             let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(128);
             let reader = client.clone();
-            tokio::spawn(async move {
+            let reader_task = tokio::spawn(async move {
                 if let Err(error) = reader
                     .run_public_websocket_persisted(cache_path, event_tx)
                     .await
@@ -220,8 +233,15 @@ impl MarketData for Markets {
                 }
             });
             let mut last_completed_ts = None;
-            while let Some(event) = event_rx.recv().await {
-                if let BybitWsEvent::Kline(bar) = event {
+            loop {
+                let event = tokio::select! {
+                    _ = tx.closed() => break,
+                    maybe_event = event_rx.recv() => match maybe_event {
+                        Some(event) => event,
+                        None => break,
+                    },
+                };
+                if let BybitWsEvent::Kline { bar, confirm } = event {
                     match m1_bars.binary_search_by_key(&bar.ts, |b| b.ts) {
                         Ok(index) => m1_bars[index] = bar,
                         Err(index) => m1_bars.insert(index, bar),
@@ -230,12 +250,34 @@ impl MarketData for Markets {
                         let drop_count = m1_bars.len() - 1_440;
                         m1_bars.drain(..drop_count);
                     }
-                    let completed = if tf == PRODUCTION_STRATEGY_TIMEFRAME {
-                        Self::production_candles(&m1_bars, chrono::Utc::now().timestamp()).ok()
-                    } else {
-                        Some(tf.resample(&m1_bars))
+                    let now = chrono::Utc::now().timestamp();
+                    let completed = match Self::production_candles(&m1_bars, now) {
+                        Ok(bars) => Some(bars),
+                        Err(error) => {
+                            tracing::warn!(%error, "Bybit live-feed 1m bars unusable; re-seeding");
+                            let reseed = tokio::select! {
+                                _ = tx.closed() => break,
+                                res = client.fetch_recent_1m_candles(1_440) => res,
+                            };
+                            match reseed {
+                                Ok(fresh) if !fresh.is_empty() => {
+                                    m1_bars = fresh;
+                                    Self::production_candles(&m1_bars, chrono::Utc::now().timestamp()).ok()
+                                }
+                                Ok(_) => {
+                                    tracing::warn!("Bybit live-feed re-seed returned no candles");
+                                    None
+                                }
+                                Err(reseed_err) => {
+                                    tracing::warn!(error = %reseed_err, "Bybit live-feed re-seed failed");
+                                    None
+                                }
+                            }
+                        }
                     };
                     if let Some(aggregate) = completed.and_then(|bars| bars.into_iter().next_back())
+                        && (confirm
+                            || bar.ts >= aggregate.ts + PRODUCTION_STRATEGY_TIMEFRAME.seconds())
                         && last_completed_ts != Some(aggregate.ts)
                     {
                         last_completed_ts = Some(aggregate.ts);
@@ -245,6 +287,7 @@ impl MarketData for Markets {
                     }
                 }
             }
+            reader_task.abort();
         });
         Some(rx)
     }
@@ -326,6 +369,19 @@ mod tests {
         assert_eq!(candles.len(), 2);
         assert_eq!(candles[0].ts, 35 * 60);
         assert_eq!(candles[1].ts, 70 * 60);
+    }
+
+    #[test]
+    fn production_candles_with_historical_end_does_not_fail_as_stale() {
+        let end = 35 * 60 + 70 * 60;
+        let bars: Vec<_> = (0..70)
+            .map(|i| Bar::new(35 * 60 + i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .collect();
+        // Passing a current wall-clock `now` > 180s after `end` fails as stale,
+        // whereas passing `end` (as Markets::history now does) succeeds.
+        assert!(Markets::production_candles(&bars, end + 600).is_err());
+        let candles = Markets::production_candles(&bars, end).unwrap();
+        assert_eq!(candles.len(), 2);
     }
 
     #[test]

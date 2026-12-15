@@ -163,19 +163,24 @@ fn iso(ts: i64) -> Result<String> {
         .context("invalid unix timestamp")
 }
 
-fn load_bars(path: &PathBuf, symbol: &str) -> Result<Vec<Bar>> {
+fn validate_bars_snapshot_path(path: &PathBuf) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|x| x.to_str())
         .unwrap_or_default()
         .to_lowercase();
-    if name != "bars.sqlite3"
-        || ["state", "paper", "live", "order", "execution", "fallback"]
-            .iter()
-            .any(|term| name.contains(term))
-    {
+    let is_sqlite_snapshot = name.ends_with(".sqlite3") || name.ends_with(".db");
+    let has_forbidden_keyword = ["state", "paper", "live", "order", "execution", "fallback"]
+        .iter()
+        .any(|term| name.contains(term));
+    if !is_sqlite_snapshot || has_forbidden_keyword {
         bail!("refusing non-bars or runtime database: {}", path.display());
     }
+    Ok(())
+}
+
+fn load_bars(path: &PathBuf, symbol: &str) -> Result<Vec<Bar>> {
+    validate_bars_snapshot_path(path)?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open bars snapshot read-only")?;
     let mut q =
@@ -209,17 +214,7 @@ fn load_funding_events(
     start_ts: i64,
     end_ts: i64,
 ) -> Result<Vec<tr_data::FundingEvent>> {
-    let name = path
-        .file_name()
-        .and_then(|x| x.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
-    if name != "bars.sqlite3" {
-        bail!(
-            "refusing funding lookup from non-bars snapshot: {}",
-            path.display()
-        );
-    }
+    validate_bars_snapshot_path(path)?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open bars snapshot read-only for funding")?;
     let has_events: bool = db.query_row(
@@ -339,7 +334,7 @@ fn main() -> Result<()> {
     )?;
     let replay = tr_strategy::run_alternative_grid_backtest_range_with_funding(
         &report.symbol,
-        4,
+        PRODUCTION_STRATEGY_INTERVAL_MINUTES,
         &bars,
         report.full_window.params.clone(),
         tr_strategy::DEFAULT_TESTING_BALANCE,
