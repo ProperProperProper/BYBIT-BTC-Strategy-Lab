@@ -29,6 +29,20 @@ struct ResultRow {
 
 #[derive(Debug, Serialize)]
 struct LabReport {
+    schema_version: &'static str,
+    git_commit: &'static str,
+    source: &'static str,
+    symbol: &'static str,
+    interval_minutes: usize,
+    candle_count: usize,
+    scored_candle_count: usize,
+    start_ts: i64,
+    end_ts: i64,
+    candle_data_hash: String,
+    slippage_bps: f64,
+    commission_rate: f64,
+    router_seed: &'static str,
+    multi_exit_seed: u64,
     router: Vec<ResultRow>,
     multi_exit: Vec<ExitResultRow>,
 }
@@ -43,6 +57,7 @@ struct ExitResultRow {
     test: WindowResult,
     train_eligible: bool,
     validation_eligible: bool,
+    test_eligible: bool,
     selected: bool,
 }
 
@@ -60,6 +75,63 @@ const SAFETY_EMA_FAST_BOUNDS: (usize, usize) = (2, 7);
 const SAFETY_EMA_SLOW_BOUNDS: (usize, usize) = (8, 14);
 
 const REQUIRED_CANDLES: usize = WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
+const INTERVAL_MINUTES: usize = 35;
+const SLIPPAGE_BPS: f64 = 2.0;
+const COMMISSION_RATE: f64 = 0.00055;
+
+fn candle_data_hash(candles: &[Bar]) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for bar in candles {
+        for value in [
+            bar.ts as f64,
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+            bar.volume,
+        ] {
+            for byte in value.to_bits().to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    format!("fnv1a64:{hash:016x}")
+}
+
+fn validate_exact_candle_window(bars: &[Bar], now_ts: i64) -> Result<(), String> {
+    let step = (INTERVAL_MINUTES * 60) as i64;
+    if bars.len() != REQUIRED_CANDLES {
+        return Err(format!(
+            "expected exactly {REQUIRED_CANDLES} candles, got {}",
+            bars.len()
+        ));
+    }
+    if bars.iter().any(|bar| {
+        bar.ts <= 0
+            || !bar.open.is_finite()
+            || !bar.high.is_finite()
+            || !bar.low.is_finite()
+            || !bar.close.is_finite()
+            || !bar.volume.is_finite()
+            || bar.open <= 0.0
+            || bar.high < bar.open.max(bar.close).max(bar.low)
+            || bar.low > bar.open.min(bar.close).min(bar.high)
+            || bar.volume < 0.0
+    }) {
+        return Err("candle window contains invalid OHLCV values".into());
+    }
+    if bars.iter().any(|bar| bar.ts.rem_euclid(step) != 0) {
+        return Err("candle window is not aligned to the UTC 35-minute clock".into());
+    }
+    if !bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == step) {
+        return Err("candle window contains a gap or duplicate timestamp".into());
+    }
+    if bars.last().is_some_and(|bar| bar.ts + step > now_ts) {
+        return Err("last candle is still forming".into());
+    }
+    Ok(())
+}
 
 fn validate_safety_ema(fast: usize, slow: usize) -> bool {
     (SAFETY_EMA_FAST_BOUNDS.0..=SAFETY_EMA_FAST_BOUNDS.1).contains(&fast)
@@ -112,13 +184,13 @@ fn run_exit_window(
     window_result(
         run_alternative_grid_backtest_range(
             "BTCUSDT",
-            35,
+            INTERVAL_MINUTES,
             bars,
             params.clone(),
             100.0,
             0.95,
-            2.0,
-            0.00055,
+            SLIPPAGE_BPS,
+            COMMISSION_RATE,
             start,
             end,
         )
@@ -135,8 +207,8 @@ fn optimize_multi_exit_candidates(
         candidate_count: 32,
         capital: 100.0,
         allocation: 0.95,
-        slippage_bps: 2.0,
-        commission: 0.00055,
+        slippage_bps: SLIPPAGE_BPS,
+        commission: COMMISSION_RATE,
         ..RandomizedResearchConfig::default()
     };
     let candidates = sample_randomized_exit_candidates(
@@ -158,6 +230,7 @@ fn optimize_multi_exit_candidates(
                 safety_ema_slow: params.safety_ema_slow,
                 train_eligible: eligible(&train),
                 validation_eligible: eligible(&validation),
+                test_eligible: eligible(&test),
                 selected: false,
                 train,
                 validation,
@@ -217,15 +290,12 @@ fn main() {
     );
     let start = bars.len() - REQUIRED_CANDLES;
     let bars = &bars[start..];
-    assert!(
-        bars.windows(2)
-            .all(|pair| pair[1].ts - pair[0].ts == 35 * 60),
-        "35m candle window contains a gap"
-    );
-    assert!(
-        bars.iter().all(|bar| bar.ts.rem_euclid(35 * 60) == 0),
-        "35m candle window is not aligned to the UTC 35-minute clock"
-    );
+    let now_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before epoch")
+        .as_secs() as i64;
+    validate_exact_candle_window(bars, now_ts)
+        .unwrap_or_else(|error| panic!("invalid exact five-day candle window: {error}"));
     let scored = &bars[WARMUP_THIRTY_FIVE_MINUTE_BARS..];
     assert_eq!(scored.len(), CAMPAIGN_THIRTY_FIVE_MINUTE_BARS);
     let mask = vec![true; bars.len()];
@@ -260,42 +330,42 @@ fn main() {
                             p.take_profit_pct = target;
                             let train = run_backtest_range_with_entry_families(
                                 "BTCUSDT",
-                                35,
+                                INTERVAL_MINUTES,
                                 &bars,
                                 &p,
                                 &selected,
                                 100.0,
                                 0.95,
-                                2.0,
-                                0.00055,
+                                SLIPPAGE_BPS,
+                                COMMISSION_RATE,
                                 &mask,
                                 Some(train_start_ts),
                                 Some(validation_start_ts),
                             );
                             let validation = run_backtest_range_with_entry_families(
                                 "BTCUSDT",
-                                35,
+                                INTERVAL_MINUTES,
                                 &bars,
                                 &p,
                                 &selected,
                                 100.0,
                                 0.95,
-                                2.0,
-                                0.00055,
+                                SLIPPAGE_BPS,
+                                COMMISSION_RATE,
                                 &mask,
                                 Some(validation_start_ts),
                                 Some(test_start_ts),
                             );
                             let test = run_backtest_range_with_entry_families(
                                 "BTCUSDT",
-                                35,
+                                INTERVAL_MINUTES,
                                 &bars,
                                 &p,
                                 &selected,
                                 100.0,
                                 0.95,
-                                2.0,
-                                0.00055,
+                                SLIPPAGE_BPS,
+                                COMMISSION_RATE,
                                 &mask,
                                 Some(test_start_ts),
                                 Some(end_ts),
@@ -343,12 +413,28 @@ fn main() {
         best.selected = true;
     }
     let multi_exit = optimize_multi_exit_candidates(&bars, train_end, validation_end);
+    let start_ts = bars.first().unwrap().ts;
+    let end_ts = bars.last().unwrap().ts;
     if let Some(parent) = out.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(
         &out,
         serde_json::to_vec_pretty(&LabReport {
+            schema_version: "bybit-btc-strategy-lab.v1",
+            git_commit: option_env!("GIT_COMMIT_HASH").unwrap_or("unknown"),
+            source: "bars.sqlite3:BTCUSDT:35m",
+            symbol: "BTCUSDT",
+            interval_minutes: INTERVAL_MINUTES,
+            candle_count: bars.len(),
+            scored_candle_count: scored.len(),
+            start_ts,
+            end_ts,
+            candle_data_hash: candle_data_hash(bars),
+            slippage_bps: SLIPPAGE_BPS,
+            commission_rate: COMMISSION_RATE,
+            router_seed: "deterministic parameter grid",
+            multi_exit_seed: 0,
             router: rows.clone(),
             multi_exit: multi_exit.clone(),
         })
@@ -370,12 +456,14 @@ fn main() {
     }
     for row in multi_exit.iter().take(5) {
         println!(
-            "multi-exit selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% exits={:?} safety_ema={}/{}",
+            "multi-exit selected={} validation={:+.2}% dd={:.2}% trades={} test={:+.2}% test_dd={:.2}% test_gate={} exits={:?} safety_ema={}/{}",
             row.selected,
             row.validation.return_pct,
             row.validation.drawdown_pct,
             row.validation.trades,
             row.test.return_pct,
+            row.test.drawdown_pct,
+            row.test_eligible,
             row.exits,
             row.safety_ema_fast,
             row.safety_ema_slow
@@ -401,7 +489,7 @@ mod tests {
     #[test]
     fn eligibility_rejects_weak_or_risky_windows() {
         assert!(!eligible(&metrics(3, 20.0, 5.0)));
-        assert!(!eligible(&metrics(4, 0.0, 5.0)));
+        assert!(!eligible(&metrics(20, 0.0, 5.0)));
         assert!(eligible(&metrics(4, 20.0, 15.0)));
         assert!(eligible(&metrics(4, 1.0, 99.0)));
     }
@@ -413,6 +501,40 @@ mod tests {
         assert!(!validate_safety_ema(1, 8));
         assert!(!validate_safety_ema(7, 15));
         assert!(!validate_safety_ema(8, 7));
+    }
+
+    #[test]
+    fn exact_window_rejects_forming_invalid_and_gapped_data() {
+        let step = (INTERVAL_MINUTES * 60) as i64;
+        let mut bars: Vec<_> = (0..REQUIRED_CANDLES)
+            .map(|i| {
+                Bar::new(
+                    1_000_000 + i as i64 * step,
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.5,
+                    1_000.0,
+                )
+            })
+            .collect();
+        let now = bars.last().unwrap().ts + step;
+        assert!(validate_exact_candle_window(&bars, now).is_ok());
+        assert!(validate_exact_candle_window(&bars, now - 1).is_err());
+        bars[10].high = f64::NAN;
+        assert!(validate_exact_candle_window(&bars, now).is_err());
+        bars[10].high = 101.0;
+        bars[10].ts += step;
+        assert!(validate_exact_candle_window(&bars, now).is_err());
+    }
+
+    #[test]
+    fn candle_hash_is_deterministic_and_changes_with_input() {
+        let bars = [Bar::new(1_000_000, 100.0, 101.0, 99.0, 100.5, 1_000.0)];
+        let first = candle_data_hash(&bars);
+        assert_eq!(first, candle_data_hash(&bars));
+        let changed = [Bar::new(1_000_000, 100.0, 102.0, 99.0, 100.5, 1_000.0)];
+        assert_ne!(first, candle_data_hash(&changed));
     }
 
     #[test]
