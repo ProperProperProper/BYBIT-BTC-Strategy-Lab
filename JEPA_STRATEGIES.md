@@ -44,7 +44,31 @@ Every promotable candidate must be a **multi-entry stack of `3..=6` distinct ent
 12. **`ObvBreakout`** *(scenario: `obv_breakout`)*
     - Triggers when On-Balance Volume breaks out above its prior `lookback` high.
     - Parameters: `lookback` (`12..=48`).
-13. **`EmaCross`** *(legacy-readable only; rejected by `validate_for_promotion`)*
+13. **`SfpSweep`** *(scenario: `sfp_sweep`)*
+    - Swing Failure Pattern liquidity sweep below prior `lookback` low with reclaim and volume confirmation.
+    - Parameters: `lookback` (`10..=30`), `min_vol_mult` (`1.0..=2.5`).
+14. **`ChoppinessBreakout`** *(scenario: `choppiness_breakout`)*
+    - Triggers when Choppiness Index is below `max_chop` (trending) and price breaks out above `lookback` high.
+    - Parameters: `period` (`10..=20`), `max_chop` (`38.0..=52.0`), `lookback` (`10..=30`).
+15. **`IchimokuBreakout`** *(scenario: `ichimoku_breakout`)*
+    - Triggers on bullish Ichimoku Tenkan/Kijun/Kumo breakout.
+    - Parameters: `conversion` (`7..=12`), `base` (`20..=30`), `span_b` (`44..=60`).
+16. **`PivotReclaim`** *(scenario: `pivot_reclaim`)*
+    - Triggers when price reclaims the prior-bar pivot level with volume confirmation.
+    - Parameters: `min_vol_mult` (`0.8..=2.0`).
+17. **`MfiReclaim`** *(scenario: `mfi_reclaim`)*
+    - Volume-weighted mean-reversion entry when Money Flow Index recovers from `oversold`.
+    - Parameters: `period` (`10..=20`), `oversold` (`20.0..=35.0`).
+18. **`StochRsiPop`** *(scenario: `stoch_rsi_pop`)*
+    - Triggers when Stochastic RSI crosses up from below `threshold`.
+    - Parameters: `period` (`10..=20`), `threshold` (`15.0..=30.0`).
+19. **`CciReclaim`** *(scenario: `cci_reclaim`)*
+    - Triggers when Commodity Channel Index reclaims above `threshold` from oversold territory.
+    - Parameters: `period` (`14..=28`), `threshold` (`-120.0..=-80.0`).
+20. **`EfficiencyBreakout`** *(scenario: `efficiency_breakout`)*
+    - Kaufman Efficiency Ratio breakout when directional efficiency exceeds `min_efficiency`.
+    - Parameters: `period` (`10..=24`), `min_efficiency` (`0.35..=0.7`).
+21. **`EmaCross`** *(legacy-readable only; rejected by `validate_for_promotion`)*
 
 ---
 
@@ -58,6 +82,11 @@ Every exit stack includes a mandatory **safety EMA cross-down exit** (`safety_em
 4. **`SmartBreakeven`** — Fee- & slippage-aware breakeven floor (`entry * (1 + 2*fee + 2*slip + 0.0002)`), armed only once `peak_close >= entry + arm_atr_multiple * ATR(atr_period)` and locked at `max(true_be, entry + lock_atr_multiple * ATR)`.
 5. **`Ratchet`** — Step/ATR trailing stop with `activation_pct`, `step`, `offset`, and optional `CrossDownOverride` (`None`, `FirstStopTranche`, `ImmediateFull`).
 6. **`CrossDownFull`** — Mandatory safety EMA cross-down exit (`min_profit_pct`).
+7. **`SupertrendTrail`** — Trailing stop using Supertrend (`atr_period`, `multiplier`).
+8. **`DonchianLowTrail`** — Trailing stop at the `lookback`-bar Donchian low.
+9. **`RsiOverboughtExit`** — Full exit when RSI(`period`) exceeds `threshold`.
+10. **`BollingerUpperExit`** — Full exit when price touches/exceeds the upper Bollinger Band (`period`, `std_mult`).
+11. **`StagnationExit`** — Time-based exit after `max_hold_bars` if price progress is below `min_atr_progress * ATR(atr_period)`.
 
 ---
 

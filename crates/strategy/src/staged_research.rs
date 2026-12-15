@@ -721,6 +721,91 @@ fn seed_entry_mutations(
                 variants.push(vec![AlternativeEntry::ObvBreakout { lookback: lb }]);
             }
         }
+        AlternativeEntry::SfpSweep {
+            lookback,
+            min_vol_mult,
+        } => {
+            for delta in [-4_isize, 4] {
+                let lb = (lookback as isize + delta).clamp(10, 30) as usize;
+                variants.push(vec![AlternativeEntry::SfpSweep {
+                    lookback: lb,
+                    min_vol_mult,
+                }]);
+            }
+        }
+        AlternativeEntry::ChoppinessBreakout {
+            period,
+            max_chop,
+            lookback,
+        } => {
+            for delta in [-3_isize, 3] {
+                let lb = (lookback as isize + delta).clamp(10, 30) as usize;
+                variants.push(vec![AlternativeEntry::ChoppinessBreakout {
+                    period,
+                    max_chop,
+                    lookback: lb,
+                }]);
+            }
+        }
+        AlternativeEntry::IchimokuBreakout {
+            conversion,
+            base,
+            span_b,
+        } => {
+            for delta in [-2_isize, 2] {
+                let c = (conversion as isize + delta).clamp(7, 12) as usize;
+                variants.push(vec![AlternativeEntry::IchimokuBreakout {
+                    conversion: c,
+                    base,
+                    span_b,
+                }]);
+            }
+        }
+        AlternativeEntry::PivotReclaim { min_vol_mult } => {
+            for factor in [0.85_f64, 1.15] {
+                let m = (min_vol_mult * factor).clamp(0.8, 2.0);
+                variants.push(vec![AlternativeEntry::PivotReclaim { min_vol_mult: m }]);
+            }
+        }
+        AlternativeEntry::MfiReclaim { period, oversold } => {
+            for delta in [-4.0_f64, 4.0] {
+                let o = (oversold + delta).clamp(20.0, 35.0);
+                variants.push(vec![AlternativeEntry::MfiReclaim {
+                    period,
+                    oversold: o,
+                }]);
+            }
+        }
+        AlternativeEntry::StochRsiPop { period, threshold } => {
+            for delta in [-4.0_f64, 4.0] {
+                let t = (threshold + delta).clamp(15.0, 30.0);
+                variants.push(vec![AlternativeEntry::StochRsiPop {
+                    period,
+                    threshold: t,
+                }]);
+            }
+        }
+        AlternativeEntry::CciReclaim { period, threshold } => {
+            for delta in [-10.0_f64, 10.0] {
+                let t = (threshold + delta).clamp(-120.0, -80.0);
+                variants.push(vec![AlternativeEntry::CciReclaim {
+                    period,
+                    threshold: t,
+                }]);
+            }
+        }
+        AlternativeEntry::EfficiencyBreakout {
+            period,
+            min_efficiency,
+        } => {
+            for delta in [-0.08_f64, 0.08] {
+                let e = (min_efficiency + delta).clamp(0.35, 0.7);
+                variants.push(vec![AlternativeEntry::EfficiencyBreakout {
+                    period,
+                    min_efficiency: e,
+                }]);
+            }
+        }
         AlternativeEntry::EmaCross { .. } => {}
     }
     variants
@@ -952,6 +1037,14 @@ fn entry_scenario_family(params: &AlternativeGridParams) -> &'static str {
         Some(AlternativeEntry::MacdCross { .. }) => "macd_cross",
         Some(AlternativeEntry::VwapReclaim { .. }) => "vwap_reclaim",
         Some(AlternativeEntry::ObvBreakout { .. }) => "obv_breakout",
+        Some(AlternativeEntry::SfpSweep { .. }) => "sfp_sweep",
+        Some(AlternativeEntry::ChoppinessBreakout { .. }) => "choppiness_breakout",
+        Some(AlternativeEntry::IchimokuBreakout { .. }) => "ichimoku_breakout",
+        Some(AlternativeEntry::PivotReclaim { .. }) => "pivot_reclaim",
+        Some(AlternativeEntry::MfiReclaim { .. }) => "mfi_reclaim",
+        Some(AlternativeEntry::StochRsiPop { .. }) => "stoch_rsi_pop",
+        Some(AlternativeEntry::CciReclaim { .. }) => "cci_reclaim",
+        Some(AlternativeEntry::EfficiencyBreakout { .. }) => "efficiency_breakout",
         Some(AlternativeEntry::EmaCross { .. }) => "ema_cross",
         None => "empty",
     }

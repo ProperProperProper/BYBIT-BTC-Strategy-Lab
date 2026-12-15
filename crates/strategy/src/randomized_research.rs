@@ -630,6 +630,20 @@ fn sample_candidate(
             crate::alternative_grid::AlternativeEntry::MacdCross { .. } => "macd_cross",
             crate::alternative_grid::AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
             crate::alternative_grid::AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
+            crate::alternative_grid::AlternativeEntry::SfpSweep { .. } => "sfp_sweep",
+            crate::alternative_grid::AlternativeEntry::ChoppinessBreakout { .. } => {
+                "choppiness_breakout"
+            }
+            crate::alternative_grid::AlternativeEntry::IchimokuBreakout { .. } => {
+                "ichimoku_breakout"
+            }
+            crate::alternative_grid::AlternativeEntry::PivotReclaim { .. } => "pivot_reclaim",
+            crate::alternative_grid::AlternativeEntry::MfiReclaim { .. } => "mfi_reclaim",
+            crate::alternative_grid::AlternativeEntry::StochRsiPop { .. } => "stoch_rsi_pop",
+            crate::alternative_grid::AlternativeEntry::CciReclaim { .. } => "cci_reclaim",
+            crate::alternative_grid::AlternativeEntry::EfficiencyBreakout { .. } => {
+                "efficiency_breakout"
+            }
             crate::alternative_grid::AlternativeEntry::EmaCross { .. } => "legacy_cross",
         };
         if entries.len() + 1 == entry_count && scenarios.len() < 2 && scenarios.contains(scenario) {
@@ -745,7 +759,7 @@ fn sample_non_cross_entry(
     rng: &mut SplitMix64,
     bounds: RandomizedResearchBounds,
 ) -> AlternativeEntry {
-    match rng.usize(0, 11) {
+    match rng.usize(0, 19) {
         0 => AlternativeEntry::Breakout {
             lookback: rng.usize(bounds.breakout_lookback.0, bounds.breakout_lookback.1),
             buffer_pct: rng.f64(bounds.breakout_buffer_pct.0, bounds.breakout_buffer_pct.1),
@@ -797,8 +811,41 @@ fn sample_non_cross_entry(
         10 => AlternativeEntry::VwapReclaim {
             min_volume_mult: rng.f64(0.8, 2.0),
         },
-        _ => AlternativeEntry::ObvBreakout {
+        11 => AlternativeEntry::ObvBreakout {
             lookback: rng.usize(12, 48),
+        },
+        12 => AlternativeEntry::SfpSweep {
+            lookback: rng.usize(10, 30),
+            min_vol_mult: rng.f64(1.0, 2.5),
+        },
+        13 => AlternativeEntry::ChoppinessBreakout {
+            period: rng.usize(10, 20),
+            max_chop: rng.f64(38.0, 52.0),
+            lookback: rng.usize(10, 30),
+        },
+        14 => AlternativeEntry::IchimokuBreakout {
+            conversion: rng.usize(7, 12),
+            base: rng.usize(20, 30),
+            span_b: rng.usize(44, 60),
+        },
+        15 => AlternativeEntry::PivotReclaim {
+            min_vol_mult: rng.f64(0.8, 2.0),
+        },
+        16 => AlternativeEntry::MfiReclaim {
+            period: rng.usize(10, 20),
+            oversold: rng.f64(20.0, 35.0),
+        },
+        17 => AlternativeEntry::StochRsiPop {
+            period: rng.usize(10, 20),
+            threshold: rng.f64(15.0, 30.0),
+        },
+        18 => AlternativeEntry::CciReclaim {
+            period: rng.usize(14, 28),
+            threshold: rng.f64(-120.0, -80.0),
+        },
+        _ => AlternativeEntry::EfficiencyBreakout {
+            period: rng.usize(10, 24),
+            min_efficiency: rng.f64(0.35, 0.7),
         },
     }
 }
@@ -808,7 +855,7 @@ fn sample_exit(
     bounds: RandomizedResearchBounds,
     ordinal: usize,
 ) -> GridExitFamily {
-    match ordinal % 9 {
+    match ordinal % 14 {
         0 => GridExitFamily::Ladder,
         1 => GridExitFamily::CrossDownFull {
             min_profit_pct: rng.f64(bounds.exit_profit_pct.0, bounds.exit_profit_pct.1),
@@ -850,6 +897,26 @@ fn sample_exit(
             arm_atr_multiple: rng.f64(bounds.atr_multiplier.0, bounds.atr_multiplier.1),
             lock_atr_multiple: rng.f64(0.0, 1.0),
         },
+        9 => GridExitFamily::SupertrendTrail {
+            atr_period: rng.usize(7, 21),
+            multiplier: rng.f64(1.5, 3.5),
+        },
+        10 => GridExitFamily::DonchianLowTrail {
+            lookback: rng.usize(10, 30),
+        },
+        11 => GridExitFamily::RsiOverboughtExit {
+            period: rng.usize(10, 21),
+            threshold: rng.f64(68.0, 82.0),
+        },
+        12 => GridExitFamily::BollingerUpperExit {
+            period: rng.usize(14, 30),
+            std_mult: rng.f64(1.8, 2.8),
+        },
+        13 => GridExitFamily::StagnationExit {
+            max_hold_bars: rng.usize(bounds.exit_hold_bars.0, bounds.exit_hold_bars.1),
+            min_atr_progress: rng.f64(0.3, 1.5),
+            atr_period: rng.usize(bounds.atr_period.0, bounds.atr_period.1),
+        },
         _ => unreachable!(),
     }
 }
@@ -871,6 +938,14 @@ fn entry_family(entries: &[AlternativeEntry]) -> String {
             AlternativeEntry::MacdCross { .. } => "macd_cross",
             AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
             AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
+            AlternativeEntry::SfpSweep { .. } => "sfp_sweep",
+            AlternativeEntry::ChoppinessBreakout { .. } => "choppiness_breakout",
+            AlternativeEntry::IchimokuBreakout { .. } => "ichimoku_breakout",
+            AlternativeEntry::PivotReclaim { .. } => "pivot_reclaim",
+            AlternativeEntry::MfiReclaim { .. } => "mfi_reclaim",
+            AlternativeEntry::StochRsiPop { .. } => "stoch_rsi_pop",
+            AlternativeEntry::CciReclaim { .. } => "cci_reclaim",
+            AlternativeEntry::EfficiencyBreakout { .. } => "efficiency_breakout",
         })
         .collect::<Vec<_>>()
         .join("+")
@@ -910,6 +985,11 @@ fn exit_family(exit: GridExitFamily) -> String {
             ..
         } => "ratchet_atr_override",
         GridExitFamily::SmartBreakeven { .. } => "smart_breakeven",
+        GridExitFamily::SupertrendTrail { .. } => "supertrend_trail",
+        GridExitFamily::DonchianLowTrail { .. } => "donchian_low_trail",
+        GridExitFamily::RsiOverboughtExit { .. } => "rsi_overbought_exit",
+        GridExitFamily::BollingerUpperExit { .. } => "bollinger_upper_exit",
+        GridExitFamily::StagnationExit { .. } => "stagnation_exit",
     }
     .into()
 }

@@ -84,6 +84,30 @@ pub enum AlternativeEntry {
     VwapReclaim { min_volume_mult: f64 },
     /// Causal OBV breakout over prior `lookback` bars.
     ObvBreakout { lookback: usize },
+    /// Causal swing-failure-pattern sweep below prior `lookback` low with reclaim and volume.
+    SfpSweep { lookback: usize, min_vol_mult: f64 },
+    /// Causal Choppiness Index compression + prior `lookback` high breakout.
+    ChoppinessBreakout {
+        period: usize,
+        max_chop: f64,
+        lookback: usize,
+    },
+    /// Causal Ichimoku cloud breakout with Tenkan > Kijun.
+    IchimokuBreakout {
+        conversion: usize,
+        base: usize,
+        span_b: usize,
+    },
+    /// Causal classic pivot-point reclaim with volume confirmation.
+    PivotReclaim { min_vol_mult: f64 },
+    /// Causal Money Flow Index oversold reclaim.
+    MfiReclaim { period: usize, oversold: f64 },
+    /// Causal Stochastic RSI bullish %K/%D cross from oversold.
+    StochRsiPop { period: usize, threshold: f64 },
+    /// Causal CCI oversold reclaim above `-threshold`.
+    CciReclaim { period: usize, threshold: f64 },
+    /// Causal Kaufman Efficiency Ratio trend-efficiency breakout.
+    EfficiencyBreakout { period: usize, min_efficiency: f64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -162,6 +186,20 @@ pub enum GridExitFamily {
         atr_period: usize,
         arm_atr_multiple: f64,
         lock_atr_multiple: f64,
+    },
+    /// Causal Supertrend bearish flip exit.
+    SupertrendTrail { atr_period: usize, multiplier: f64 },
+    /// Causal Donchian lower-channel breakdown exit.
+    DonchianLowTrail { lookback: usize },
+    /// Causal RSI overbought roll-over exit.
+    RsiOverboughtExit { period: usize, threshold: f64 },
+    /// Causal Bollinger upper-band rejection exit.
+    BollingerUpperExit { period: usize, std_mult: f64 },
+    /// Causal stagnation exit when hold duration exceeds `max_hold_bars` without `min_atr_progress`.
+    StagnationExit {
+        max_hold_bars: usize,
+        min_atr_progress: f64,
+        atr_period: usize,
     },
 }
 
@@ -565,6 +603,14 @@ impl AlternativeGridParams {
                 AlternativeEntry::MacdCross { .. } => "macd_cross",
                 AlternativeEntry::VwapReclaim { .. } => "vwap_reclaim",
                 AlternativeEntry::ObvBreakout { .. } => "obv_breakout",
+                AlternativeEntry::SfpSweep { .. } => "sfp_sweep",
+                AlternativeEntry::ChoppinessBreakout { .. } => "choppiness_breakout",
+                AlternativeEntry::IchimokuBreakout { .. } => "ichimoku_breakout",
+                AlternativeEntry::PivotReclaim { .. } => "pivot_reclaim",
+                AlternativeEntry::MfiReclaim { .. } => "mfi_reclaim",
+                AlternativeEntry::StochRsiPop { .. } => "stoch_rsi_pop",
+                AlternativeEntry::CciReclaim { .. } => "cci_reclaim",
+                AlternativeEntry::EfficiencyBreakout { .. } => "efficiency_breakout",
                 AlternativeEntry::EmaCross { .. } => "legacy_cross",
             };
             scenarios.insert(scenario);
@@ -605,6 +651,16 @@ impl AlternativeGridParams {
                 AlternativeEntry::MacdCross { slow, signal, .. } => slow + signal + 2,
                 AlternativeEntry::VwapReclaim { .. } => 21,
                 AlternativeEntry::ObvBreakout { lookback } => lookback + 1,
+                AlternativeEntry::SfpSweep { lookback, .. } => lookback.max(20) + 1,
+                AlternativeEntry::ChoppinessBreakout {
+                    period, lookback, ..
+                } => period.max(lookback) + 1,
+                AlternativeEntry::IchimokuBreakout { base, span_b, .. } => span_b + base + 1,
+                AlternativeEntry::PivotReclaim { .. } => 21,
+                AlternativeEntry::MfiReclaim { period, .. }
+                | AlternativeEntry::CciReclaim { period, .. }
+                | AlternativeEntry::EfficiencyBreakout { period, .. } => period + 2,
+                AlternativeEntry::StochRsiPop { period, .. } => period * 2 + 4,
             })
             .max()
             .unwrap_or(0);
@@ -632,11 +688,20 @@ impl AlternativeGridParams {
             .map(|exit| match *exit {
                 GridExitFamily::AtrTrailing { atr_period, .. }
                 | GridExitFamily::SmartBreakeven { atr_period, .. }
+                | GridExitFamily::StagnationExit { atr_period, .. }
                 | GridExitFamily::Ratchet {
                     atr_period,
                     mode: RatchetMode::Atr,
                     ..
                 } => atr_period + 1,
+                GridExitFamily::SupertrendTrail { atr_period, .. }
+                | GridExitFamily::RsiOverboughtExit {
+                    period: atr_period, ..
+                } => atr_period + 2,
+                GridExitFamily::DonchianLowTrail { lookback }
+                | GridExitFamily::BollingerUpperExit {
+                    period: lookback, ..
+                } => lookback + 1,
                 _ => 0,
             })
             .max()
@@ -1012,11 +1077,40 @@ fn run_alternative_grid_replay_range(
     let trailing_atrs = params.exits.iter().find_map(|exit| match *exit {
         GridExitFamily::AtrTrailing { atr_period, .. }
         | GridExitFamily::SmartBreakeven { atr_period, .. }
+        | GridExitFamily::StagnationExit { atr_period, .. }
         | GridExitFamily::Ratchet {
             mode: RatchetMode::Atr,
             atr_period,
             ..
         } => Some(atrs_for(candles, atr_period)),
+        _ => None,
+    });
+    let supertrend_trail = params.exits.iter().find_map(|exit| match *exit {
+        GridExitFamily::SupertrendTrail {
+            atr_period,
+            multiplier,
+        } => {
+            let ohlcv = tr_core::indicators::Ohlcv::new(candles);
+            Some(tr_core::indicators::supertrend(
+                &ohlcv,
+                atr_period,
+                multiplier,
+            ))
+        }
+        _ => None,
+    });
+    let rsi_overbought_series = params.exits.iter().find_map(|exit| match *exit {
+        GridExitFamily::RsiOverboughtExit { period, .. } => {
+            let closes: Vec<f64> = candles.iter().map(|bar| bar.close).collect();
+            Some(tr_core::indicators::rsi(&closes, period))
+        }
+        _ => None,
+    });
+    let bollinger_upper_series = params.exits.iter().find_map(|exit| match *exit {
+        GridExitFamily::BollingerUpperExit { period, std_mult } => {
+            let closes: Vec<f64> = candles.iter().map(|bar| bar.close).collect();
+            Some(tr_core::indicators::bollinger(&closes, period, std_mult))
+        }
         _ => None,
     });
     let slip = slippage_bps / 10_000.0;
@@ -1181,6 +1275,60 @@ fn run_alternative_grid_replay_range(
                 }
                 _ => false,
             });
+            let supertrend_trail_hit = params.exits.iter().any(|exit| {
+                matches!(*exit, GridExitFamily::SupertrendTrail { .. })
+                    && i > 0
+                    && supertrend_trail
+                        .as_ref()
+                        .is_some_and(|st| st.up[i - 1] && !st.up[i])
+            });
+            let donchian_low_hit = params.exits.iter().any(|exit| match *exit {
+                GridExitFamily::DonchianLowTrail { lookback } if i >= lookback => {
+                    let min_low = candles[i - lookback..i]
+                        .iter()
+                        .map(|bar| bar.low)
+                        .fold(f64::INFINITY, f64::min);
+                    min_low.is_finite() && candles[i].close < min_low
+                }
+                _ => false,
+            });
+            let rsi_overbought_hit = params.exits.iter().any(|exit| match *exit {
+                GridExitFamily::RsiOverboughtExit { threshold, .. } if i > 0 => {
+                    rsi_overbought_series.as_ref().is_some_and(|r| {
+                        r[i - 1].is_finite()
+                            && r[i].is_finite()
+                            && r[i - 1] >= threshold
+                            && r[i] < r[i - 1]
+                    })
+                }
+                _ => false,
+            });
+            let bollinger_upper_hit = params.exits.iter().any(|exit| {
+                matches!(*exit, GridExitFamily::BollingerUpperExit { .. })
+                    && i > 0
+                    && bollinger_upper_series.as_ref().is_some_and(|bb| {
+                        bb.upper[i - 1].is_finite()
+                            && bb.upper[i].is_finite()
+                            && candles[i - 1].close >= bb.upper[i - 1]
+                            && candles[i].close < bb.upper[i]
+                    })
+            });
+            let stagnation_hit = params.exits.iter().any(|exit| match *exit {
+                GridExitFamily::StagnationExit {
+                    max_hold_bars,
+                    min_atr_progress,
+                    ..
+                } if i > 0 && open.hold_bars >= max_hold_bars => {
+                    let prior_atr = trailing_atrs
+                        .as_ref()
+                        .and_then(|values| values.get(i - 1))
+                        .copied()
+                        .unwrap_or(0.0);
+                    prior_atr > 0.0
+                        && open.peak_close < open.entry_price + min_atr_progress * prior_atr
+                }
+                _ => false,
+            });
 
             if pending.is_none() && stop_hits > 0 {
                 let start = open.next_sl;
@@ -1207,6 +1355,26 @@ fn run_alternative_grid_replay_range(
             } else if pending.is_none() && smart_breakeven_hit {
                 pending = Some(PendingAction::Full {
                     reason: "SMART_BREAKEVEN",
+                });
+            } else if pending.is_none() && supertrend_trail_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "SUPERTREND_TRAIL",
+                });
+            } else if pending.is_none() && donchian_low_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "DONCHIAN_LOW_TRAIL",
+                });
+            } else if pending.is_none() && rsi_overbought_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "RSI_OVERBOUGHT_EXIT",
+                });
+            } else if pending.is_none() && bollinger_upper_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "BOLLINGER_UPPER_EXIT",
+                });
+            } else if pending.is_none() && stagnation_hit {
+                pending = Some(PendingAction::Full {
+                    reason: "STAGNATION_EXIT",
                 });
             } else if pending.is_none()
                 && cross_down
@@ -1772,6 +1940,73 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
                 return Err("OBV breakout entry parameters are outside bounded ranges".into());
             }
         }
+        AlternativeEntry::SfpSweep {
+            lookback,
+            min_vol_mult,
+        } => {
+            if lookback < 2 || !min_vol_mult.is_finite() || min_vol_mult < 0.0 {
+                return Err("SFP sweep entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::ChoppinessBreakout {
+            period,
+            max_chop,
+            lookback,
+        } => {
+            if period < 2
+                || !max_chop.is_finite()
+                || !(0.0..=100.0).contains(&max_chop)
+                || lookback < 2
+            {
+                return Err(
+                    "choppiness breakout entry parameters are outside bounded ranges".into(),
+                );
+            }
+        }
+        AlternativeEntry::IchimokuBreakout {
+            conversion,
+            base,
+            span_b,
+        } => {
+            if conversion < 2 || base <= conversion || span_b <= base {
+                return Err(
+                    "Ichimoku breakout entry parameters are outside bounded ranges".into(),
+                );
+            }
+        }
+        AlternativeEntry::PivotReclaim { min_vol_mult } => {
+            if !min_vol_mult.is_finite() || min_vol_mult < 0.0 {
+                return Err("pivot reclaim entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::MfiReclaim { period, oversold } => {
+            if period < 2 || !oversold.is_finite() || !(5.0..=50.0).contains(&oversold) {
+                return Err("MFI reclaim entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::StochRsiPop { period, threshold } => {
+            if period < 2 || !threshold.is_finite() || !(0.0..=50.0).contains(&threshold) {
+                return Err("StochRSI pop entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::CciReclaim { period, threshold } => {
+            if period < 2 || !threshold.is_finite() || threshold <= 0.0 {
+                return Err("CCI reclaim entry parameters are outside bounded ranges".into());
+            }
+        }
+        AlternativeEntry::EfficiencyBreakout {
+            period,
+            min_efficiency,
+        } => {
+            if period < 2
+                || !min_efficiency.is_finite()
+                || !(0.0..=1.0).contains(&min_efficiency)
+            {
+                return Err(
+                    "efficiency breakout entry parameters are outside bounded ranges".into(),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -1938,6 +2173,51 @@ fn validate_exit(exit: GridExitFamily) -> Result<(), String> {
             }
             Ok(())
         }
+        GridExitFamily::SupertrendTrail {
+            atr_period,
+            multiplier,
+        } => {
+            if atr_period < 2 || !multiplier.is_finite() || multiplier <= 0.0 {
+                return Err("supertrend trail exit parameters are outside bounded ranges".into());
+            }
+            Ok(())
+        }
+        GridExitFamily::DonchianLowTrail { lookback } => {
+            if lookback < 2 {
+                return Err("donchian low trail lookback must be at least 2".into());
+            }
+            Ok(())
+        }
+        GridExitFamily::RsiOverboughtExit { period, threshold } => {
+            if period < 2 || !threshold.is_finite() || !(50.0..=95.0).contains(&threshold) {
+                return Err(
+                    "RSI overbought exit parameters are outside bounded ranges".into(),
+                );
+            }
+            Ok(())
+        }
+        GridExitFamily::BollingerUpperExit { period, std_mult } => {
+            if period < 2 || !std_mult.is_finite() || std_mult <= 0.0 {
+                return Err(
+                    "bollinger upper exit parameters are outside bounded ranges".into(),
+                );
+            }
+            Ok(())
+        }
+        GridExitFamily::StagnationExit {
+            max_hold_bars,
+            min_atr_progress,
+            atr_period,
+        } => {
+            if max_hold_bars < 2
+                || !min_atr_progress.is_finite()
+                || min_atr_progress < 0.0
+                || atr_period < 2
+            {
+                return Err("stagnation exit parameters are outside bounded ranges".into());
+            }
+            Ok(())
+        }
     }
 }
 
@@ -2035,7 +2315,15 @@ fn entry_slow_period(entry: AlternativeEntry) -> Option<usize> {
         | AlternativeEntry::AdxTrend { .. }
         | AlternativeEntry::MacdCross { .. }
         | AlternativeEntry::VwapReclaim { .. }
-        | AlternativeEntry::ObvBreakout { .. } => None,
+        | AlternativeEntry::ObvBreakout { .. }
+        | AlternativeEntry::SfpSweep { .. }
+        | AlternativeEntry::ChoppinessBreakout { .. }
+        | AlternativeEntry::IchimokuBreakout { .. }
+        | AlternativeEntry::PivotReclaim { .. }
+        | AlternativeEntry::MfiReclaim { .. }
+        | AlternativeEntry::StochRsiPop { .. }
+        | AlternativeEntry::CciReclaim { .. }
+        | AlternativeEntry::EfficiencyBreakout { .. } => None,
     }
 }
 
@@ -2202,6 +2490,120 @@ fn entry_signal(
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
             o[i].is_finite() && max_prior.is_finite() && o[i] > max_prior
+        }
+        AlternativeEntry::SfpSweep {
+            lookback,
+            min_vol_mult,
+        } => {
+            if i < lookback.max(20) || lookback == 0 || i >= candles.len() {
+                return false;
+            }
+            let prior_low = candles[i - lookback..i]
+                .iter()
+                .map(|bar| bar.low)
+                .fold(f64::INFINITY, f64::min);
+            let avg_vol = candles[i - 20..i].iter().map(|bar| bar.volume).sum::<f64>() / 20.0;
+            avg_vol > 0.0
+                && prior_low.is_finite()
+                && candles[i].low < prior_low
+                && candles[i].close > prior_low
+                && candles[i].volume >= min_vol_mult * avg_vol
+        }
+        AlternativeEntry::ChoppinessBreakout {
+            period,
+            max_chop,
+            lookback,
+        } => {
+            if i < period.max(lookback) || lookback == 0 || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let chop = tr_core::indicators::choppiness(&ohlcv, period);
+            let prior_high = candles[i - lookback..i]
+                .iter()
+                .map(|bar| bar.high)
+                .fold(f64::NEG_INFINITY, f64::max);
+            chop[i].is_finite()
+                && prior_high.is_finite()
+                && chop[i] <= max_chop
+                && candles[i].close > prior_high
+        }
+        AlternativeEntry::IchimokuBreakout {
+            conversion,
+            base,
+            span_b,
+        } => {
+            if i < span_b + base || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let ichi = tr_core::indicators::ichimoku(&ohlcv, conversion, base, span_b, base);
+            ichi.conversion[i].is_finite()
+                && ichi.base[i].is_finite()
+                && ichi.span_a[i].is_finite()
+                && ichi.span_b[i].is_finite()
+                && candles[i].close > ichi.span_a[i].max(ichi.span_b[i])
+                && ichi.conversion[i] > ichi.base[i]
+        }
+        AlternativeEntry::PivotReclaim { min_vol_mult } => {
+            if i < 20 || i >= candles.len() {
+                return false;
+            }
+            let prev = candles[i - 1];
+            let pp = (prev.high + prev.low + prev.close) / 3.0;
+            let avg_vol = candles[i - 20..i].iter().map(|bar| bar.volume).sum::<f64>() / 20.0;
+            avg_vol > 0.0
+                && pp.is_finite()
+                && prev.close <= pp
+                && candles[i].close > pp
+                && candles[i].volume >= min_vol_mult * avg_vol
+        }
+        AlternativeEntry::MfiReclaim { period, oversold } => {
+            if i < period + 1 || i >= candles.len() {
+                return false;
+            }
+            let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
+            let m = tr_core::indicators::mfi(&ohlcv, period);
+            m[i - 1].is_finite()
+                && m[i].is_finite()
+                && m[i - 1] <= oversold
+                && m[i] > oversold
+        }
+        AlternativeEntry::StochRsiPop { period, threshold } => {
+            if i < period * 2 + 3 || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let s = tr_core::indicators::stoch_rsi(&closes, period, period, 3, 3);
+            s.k[i - 1].is_finite()
+                && s.k[i].is_finite()
+                && s.d[i].is_finite()
+                && s.k[i - 1] <= threshold
+                && s.k[i] > s.d[i]
+        }
+        AlternativeEntry::CciReclaim { period, threshold } => {
+            if i < period + 1 || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let c = tr_core::indicators::cci(&closes, period);
+            c[i - 1].is_finite()
+                && c[i].is_finite()
+                && c[i - 1] <= -threshold
+                && c[i] > -threshold
+        }
+        AlternativeEntry::EfficiencyBreakout {
+            period,
+            min_efficiency,
+        } => {
+            if i < period + 1 || i >= candles.len() {
+                return false;
+            }
+            let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
+            let er = tr_core::indicators::efficiency_ratio(&closes, period);
+            er[i].is_finite()
+                && er[i] >= min_efficiency
+                && candles[i].close > candles[i - 1].close
         }
     }
 }
@@ -3696,7 +4098,7 @@ mod tests {
                 let wave = ((i as f64) * 0.25).sin() * 200.0;
                 let close = 50_000.0 + (i as f64) * 15.0 + wave;
                 Bar {
-                    ts: 1_700_000_000_000 + (i as i64) * 35 * 60_000,
+                    ts: 1_700_000_000 + (i as i64) * 35 * 60,
                     open: close - 20.0,
                     high: close + 50.0,
                     low: close - 50.0,
@@ -3716,6 +4118,132 @@ mod tests {
                     entry, i
                 );
             }
+        }
+    }
+
+    #[test]
+    fn new_5_exits_and_8_entries_validate_and_evaluate_causally() {
+        let new_entries = [
+            AlternativeEntry::SfpSweep {
+                lookback: 20,
+                min_vol_mult: 1.2,
+            },
+            AlternativeEntry::ChoppinessBreakout {
+                period: 14,
+                max_chop: 50.0,
+                lookback: 20,
+            },
+            AlternativeEntry::IchimokuBreakout {
+                conversion: 9,
+                base: 26,
+                span_b: 52,
+            },
+            AlternativeEntry::PivotReclaim { min_vol_mult: 1.1 },
+            AlternativeEntry::MfiReclaim {
+                period: 14,
+                oversold: 25.0,
+            },
+            AlternativeEntry::StochRsiPop {
+                period: 14,
+                threshold: 20.0,
+            },
+            AlternativeEntry::CciReclaim {
+                period: 20,
+                threshold: 100.0,
+            },
+            AlternativeEntry::EfficiencyBreakout {
+                period: 14,
+                min_efficiency: 0.4,
+            },
+        ];
+
+        let new_exits = [
+            GridExitFamily::SupertrendTrail {
+                atr_period: 10,
+                multiplier: 2.5,
+            },
+            GridExitFamily::DonchianLowTrail { lookback: 20 },
+            GridExitFamily::RsiOverboughtExit {
+                period: 14,
+                threshold: 70.0,
+            },
+            GridExitFamily::BollingerUpperExit {
+                period: 20,
+                std_mult: 2.0,
+            },
+            GridExitFamily::StagnationExit {
+                max_hold_bars: 24,
+                min_atr_progress: 0.5,
+                atr_period: 14,
+            },
+        ];
+
+        let bars: Vec<Bar> = (0..120)
+            .map(|i| {
+                let wave = ((i as f64) * 0.25).sin() * 200.0;
+                let close = 50_000.0 + (i as f64) * 15.0 + wave;
+                Bar {
+                    ts: 1_700_000_000 + (i as i64) * 35 * 60,
+                    open: close - 20.0,
+                    high: close + 50.0,
+                    low: close - 50.0,
+                    close,
+                    volume: 1_000.0 + (i as f64) * 10.0,
+                }
+            })
+            .collect();
+
+        for entry in new_entries {
+            let mut params = AlternativeGridParams::default();
+            params.entries = vec![
+                AlternativeEntry::Breakout {
+                    lookback: 20,
+                    buffer_pct: 0.002,
+                },
+                AlternativeEntry::EmaSlope {
+                    ema_period: 20,
+                    slope_bars: 5,
+                    min_slope_pct: 0.001,
+                },
+                entry,
+            ];
+            params
+                .validate_for_promotion()
+                .expect("new entry should validate for promotion");
+            assert!(params.minimum_history() >= 21);
+
+            for i in 0..bars.len() {
+                let full_sig = alternative_entry_signal_at(entry, i, &bars);
+                let prefix_sig = alternative_entry_signal_at(entry, i, &bars[..=i]);
+                assert_eq!(
+                    full_sig, prefix_sig,
+                    "entry {:?} must be strictly causal at bar {}",
+                    entry, i
+                );
+            }
+        }
+
+        for exit in new_exits {
+            let mut params = AlternativeGridParams::default();
+            params.exits = canonical_exit_stack(&[exit]);
+            params.validate().expect("new exit should validate");
+            assert!(params.exits.contains(&exit));
+            let score_start = params.minimum_history();
+            let _ = run_alternative_grid_replay_range(
+                "BTCUSDT",
+                35,
+                &bars,
+                params,
+                10_000.0,
+                0.0005,
+                2.0,
+                0.0,
+                score_start,
+                bars.len(),
+                true,
+                None,
+            )
+            .expect("replay with new exit should succeed");
         }
     }
 }
