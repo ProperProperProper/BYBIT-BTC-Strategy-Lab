@@ -1330,7 +1330,8 @@ fn run_alternative_grid_replay_range(
                 _ => false,
             });
 
-            if pending.is_none() && stop_hits > 0 {
+            // STOP_LOSS forbidden: rely on strategy exits and Safety EMA cross-down.
+            if false && pending.is_none() && stop_hits > 0 {
                 let start = open.next_sl;
                 open.next_sl += stop_hits;
                 pending = Some(if open.next_sl >= params.levels {
