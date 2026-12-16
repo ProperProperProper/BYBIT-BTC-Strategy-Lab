@@ -1195,6 +1195,7 @@ fn qualifies(candidate: &StagedCandidateReport) -> bool {
     candidate.result.max_drawdown.is_finite() && candidate.result.max_drawdown >= 0.0
 }
 
+#[cfg(test)]
 fn rank_with_regimes(
     left: &StagedCandidateReport,
     right: &StagedCandidateReport,

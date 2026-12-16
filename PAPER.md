@@ -110,7 +110,7 @@ To balance exploration breadth against causal execution fidelity, `staged_resear
 
 1. **Stage 1 — `EntryFinalists`**: Evaluates candidate entry stacks drawn from the 20 active entry families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`) paired with baseline exit configurations, retaining the top-performing entry finalists.
 2. **Stage 2 — `ExitRatchetFinalists`**: Pairs the Stage 1 entry finalists with candidate exit/ratchet configurations across the 11 exit families to identify complementary trade-management and profit-locking dynamics.
-3. **Stage 3 — `Combination` + `RiskRefinement`**: Crosses the surviving entry and exit finalists and applies targeted risk-parameter refinement (stop-loss, trailing-stop, and sizing bounds) to form candidate strategies.
+3. **Stage 3 — `Combination` + `RiskRefinement`**: Crosses the surviving entry and exit finalists and applies targeted risk-parameter refinement (trailing-stop, take-profit, and sizing bounds; no `STOP_LOSS`) to form candidate strategies.
 4. **Stage 4 — `FullWindowSelection`**: Evaluates all surviving candidates over the full **2,056-bar** 35m window (`256` warm-up + `1,800` scored bars) using exact causal next-candle replay.
 
 ### Scoring & Evidence Thresholds
