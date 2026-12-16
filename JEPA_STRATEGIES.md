@@ -120,6 +120,7 @@ Every exit stack includes a mandatory **safety EMA cross-down exit** (`safety_em
 - **Ranking**: Combines return, campaign confidence, `1.25×` drawdown penalty, Calmar bonus, **JEPA regime dispersion** (`traded_regimes / observed_regimes` across `Trend`, `Expansion`, `Compression`, `Chop`), and `RegimeStrategyAffinity` (in `staged_research.rs`).
 - **Cadence & Promotion Guards**: Research runs on a 15m (900s) cadence. In `bot.rs`, parameter promotions enforce a 2-candle minimum param run and a flat-position promotion guard. Dual **15m Adaptive Paper Trader** + **24h Daily Paper Trader** with web dashboard run in `paper_bot.rs`.
 - **Hard Promotion Gate**: `>= 3` campaigns (`MIN_BACKTEST_TRADES = 3`), positive net return, profit factor `>= 1.0`, valid finite drawdown, `3..=6` distinct entries across `>= 2` scenarios.
+- **No `STOP_LOSS` Rule**: Intrabar `STOP_LOSS` exits are forbidden in both JEPA's backtester (`alternative_grid.rs`) and live/paper execution (`bot.rs`); positions exit via strategy exit families and `Safety EMA` cross-down.
 
 ---
 
