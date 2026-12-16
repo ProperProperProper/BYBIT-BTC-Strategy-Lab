@@ -4502,11 +4502,14 @@ impl PaperTradingBot {
                 } else {
                     None
                 };
-                if let Some((r, trigger)) = short_exit.or_else(|| {
-                    risk_tracker
-                        .evaluate_intrabar_exit(current_price)
-                        .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
-                }) {
+                if let Some((r, trigger)) = short_exit
+                    .or_else(|| {
+                        risk_tracker
+                            .evaluate_intrabar_exit(current_price)
+                            .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
+                    })
+                    .filter(|(r, _)| *r != "STOP_LOSS")
+                {
                     risk_reason = Some(r);
                     executable_exit_price = Some(trigger);
                     // Preserve the first trigger price. The live quote may have
