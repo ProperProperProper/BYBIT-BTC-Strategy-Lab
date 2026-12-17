@@ -1271,7 +1271,7 @@ mod tests {
         let report = run_randomized_research(
             "BTCUSDT",
             &synthetic_five_days(),
-            test_config(99, 8),
+            test_config(99, 64),
             RandomizedResearchBounds::default(),
         )
         .unwrap();
@@ -1283,7 +1283,7 @@ mod tests {
             report.metadata.expected_candle_count,
             RESEARCH_WINDOW_35M_CANDLE_COUNT
         );
-        assert_eq!(report.metadata.unique_candidates, 8);
+        assert_eq!(report.metadata.unique_candidates, 64);
         assert!(report.metadata.fees_included);
         assert!(report.metadata.shared_order_engine);
         assert!(

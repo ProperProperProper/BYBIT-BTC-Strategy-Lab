@@ -6128,6 +6128,17 @@ impl RemediationExecutor for PaperTradingBot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remove_test_root(root: std::path::PathBuf) {
+        for _ in 0..100 {
+            match std::fs::remove_dir_all(&root) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
     use std::sync::Mutex;
 
     static SCHEDULER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -6410,7 +6421,7 @@ mod tests {
         };
         assert!(worker.persist_state().is_err());
         assert!(PaperTradingBot::new(root.clone()).positions.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(root);
     }
 
     #[test]
@@ -6427,7 +6438,7 @@ mod tests {
         bot.start_backtest_scheduler(false);
         assert_eq!(bot.research_cycle, 0);
         assert!(!bot.optimization_runtime.inflight.load(Ordering::Acquire));
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(root);
     }
 
     #[test]
