@@ -24,7 +24,9 @@ const EMA_SLOW: usize = 21;
 const EPSILON: f64 = 1.0e-12;
 
 /// A coarse state classification used for telemetry and bounded forecasts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
+)]
 pub enum JepaRegime {
     #[default]
     Unknown,
@@ -76,6 +78,44 @@ pub struct JepaForecast {
     pub horizons: [JepaHorizonForecast; 3],
 }
 
+/// Isolated-margin values available at a completed-bar decision boundary.
+/// Missing exchange fields remain missing; they are never inferred from price.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JepaRiskTelemetry {
+    pub completed_bar_ts: i64,
+    pub mark_ts: i64,
+    pub mark_price: Option<f64>,
+    pub margin_ratio: Option<f64>,
+    pub unrealized_pnl: Option<f64>,
+    pub liquidation_distance: Option<f64>,
+}
+
+impl JepaRiskTelemetry {
+    pub fn unavailable(completed_bar_ts: i64) -> Self {
+        Self {
+            completed_bar_ts,
+            mark_ts: completed_bar_ts,
+            mark_price: None,
+            margin_ratio: None,
+            unrealized_pnl: None,
+            liquidation_distance: None,
+        }
+    }
+
+    fn causal(self, completed_bar_ts: i64) -> bool {
+        self.completed_bar_ts == completed_bar_ts
+            && self.mark_ts <= completed_bar_ts
+            && self.mark_price.map_or(true, |v| v.is_finite() && v > 0.0)
+            && self
+                .margin_ratio
+                .map_or(true, |v| v.is_finite() && v >= 0.0)
+            && self.unrealized_pnl.map_or(true, |v| v.is_finite())
+            && self
+                .liquidation_distance
+                .map_or(true, |v| v.is_finite() && v >= 0.0)
+    }
+}
+
 /// Persisted causal JEPA state.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct JepaState {
@@ -114,6 +154,9 @@ pub struct JepaState {
     salience_history: Vec<JepaSalienceObservation>,
     #[serde(default)]
     pub strategy_affinity: RegimeStrategyAffinity,
+    /// Latest risk snapshot aligned to the last accepted completed bar.
+    #[serde(default)]
+    pub risk_telemetry: Option<JepaRiskTelemetry>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -187,7 +230,87 @@ impl Default for JepaState {
             salience: std::array::from_fn(|_| std::array::from_fn(|_| JepaSalience::default())),
             salience_history: Vec::new(),
             strategy_affinity: RegimeStrategyAffinity::default(),
+            risk_telemetry: None,
         }
+    }
+}
+
+impl JepaState {
+    /// Validate persisted state before it can influence a new decision. A
+    /// malformed neural artifact is recoverable by rebuilding from completed
+    /// candles; it must never be allowed to produce a trading signal.
+    pub fn validate_persisted(&self) -> std::result::Result<(), String> {
+        if !self.mean_error.is_finite()
+            || !self.regime_bias.is_finite()
+            || self.velocity.iter().any(|v| !v.is_finite())
+            || self.horizon_error.iter().any(|v| !v.is_finite())
+        {
+            return Err("non-finite JEPA state".into());
+        }
+        if self.last_ts.is_some_and(|ts| ts <= 0)
+            || self.recent_candles.windows(2).any(|w| w[1].ts <= w[0].ts)
+            || self.recent_candles.iter().any(|bar| !valid_bar(bar))
+        {
+            return Err("invalid or non-causal JEPA candle history".into());
+        }
+        if let Some(features) = self.last_features
+            && features.iter().any(|v| !v.is_finite())
+        {
+            return Err("non-finite JEPA features".into());
+        }
+        if self
+            .last_embedding
+            .is_some_and(|embedding| embedding.iter().any(|value| !value.is_finite()))
+        {
+            return Err("non-finite legacy JEPA embedding".into());
+        }
+        if self.last_forecast.is_some_and(|forecast| {
+            !forecast.uncertainty.is_finite()
+                || !forecast.horizons.iter().all(|horizon| {
+                    horizon.predicted_return.is_finite()
+                        && horizon.probability_up.is_finite()
+                        && horizon.probability_down.is_finite()
+                        && horizon.expected_favorable_move.is_finite()
+                        && horizon.expected_adverse_move.is_finite()
+                        && horizon.uncertainty.is_finite()
+                        && horizon.salience_confidence.is_finite()
+                        && horizon.salience_weights.iter().all(|v| v.is_finite())
+                })
+        }) {
+            return Err("non-finite JEPA forecast".into());
+        }
+        if self.salience.iter().flatten().any(|salience| {
+            !salience.confidence.is_finite()
+                || salience.weights.iter().any(|value| !value.is_finite())
+        }) {
+            return Err("non-finite JEPA salience".into());
+        }
+        if self
+            .strategy_affinity
+            .scores
+            .values()
+            .any(|value| !value.is_finite())
+        {
+            return Err("non-finite JEPA strategy affinity".into());
+        }
+        if self
+            .salience_history
+            .windows(2)
+            .any(|window| window[1].ts <= window[0].ts)
+            || self.salience_history.iter().any(|observation| {
+                observation.ts <= 0
+                    || !observation.close.is_finite()
+                    || !observation.features.finite()
+            })
+        {
+            return Err("invalid JEPA salience history".into());
+        }
+        if let Some(risk) = self.risk_telemetry
+            && !risk.causal(risk.completed_bar_ts)
+        {
+            return Err("invalid JEPA risk telemetry".into());
+        }
+        Ok(())
     }
 }
 
@@ -579,6 +702,23 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
     true
 }
 
+/// Observe a completed candle and its already-available isolated-margin mark.
+/// A stale, future, mismatched, or non-finite mark is rejected wholesale.
+pub fn observe_completed_with_risk(
+    state: &mut JepaState,
+    candles: &[Bar],
+    risk: JepaRiskTelemetry,
+) -> bool {
+    let Some(current) = candles.last() else {
+        return false;
+    };
+    if !risk.causal(current.ts) || !observe_completed(state, candles) {
+        return false;
+    }
+    state.risk_telemetry = Some(risk);
+    true
+}
+
 /// Observe a completed-candle series in O(n) time, matching bar-by-bar
 /// [`observe_completed`] bit-for-bit.
 ///
@@ -742,6 +882,7 @@ pub fn refine_from_backtest(
     let mut out = base.validated_for_entry();
     if !result.total_return_pct.is_finite()
         || !result.max_drawdown.is_finite()
+        || !(0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&result.max_drawdown)
         || !result.profit_factor.is_finite()
     {
         return out;
@@ -757,8 +898,9 @@ pub fn refine_from_backtest(
     // replay with low DD can cautiously tighten it by one. Both moves are
     // bounded and use only evidence from the completed result.
     let risk_bad = result.total_return_pct <= 0.0 || result.profit_factor < 1.0;
-    let robust =
-        result.total_return_pct > 0.0 && result.max_drawdown >= 0.0 && result.profit_factor >= 1.0;
+    let robust = result.total_return_pct > 0.0
+        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&result.max_drawdown)
+        && result.profit_factor >= 1.0;
     if risk_bad && confidence >= 0.25 {
         out.donchian_lookback = out.donchian_lookback.saturating_add(1);
         out.min_rel_volume = (out.min_rel_volume + 0.02 * confidence)
@@ -770,6 +912,7 @@ pub fn refine_from_backtest(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -792,6 +935,7 @@ mod tests {
     #[test]
     fn learner_is_causal_and_bounded() {
         let b = |i: i64, c: f64| Bar::new(i, c, c + 1.0, c - 1.0, c, 100.0);
+        #[allow(clippy::field_reassign_with_default)]
         let mut state = JepaState::default();
         for i in 0..26 {
             assert!(observe(&mut state, &b(i, 100.0), &b(i + 1, 100.1)));
@@ -1014,16 +1158,22 @@ mod tests {
             total_return_pct: -2.0,
             win_rate: 0.0,
             profit_factor: 0.5,
-            max_drawdown: 12.0,
+            max_drawdown: 4.0,
             total_trades: 0,
             sharpe: 0.0,
             ending_equity: 0.0,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         let refined = refine_from_backtest(&state, &result, &base);
         assert_ne!(refined.donchian_lookback, base.donchian_lookback);
         assert_eq!(refined, refine_from_backtest(&state, &result, &base));
         assert!((2..=45).contains(&refined.donchian_lookback));
+        result.max_drawdown = crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT;
+        assert_eq!(
+            base.validated_for_entry(),
+            refine_from_backtest(&state, &result, &base)
+        );
         result.total_return_pct = f64::NAN;
         assert_eq!(
             base.validated_for_entry(),
@@ -1047,7 +1197,10 @@ mod tests {
         let batch_count = observe_completed_batch(&mut batched, &input);
         assert_eq!(batch_count, expected_count);
         assert_eq!(batched.samples, bar_by_bar.samples);
-        assert_eq!(batched.mean_error.to_bits(), bar_by_bar.mean_error.to_bits());
+        assert_eq!(
+            batched.mean_error.to_bits(),
+            bar_by_bar.mean_error.to_bits()
+        );
         assert_eq!(
             batched.regime_bias.to_bits(),
             bar_by_bar.regime_bias.to_bits()
@@ -1082,7 +1235,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(batched.recent_candles.len(), bar_by_bar.recent_candles.len());
+        assert_eq!(
+            batched.recent_candles.len(),
+            bar_by_bar.recent_candles.len()
+        );
         assert_eq!(
             serde_json::to_vec(&batched).expect("serialize batch"),
             serde_json::to_vec(&bar_by_bar).expect("serialize bar_by_bar")
@@ -1136,5 +1292,41 @@ mod tests {
         let json = serde_json::to_string(&state).expect("serialize JepaState");
         let decoded: JepaState = serde_json::from_str(&json).expect("deserialize JepaState");
         assert_eq!(decoded.strategy_affinity, state.strategy_affinity);
+    }
+
+    #[test]
+    fn risk_telemetry_requires_completed_bar_alignment_and_preserves_unknowns() {
+        let candles: Vec<_> = (0..30)
+            .map(|i| Bar::new(i, 100.0, 101.0, 99.0, 100.0 + i as f64 * 0.1, 10.0))
+            .collect();
+        let mut state = JepaState::default();
+        let accepted = JepaRiskTelemetry {
+            completed_bar_ts: 29,
+            mark_ts: 29,
+            mark_price: Some(103.0),
+            margin_ratio: Some(0.12),
+            unrealized_pnl: Some(-2.5),
+            liquidation_distance: None,
+        };
+        assert!(observe_completed_with_risk(&mut state, &candles, accepted));
+        assert_eq!(state.risk_telemetry, Some(accepted));
+
+        let before = state.clone();
+        let future_mark = JepaRiskTelemetry {
+            mark_ts: 30,
+            ..accepted
+        };
+        assert!(!observe_completed_with_risk(
+            &mut state,
+            &candles,
+            future_mark
+        ));
+        assert_eq!(state.risk_telemetry, before.risk_telemetry);
+        assert_eq!(JepaRiskTelemetry::unavailable(29).margin_ratio, None);
+        assert_eq!(JepaRiskTelemetry::unavailable(29).unrealized_pnl, None);
+        assert_eq!(
+            JepaRiskTelemetry::unavailable(29).liquidation_distance,
+            None
+        );
     }
 }

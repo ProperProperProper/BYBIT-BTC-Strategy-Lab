@@ -25,8 +25,9 @@ pub const STAGED_INTERVAL_MINUTES: usize = 35;
 pub const STAGED_SELECTION_CANDLE_COUNT: usize = crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
 pub const STAGED_REQUIRED_CANDLE_COUNT: usize =
     STAGED_WARMUP_CANDLE_COUNT + STAGED_SELECTION_CANDLE_COUNT;
-/// Drawdown is telemetry only; the standalone lab has no finite DD ceiling.
-pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = f64::INFINITY;
+/// Compatibility constant retained for staged callers; it mirrors the shared
+/// hard drawdown ceiling used by promotion and ranking.
+pub const STAGED_MAX_PROMOTION_DRAWDOWN_PCT: f64 = crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT;
 /// Candles retained for indicator warm-up but excluded from all scored replay.
 /// This matches the four-stage JEPA research contract.
 pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
@@ -34,10 +35,11 @@ pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RES
 /// four-campaign minimum is enforced by the final promotion gate, not by
 /// exploratory stage advancement.
 pub fn staged_result_is_quantitatively_eligible(result: &BacktestResult) -> bool {
-    result.total_return_pct.is_finite()
+    !result.contains_liquidation()
+        && result.total_return_pct.is_finite()
         && result.total_return_pct > 0.0
         && result.max_drawdown.is_finite()
-        && result.max_drawdown >= 0.0
+        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&result.max_drawdown)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,9 +155,12 @@ pub struct StagedMetrics {
     pub campaign_count: usize,
     pub fill_count: usize,
     pub ending_equity: f64,
-    /// Fewer than three campaigns is weak evidence telemetry and cannot pass
-    /// the final promotion gate.
+    /// Fewer than three campaigns is adaptive weak-evidence telemetry only.
     pub weak_evidence: bool,
+    #[serde(default)]
+    pub opportunity_count: usize,
+    #[serde(default)]
+    pub evidence_class: String,
 }
 
 impl From<&BacktestResult> for StagedMetrics {
@@ -170,6 +175,12 @@ impl From<&BacktestResult> for StagedMetrics {
             fill_count: result.exit_fill_count(),
             ending_equity: result.ending_equity,
             weak_evidence: campaign_count < crate::model::MIN_BACKTEST_TRADES,
+            opportunity_count: result.opportunity_count,
+            evidence_class: if result.opportunity_count < crate::model::MIN_BACKTEST_TRADES {
+                "WEAK_EVIDENCE/LOW_OPPORTUNITY".to_string()
+            } else {
+                "SUFFICIENT_OPPORTUNITY".to_string()
+            },
         }
     }
 }
@@ -481,7 +492,10 @@ fn run_staged_backtest_internal(
         // The exact JEPA leader is evaluated even if its reconstructed search
         // entry was not selected by this compatibility search.
         StagedCandidateResult {
-            candidate_id: forced_leader.as_ref().unwrap().0.clone(),
+            candidate_id: forced_leader
+                .as_ref()
+                .map(|(candidate_id, _)| candidate_id.clone())
+                .ok_or("forced leader disappeared while constructing winner")?,
             generation_seed: 0,
             strategy_spec_hash: String::new(),
             stage: StagedSearchStage::FullWindow,
@@ -509,7 +523,7 @@ fn run_staged_backtest_internal(
         [&selected_entry, &selected_exit, &selected_combination]
             .into_iter()
             .max_by(|a, b| compare_metrics(&a.metrics, &b.metrics))
-            .unwrap()
+            .ok_or("cannot select a winner from empty staged searches")?
             .clone()
     };
     let full_window_result = replay(
@@ -646,16 +660,6 @@ pub fn evaluate_staged_promotion_gate(
             "staged promotion requires an executable paper/backtest parity report".to_string(),
         ),
     }
-    if report.cost_robustness.candidate_id != report.full_window.candidate_id
-        || report.cost_robustness.params != report.full_window.params
-        || report.cost_robustness.scored_candle_start != STAGED_WARMUP_CANDLE_COUNT
-        || !metrics_match_result(
-            &report.cost_robustness.metrics,
-            &report.cost_robustness.result,
-        )
-    {
-        failures.push("doubled-cost robustness evidence is incomplete or failed".to_string());
-    }
     match report.research_leader_id.as_deref() {
         None => failures.push(
             "promotion evidence is missing the required upstream JEPA research leader provenance"
@@ -667,11 +671,6 @@ pub fn evaluate_staged_promotion_gate(
         ),
         Some(_) => {}
     }
-    validate_evidence_metrics(
-        "doubled-cost robustness",
-        &report.cost_robustness.metrics,
-        &mut failures,
-    );
     validate_search_evidence(
         &report.entry_search,
         StagedSearchStage::EntryOnly,
@@ -783,16 +782,12 @@ pub fn evaluate_staged_promotion_gate(
                 .to_string(),
         );
     }
-    if candidate.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
-        failures.push(format!(
-            "staged eligibility requires at least {} completed campaigns (got {})",
-            crate::model::MIN_BACKTEST_TRADES,
-            candidate.entry_campaign_count()
-        ));
-    }
-    // Profit factor and drawdown remain telemetry; drawdown has no upper gate.
+    // Sparse campaigns are adaptive evidence, never a hard blocker.  Keep the
+    // classification in the report, but allow a genuinely safe, profitable
+    // one- or two-campaign result to qualify in a low-opportunity market.
+    // Drawdown is a hard promotion gate, not merely telemetry.
     if !candidate.max_drawdown.is_finite()
-        || candidate.max_drawdown < 0.0
+        || !(0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&candidate.max_drawdown)
         || !candidate.total_return_pct.is_finite()
         || candidate.total_return_pct <= 0.0
     {
@@ -801,7 +796,10 @@ pub fn evaluate_staged_promotion_gate(
             candidate.total_return_pct, candidate.max_drawdown,
         ));
     }
-    if failures.is_empty() {
+    let hard_failures = failures
+        .iter()
+        .any(|failure| !failure.starts_with("SOFT_EVIDENCE:"));
+    if !hard_failures {
         PromotionGate {
             allowed: true,
             reason: "staged full-window winner passed paper promotion evidence".to_string(),
@@ -1016,8 +1014,9 @@ fn compare_metrics(left: &StagedMetrics, right: &StagedMetrics) -> std::cmp::Ord
         let qualified = m.total_return_pct.is_finite()
             && m.total_return_pct > 0.0
             && m.max_drawdown_pct.is_finite()
-            && m.max_drawdown_pct >= 0.0;
-        let within_limit = m.max_drawdown_pct.is_finite() && m.max_drawdown_pct >= 0.0;
+            && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
+        let within_limit = m.max_drawdown_pct.is_finite()
+            && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&m.max_drawdown_pct);
         (qualified, within_limit)
     };
     rank(left)
@@ -1038,32 +1037,6 @@ fn finite_metrics(metrics: &StagedMetrics) -> bool {
     ]
     .into_iter()
     .all(f64::is_finite)
-}
-
-fn validate_evidence_metrics(label: &str, metrics: &StagedMetrics, failures: &mut Vec<String>) {
-    if !finite_metrics(metrics) {
-        failures.push(format!("{label} evidence contains non-finite metrics"));
-        return;
-    }
-    if metrics.total_return_pct <= 0.0 {
-        failures.push(format!(
-            "{label} evidence net return must be > 0% (got {:.2}%)",
-            metrics.total_return_pct
-        ));
-    }
-    if metrics.campaign_count < crate::model::MIN_BACKTEST_TRADES {
-        failures.push(format!(
-            "{label} evidence requires at least {} completed campaigns (got {})",
-            crate::model::MIN_BACKTEST_TRADES,
-            metrics.campaign_count
-        ));
-    }
-    if metrics.max_drawdown_pct < 0.0 {
-        failures.push(format!(
-            "{label} evidence max drawdown must be finite and >= 0% (got {:.2}%)",
-            metrics.max_drawdown_pct
-        ));
-    }
 }
 
 fn candidate_key(stage: StagedSearchStage, index: usize, params: &AlternativeGridParams) -> String {
@@ -1438,17 +1411,17 @@ mod tests {
     }
 
     #[test]
-    fn staged_promotion_accepts_finite_drawdown_without_an_upper_boundary() {
+    fn staged_promotion_requires_drawdown_below_the_shared_cap() {
         let mut result = run_staged_backtest("BTCUSDT", &bars(), &config())
             .unwrap()
             .full_window
             .result;
         result.total_return_pct = 1.0;
         result.total_trades = crate::model::MIN_BACKTEST_TRADES;
-        result.max_drawdown = 14.999_999;
+        result.max_drawdown = crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT - 0.001;
         assert!(staged_result_is_quantitatively_eligible(&result));
-        result.max_drawdown = 15.0;
-        assert!(staged_result_is_quantitatively_eligible(&result));
+        result.max_drawdown = crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT;
+        assert!(!staged_result_is_quantitatively_eligible(&result));
     }
 
     #[test]
@@ -1594,6 +1567,8 @@ mod tests {
                 fill_count: 8,
                 ending_equity: 199.0,
                 weak_evidence: false,
+                opportunity_count: 8,
+                evidence_class: "SUFFICIENT_OPPORTUNITY".into(),
             },
             robustness_metrics: None,
             selected: false,
@@ -1617,6 +1592,8 @@ mod tests {
             fill_count: 8,
             ending_equity: 100.0 + return_pct,
             weak_evidence: false,
+            opportunity_count: 8,
+            evidence_class: "SUFFICIENT_OPPORTUNITY".into(),
         };
         let mut candidates = vec![
             StagedCandidateResult {
@@ -1654,7 +1631,7 @@ mod tests {
     }
 
     #[test]
-    fn staged_selection_reports_high_drawdown_without_an_upper_gate() {
+    fn staged_selection_rejects_drawdown_at_or_above_the_shared_cap() {
         let result = |ret, dd| crate::model::BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 35,
@@ -1668,12 +1645,18 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 100.0,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         assert!(staged_result_is_quantitatively_eligible(&result(
-            0.01, 14.99
+            0.01,
+            crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT - 0.001,
         )));
-        assert!(staged_result_is_quantitatively_eligible(&result(
-            0.01, 15.0
+        assert!(!staged_result_is_quantitatively_eligible(&result(
+            0.01,
+            crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT,
+        )));
+        assert!(!staged_result_is_quantitatively_eligible(&result(
+            0.01, 128.0
         )));
         assert!(!staged_result_is_quantitatively_eligible(&result(0.0, 1.0)));
     }

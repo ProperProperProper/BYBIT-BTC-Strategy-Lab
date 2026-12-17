@@ -143,7 +143,10 @@ fn observe_completed_batch_matches_bar_by_bar_observe_completed_bit_for_bit() {
     let batch_observed = observe_completed_batch(&mut batched, &input);
     assert_eq!(batch_observed, expected_observed);
     assert_eq!(batched.samples, bar_by_bar.samples);
-    assert_eq!(batched.mean_error.to_bits(), bar_by_bar.mean_error.to_bits());
+    assert_eq!(
+        batched.mean_error.to_bits(),
+        bar_by_bar.mean_error.to_bits()
+    );
     assert_eq!(
         batched.regime_bias.to_bits(),
         bar_by_bar.regime_bias.to_bits()

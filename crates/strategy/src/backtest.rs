@@ -265,6 +265,7 @@ pub fn run_backtest_range(
 /// single-position execution ledger. The router is a union of causal signals;
 /// once a position exists, all additional signals are ignored by the normal
 /// position guard in the replay loop.
+#[allow(clippy::too_many_arguments)]
 pub fn run_backtest_range_with_entry_families(
     symbol: &str,
     interval: usize,
@@ -322,6 +323,7 @@ fn empty_backtest_result(
             0.0
         },
         funding_pnl: 0.0,
+        opportunity_count: 0,
     }
 }
 
@@ -409,6 +411,7 @@ fn run_backtest_range_internal(
     // quote/open instead of filling on the signal candle's close.
     let mut pending_entry = false;
     let mut pending_signal_time = None;
+    let mut opportunity_count = 0usize;
     for (candle_index, candle) in candles.iter().enumerate() {
         let sig = signals.iter().find(|signal| signal.bar_time == candle.ts);
         if let Some(cutoff) = oos_start_ts
@@ -451,10 +454,42 @@ fn run_backtest_range_internal(
             let mut risk_reason = None;
             let mut hard_exit_price = None;
 
+            // Isolated positions are forcibly closed at the exchange
+            // liquidation price. Do this before ordinary strategy exits and
+            // use the intrabar adverse extreme; otherwise a candle can mark a
+            // still-open position below zero and report impossible DD.
+            let liq_position = crate::isolated_margin::IsolatedPosition {
+                side: if is_short {
+                    crate::isolated_margin::PositionSide::Short
+                } else {
+                    crate::isolated_margin::PositionSide::Long
+                },
+                quantity: position_qty,
+                entry_price,
+                mark_price: if is_short { candle.high } else { candle.low },
+                leverage: tr_data::ISOLATED_LEVERAGE as f64,
+                extra_margin: 0.0,
+                risk_tier: crate::isolated_margin::RiskTier {
+                    risk_limit: 2_000_000.0,
+                    maintenance_margin_rate: 0.005,
+                    maintenance_margin_deduction: 0.0,
+                },
+            };
+            if let Ok(liq_price) =
+                crate::isolated_margin::liquidation_price(liq_position, tr_data::TAKER_FEE_RATE)
+                && ((!is_short && candle.low <= liq_price)
+                    || (is_short && candle.high >= liq_price))
+            {
+                risk_reason = Some("LIQUIDATION");
+                hard_exit_price = Some(liq_price);
+            }
+
             // Check the adverse side first when a candle touches both risk
             // levels: long stops are hit on the low before a high target;
             // short stops are hit on the high before a low target.
-            if let Some(tracker) = risk_tracker.as_mut() {
+            if risk_reason.is_none()
+                && let Some(tracker) = risk_tracker.as_mut()
+            {
                 let probes = if is_short {
                     [candle.high, candle.low]
                 } else {
@@ -471,18 +506,24 @@ fn run_backtest_range_internal(
 
             // Positions are not closed at a session boundary; only the causal
             // ATR14 risk state can close an open long.
-            let action = adaptive_exit_decision(AdaptiveExitInput {
-                entry_price,
-                current_price: hard_exit_price.unwrap_or(candle.close),
-                qty: position_qty,
-                initial_qty,
-                exit_stage,
-                bar_time: candle.ts,
-                last_exit_bar_time,
-                risk_reason,
-                strategy_exit: false,
-                reversal: false,
-            });
+            let action = if risk_reason == Some("LIQUIDATION") {
+                AdaptiveExitAction::Full {
+                    reason: "LIQUIDATION",
+                }
+            } else {
+                adaptive_exit_decision(AdaptiveExitInput {
+                    entry_price,
+                    current_price: hard_exit_price.unwrap_or(candle.close),
+                    qty: position_qty,
+                    initial_qty,
+                    exit_stage,
+                    bar_time: candle.ts,
+                    last_exit_bar_time,
+                    risk_reason,
+                    strategy_exit: false,
+                    reversal: false,
+                })
+            };
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),
                 AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
@@ -672,6 +713,14 @@ fn run_backtest_range_internal(
                 }
             })
         };
+        // Count causal, eligible signals before execution filters. This is
+        // deliberately independent of whether the account is occupied, the
+        // quantity rounds to zero, or a fill is later rejected. The signal is
+        // evaluated on the completed current candle and queued for the next
+        // candle, so no forming/future bar can contribute.
+        if technical_vetting && entry_fired {
+            opportunity_count = opportunity_count.saturating_add(1);
+        }
         if position_qty == 0.0 && !exit_occurred && technical_vetting && entry_fired {
             pending_entry = true;
             pending_signal_time = sig.map(|signal| signal.bar_time).or(Some(candle.ts));
@@ -788,6 +837,7 @@ fn run_backtest_range_internal(
         sharpe: 0.0,
         ending_equity: 0.0,
         funding_pnl: 0.0,
+        opportunity_count: opportunity_count,
     };
     let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
 
@@ -806,12 +856,13 @@ fn run_backtest_range_internal(
         sharpe,
         ending_equity,
         funding_pnl,
+        opportunity_count,
     }
 }
 
 pub(crate) fn campaign_returns(trades: &[Trade]) -> Vec<f64> {
     let mut grouped: Vec<((String, u64), f64)> = Vec::new();
-    for trade in trades {
+    for trade in trades.iter().filter(|trade| trade.reason != "END_OF_DATA") {
         let key = (trade.entry_time.clone(), trade.entry_price.to_bits());
         if let Some((_, sum)) = grouped.iter_mut().find(|(k, _)| *k == key) {
             *sum += trade.return_pct;
@@ -919,6 +970,7 @@ pub fn stitch_walk_forward_results(
         sharpe: 0.0,
         ending_equity: 0.0,
         funding_pnl: 0.0,
+        opportunity_count: 0,
     };
     let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
     let sharpe = sharpe_from_returns(&campaign_returns(&all_trades));
@@ -936,6 +988,7 @@ pub fn stitch_walk_forward_results(
         sharpe,
         ending_equity,
         funding_pnl,
+        opportunity_count: 0,
     }
 }
 
@@ -1297,11 +1350,18 @@ mod tests {
     }
 
     #[test]
-    fn short_candle_hitting_both_levels_fills_stop_loss() {
+    fn short_candle_liquidates_before_stop_loss_on_same_candle() {
         let mut candles: Vec<Bar> = (0..100)
             .map(|i| {
                 let price = 120.0 - i as f64 * 0.2;
-                Bar::new(i * 60, price + 0.1, price + 0.3, price - 0.3, price, 1_000.0)
+                Bar::new(
+                    i * 60,
+                    price + 0.1,
+                    price + 0.3,
+                    price - 0.3,
+                    price,
+                    1_000.0,
+                )
             })
             .collect();
         // Force a sharp drop so short entry triggers, then a wide candle hitting both stop and TP.
@@ -1324,7 +1384,9 @@ mod tests {
             "short setup should produce at least one trade"
         );
         let collision_trade = &res.trades[0];
-        assert_eq!(collision_trade.reason, "STOP_LOSS");
+        assert_eq!(collision_trade.reason, "LIQUIDATION");
+        assert_eq!(collision_trade.exit_time, "3120");
+        assert!(res.max_drawdown <= 100.0);
     }
 
     #[test]
@@ -1370,6 +1432,7 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 96.3,
             funding_pnl: -10.0,
+            opportunity_count: 0,
         };
         let stitched = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[fold]);
         assert_eq!(stitched.trades.len(), 2);

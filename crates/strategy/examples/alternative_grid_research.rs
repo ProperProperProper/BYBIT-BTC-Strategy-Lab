@@ -6,7 +6,10 @@ use std::error::Error;
 use std::fs;
 
 use tr_core::Timeframe;
-use tr_data::{BACKTEST_SLIPPAGE_BPS, BarCache, PRODUCTION_STRATEGY_INTERVAL_MINUTES, TAKER_FEE_RATE, runtime_dir};
+use tr_data::{
+    BACKTEST_SLIPPAGE_BPS, BarCache, PRODUCTION_STRATEGY_INTERVAL_MINUTES, TAKER_FEE_RATE,
+    runtime_dir,
+};
 use tr_strategy::{
     bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
     exact_trailing_five_day_35m,

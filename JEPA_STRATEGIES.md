@@ -119,7 +119,7 @@ Every exit stack includes a mandatory **safety EMA cross-down exit** (`safety_em
   4. `FullWindowSelection`
 - **Ranking**: Combines return, campaign confidence, `1.25×` drawdown penalty, Calmar bonus, **JEPA regime dispersion** (`traded_regimes / observed_regimes` across `Trend`, `Expansion`, `Compression`, `Chop`), and `RegimeStrategyAffinity` (in `staged_research.rs`).
 - **Cadence & Promotion Guards**: Research runs on a 15m (900s) cadence. In `bot.rs`, parameter promotions enforce a 2-candle minimum param run and a flat-position promotion guard. Dual **15m Adaptive Paper Trader** + **24h Daily Paper Trader** with web dashboard run in `paper_bot.rs`.
-- **Hard Promotion Gate**: `>= 3` campaigns (`MIN_BACKTEST_TRADES = 3`), positive net return, profit factor `>= 1.0`, valid finite drawdown, `3..=6` distinct entries across `>= 2` scenarios.
+- **Hard Promotion Gate**: positive net return, profit factor `>= 1.0`, finite non-negative drawdown `< MAX_FULL_WINDOW_DRAWDOWN_PCT` (`4.99%`), valid data/structure, causal replay/parity evidence, and `3..=6` distinct entries across `>= 2` scenarios. Campaign and opportunity counts are adaptive evidence telemetry: sparse safe candidates may continue, but no-trade candidates and liquidating candidates cannot promote.
 - **No `STOP_LOSS` Rule**: Intrabar `STOP_LOSS` exits are forbidden in both JEPA's backtester (`alternative_grid.rs`) and live/paper execution (`bot.rs`); positions exit via strategy exit families and `Safety EMA` cross-down.
 
 ---
@@ -130,7 +130,7 @@ Every exit stack includes a mandatory **safety EMA cross-down exit** (`safety_em
 JEPA's goal is to **maximize net profit across changing 35-minute BTCUSDT market regimes while controlling drawdown**, rather than overfitting to a single isolated burst. It prefers strategies that:
 - Generate positive returns across multiple distinct market regimes (`regime_dispersion_score`),
 - Maintain strong risk-adjusted returns (`Calmar`-style reward with `1.25×` drawdown penalty), and
-- Pass strict causal next-candle replay (`MIN_BACKTEST_TRADES = 3`, `ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`).
+- Pass strict causal next-candle replay and the shared safety/promotion contract (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`).
 
 ### Structure
 - **Online State (`jepa.rs`)**: `JepaState` maintains causal market-state embeddings, uncertainty estimates, sample counts, and `RegimeStrategyAffinity`.
@@ -146,3 +146,4 @@ JEPA's goal is to **maximize net profit across changing 35-minute BTCUSDT market
 - **Causal Feature Extraction**: Computes strictly backward-looking return, ATR/volatility, EMA slope, and range-compression features on completed 35m bars only.
 - **Regime Dispersion Scoring (`regime_dispersion_score`)**: Measures `traded_regimes / observed_regimes` across the 1,800-bar scored window so concentrated one-burst strategies are penalized.
 - **Exact Causal Replay Gate**: Every finalist is replayed bar-by-bar with next-candle execution, taker fees, and slippage before it can be promoted to paper trading.
+- **Candidate/code boundary**: JEPA produces parameter candidates and evidence, not executable trading code. Only the fixed, versioned Rust paper executor can turn a validated candidate into an order.

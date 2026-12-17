@@ -664,8 +664,7 @@ pub fn cyber_cycle(values: &[f64], alpha: f64) -> (Vec<f64>, Vec<f64>) {
             let cur = if finite_count < 7 {
                 (px[0] - 2.0 * px[1] + px[2]) / 4.0
             } else {
-                (1.0 - 0.5 * a).powi(2) * (sm_cur - 2.0 * sm1 + sm2)
-                    + 2.0 * (1.0 - a) * c1
+                (1.0 - 0.5 * a).powi(2) * (sm_cur - 2.0 * sm1 + sm2) + 2.0 * (1.0 - a) * c1
                     - (1.0 - a).powi(2) * c2
             };
             sm2 = sm1;

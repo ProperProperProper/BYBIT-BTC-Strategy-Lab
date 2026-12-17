@@ -104,6 +104,7 @@ impl PaperOrderEngine {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn place_signed(
         &mut self,
         direction: TradeDirection,

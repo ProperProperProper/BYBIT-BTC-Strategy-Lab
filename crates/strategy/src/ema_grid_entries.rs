@@ -591,6 +591,7 @@ pub fn run_alternative_ema_grid_backtest(
         sharpe: crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades)),
         ending_equity: cash,
         funding_pnl: 0.0,
+        opportunity_count: 0,
         trades,
     })
 }
@@ -787,6 +788,7 @@ fn grid_tranche_qty(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn close_tranche(
     open: &mut OpenGrid,
     qty: f64,

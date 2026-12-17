@@ -39,6 +39,21 @@ fn successful_tick_timestamp(
     tick_result.ok().map(|()| now)
 }
 
+// Keep the UI/control loop responsive even when Bybit is reachable but a
+// market-data request or websocket recovery does not yield promptly. A failed
+// tick pauses safely; it must not hold freshness at zero for an entire minute.
+const PAPER_TICK_TIMEOUT: Duration = Duration::from_secs(20);
+
+async fn bounded_tick(bot: &mut PaperTradingBot) -> Result<Option<String>, String> {
+    match tokio::time::timeout(PAPER_TICK_TIMEOUT, bot.tick()).await {
+        Ok(result) => result.map_err(|error| format!("paper tick failed: {error:#}")),
+        Err(_) => Err(format!(
+            "paper tick timed out after {}s; network/research work was aborted",
+            PAPER_TICK_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// Snapshot of the autonomous bot state for UI rendering and status inspection.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BotSnapshot {
@@ -81,6 +96,29 @@ pub struct BotSnapshot {
     pub jepa_uncertainty: Option<f64>,
     #[serde(default)]
     pub jepa_samples: u64,
+    #[serde(default)]
+    pub research_retry_count: u8,
+    #[serde(default)]
+    pub last_research_error: Option<String>,
+    #[serde(default)]
+    pub next_research_retry_ts: Option<i64>,
+    #[serde(default)]
+    pub research_trigger_reason: String,
+    /// True only while the detached research worker owns the current cycle.
+    /// This prevents a queued/manual request from being mistaken for a
+    /// completed or independently-running second worker.
+    #[serde(default)]
+    pub research_inflight: bool,
+    #[serde(default)]
+    pub last_research_trigger_ts: Option<i64>,
+    #[serde(default)]
+    pub last_research_trigger_data_ts: Option<i64>,
+    #[serde(default)]
+    pub last_remediation_report: Option<crate::evaluation_harness::RemediationReport>,
+    #[serde(default)]
+    pub margin: Option<crate::isolated_margin::IsolatedMarginSnapshot>,
+    #[serde(default)]
+    pub mark_price: Option<f64>,
 }
 
 impl BotSnapshot {
@@ -91,6 +129,40 @@ impl BotSnapshot {
         agent_state: crate::agents::SharedAgentState,
     ) -> Self {
         let jepa_forecast = crate::jepa::forecast(&bot.jepa_state);
+        let margin = bot.positions.values().find(|p| p.qty > 0.0).and_then(|p| {
+            let mark_price = bot.latest_mark_price?;
+            if !mark_price.is_finite() || mark_price <= 0.0 {
+                return None;
+            }
+            let position = crate::isolated_margin::IsolatedPosition {
+                side: crate::isolated_margin::PositionSide::Long,
+                quantity: p.qty,
+                entry_price: p.entry_price,
+                mark_price,
+                leverage: tr_data::ISOLATED_LEVERAGE as f64,
+                extra_margin: 0.0,
+                risk_tier: crate::isolated_margin::RiskTier {
+                    risk_limit: 2_000_000.0,
+                    maintenance_margin_rate: 0.005,
+                    maintenance_margin_deduction: 0.0,
+                },
+            };
+            // `paper_balance` is the current available cash after entry
+            // margin/fee reservation. Reconstruct wallet balance exactly once
+            // and do not add realized/funding again: those are already in the
+            // persisted cash ledger.
+            let account = crate::isolated_margin::AccountInputs {
+                wallet_balance: bot.paper_balance
+                    + p.qty * p.entry_price / tr_data::ISOLATED_LEVERAGE as f64
+                    + p.entry_fee,
+                realized_pnl: 0.0,
+                entry_fee: p.entry_fee,
+                funding_paid: 0.0,
+                funding_received: 0.0,
+                taker_fee_rate: tr_data::TAKER_FEE_RATE,
+            };
+            crate::isolated_margin::calculate(position, account).ok()
+        });
         Self {
             running: bot.running,
             active_symbol: bot.active_symbol.clone(),
@@ -127,6 +199,25 @@ impl BotSnapshot {
             jepa_regime: jepa_forecast.map(|f| f.regime).unwrap_or_default(),
             jepa_uncertainty: jepa_forecast.map(|f| f.uncertainty),
             jepa_samples: bot.jepa_state.samples,
+            research_retry_count: bot.research_retry_count,
+            last_research_error: bot.last_research_error.clone(),
+            next_research_retry_ts: bot.next_research_retry_ts,
+            research_trigger_reason: bot.research_trigger_reason.clone(),
+            research_inflight: bot.research_inflight(),
+            last_research_trigger_ts: bot.last_research_trigger_ts,
+            last_research_trigger_data_ts: bot.last_research_trigger_data_ts,
+            last_remediation_report: bot.last_remediation_report.clone(),
+            margin,
+            mark_price: margin.map(|m| {
+                let qty = bot
+                    .positions
+                    .values()
+                    .find(|p| p.qty > 0.0)
+                    .map(|p| p.qty)
+                    .unwrap_or(bot.position_qty)
+                    .max(f64::MIN_POSITIVE);
+                m.position_value / qty
+            }),
         }
     }
 }
@@ -137,6 +228,8 @@ impl BotSnapshot {
 pub enum BotCommand {
     Start,
     Stop,
+    /// Flush the complete in-memory paper state before ending the runner.
+    Shutdown,
     SwitchSymbol(String),
     PromoteWinner {
         symbol: String,
@@ -211,7 +304,12 @@ impl PaperTradingRunner {
         };
         // The BTC paper engine is unattended by design. A prior UI pause must
         // not leave the process silently idle after an application restart.
-        if startup_may_enable_trading(bot.running) {
+        // Paper mode owns its ledger locally and has no exchange position to
+        // reconcile.  A prior transient market-data failure may persist
+        // `running=false`; do not let that stale fail-closed bit strand the
+        // validated paper engine after restart.  Live-enabled deployments
+        // still require the persisted running state and reconciliation path.
+        if startup_may_enable_trading(bot.running) || tr_data::PAPER_ONLY {
             bot.start();
         } else {
             tracing::error!(
@@ -254,18 +352,33 @@ impl PaperTradingRunner {
                     // runner's Tokio executor is live.
                     bot.start_persisted_market_feed();
                     let mut reconciliation_failed = false;
-                    if let Err(error) = bot.reconcile_live_position().await {
+                    // Startup reconciliation must never hold the command loop
+                    // hostage behind a network stall.  A timeout fails closed
+                    // (paper trading stays stopped) while allowing the API to
+                    // publish the failure and remain responsive.
+                    let reconciliation = tokio::time::timeout(
+                        Duration::from_secs(20),
+                        bot.reconcile_live_position(),
+                    )
+                    .await
+                    .map_err(|_| anyhow::anyhow!("startup reconciliation timed out after 20s"))
+                    .and_then(|result| result);
+                    if let Err(error) = reconciliation {
                         reconciliation_failed = true;
                         bot.running = false;
                         bot.status_message = format!("FAIL-CLOSED STARTUP RECONCILIATION: {error}");
                         tracing::error!(%error, "Bybit position reconciliation failed; paper engine remains stopped");
                         let _ = bot.persist_state();
                     } else if bot.running {
-                        // Always begin a fresh research attempt on app startup once
-                        // reconciliation succeeds. The persisted last-completed
-                        // timestamp controls the 15-minute cadence after this
-                        // attempt; it must not suppress the first run after a restart.
-                        bot.start_backtest_scheduler(true);
+                        // Do not launch the expensive research worker before the
+                        // paper loop has published its first tick.  Startup
+                        // research used to monopolize the runner while market
+                        // data/DNS was unresolved, leaving the dashboard at
+                        // tick_count=0 and making a healthy paper process look
+                        // dead.  The normal guarded scheduler path below starts
+                        // research once the first live tick has completed.
+                        bot.research_trigger_reason =
+                            "startup: waiting for first paper tick before research".into();
                     }
                     let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
                     let mut tick_count: u64 = 0;
@@ -293,6 +406,16 @@ impl PaperTradingRunner {
                                     BotCommand::Stop => {
                                         bot.stop();
                                         tracing::info!("Unattended Runner: Bot stopped");
+                                    }
+                                    BotCommand::Shutdown => {
+                                        bot.running = false;
+                                        bot.status_message = "Bot stopped".into();
+                                        if let Err(error) = bot.persist_state() {
+                                            tracing::error!(%error, "Failed to durably checkpoint paper bot during shutdown");
+                                        } else {
+                                            tracing::info!("Unattended Runner: durable shutdown checkpoint complete");
+                                        }
+                                        break;
                                     }
                                     BotCommand::SwitchSymbol(sym) => {
                                         if let Err(e) = bot.switch_symbol(&sym) {
@@ -325,9 +448,15 @@ impl PaperTradingRunner {
                                         // freshness cursor. Otherwise the UI can
                                         // report fresh paper execution even though
                                         // no execution evaluation completed.
-                                        match successful_tick_timestamp(bot.tick().await.map(|_| ()), chrono::Utc::now().timestamp()) {
+                                        match successful_tick_timestamp(bounded_tick(&mut bot).await.map(|_| ()), chrono::Utc::now().timestamp()) {
                                             Some(timestamp) => last_tick_ts = timestamp,
-                                            None => tracing::warn!("Forced paper tick failed; freshness timestamp unchanged"),
+                                            None => {
+                                                tracing::warn!("Forced paper tick failed or timed out; freshness timestamp unchanged");
+                                                if bot.research_inflight() {
+                                                    bot.record_research_failure("paper tick timed out or failed while research worker was active");
+                                                }
+                                                bot.status_message = "PAPER PAUSED: tick failed or timed out; retrying".into();
+                                            }
                                         }
                                     }
                                 }
@@ -340,9 +469,15 @@ impl PaperTradingRunner {
                             _ = tick_timer.tick() => {
                                 tick_count += 1;
                                 if bot.running {
-                                    match bot.tick().await {
+                                    match bounded_tick(&mut bot).await {
                                         Ok(_) => last_tick_ts = chrono::Utc::now().timestamp(),
-                                        Err(e) => tracing::warn!("Bot tick error: {}", e),
+                                        Err(e) => {
+                                            tracing::warn!("Bot tick error: {}", e);
+                                            if bot.research_inflight() {
+                                                bot.record_research_failure(e.clone());
+                                            }
+                                            bot.status_message = format!("PAPER PAUSED: {e}");
+                                        }
                                     }
                                 }
 
@@ -382,12 +517,29 @@ impl PaperTradingRunner {
 
     /// Sends a command to start the unattended bot.
     pub fn start(&self) {
-        let _ = self.cmd_tx.send(BotCommand::Start);
+        if self.cmd_tx.send(BotCommand::Start).is_ok() {
+            if let Ok(mut snapshot) = self.snapshot.write() {
+                snapshot.running = true;
+                snapshot.status_message = format!("Bot running on {}", snapshot.active_symbol);
+            }
+        }
     }
 
     /// Sends a command to pause/stop the bot.
     pub fn stop(&self) {
-        let _ = self.cmd_tx.send(BotCommand::Stop);
+        if self.cmd_tx.send(BotCommand::Stop).is_ok() {
+            if let Ok(mut snapshot) = self.snapshot.write() {
+                snapshot.running = false;
+                snapshot.status_message = "Bot stopped".to_string();
+            }
+        }
+    }
+
+    /// Flushes the runner's in-memory state on its owning thread and then
+    /// terminates that runner. This must be used for process shutdown; a
+    /// fire-and-forget stop followed by process exit can lose JEPA samples.
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.send(BotCommand::Shutdown);
     }
 
     /// Switches the active symbol.
@@ -435,9 +587,10 @@ impl PaperTradingRunner {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, RwLock};
+    use std::time::Duration;
 
     use super::{
-        BotSnapshot, PaperTradingRunner, runtime_start_failure_message,
+        BotSnapshot, PAPER_TICK_TIMEOUT, PaperTradingRunner, runtime_start_failure_message,
         startup_may_enable_trading, successful_tick_timestamp, thread_start_failure_message,
     };
     use crate::agents::SharedAgentState;
@@ -475,6 +628,11 @@ mod tests {
             successful_tick_timestamp(Err::<(), _>("tick failed"), 123),
             None
         );
+    }
+
+    #[test]
+    fn paper_tick_timeout_is_bounded_for_startup_liveness() {
+        assert!(PAPER_TICK_TIMEOUT <= Duration::from_secs(20));
     }
 
     #[test]

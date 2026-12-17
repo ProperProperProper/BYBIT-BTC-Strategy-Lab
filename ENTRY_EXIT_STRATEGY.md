@@ -62,11 +62,15 @@ strictly less than slow. Older persisted candidates containing one exit object a
 migrated to `[legacy_exit, fixed_ema_cross_down]`; if the legacy exit is already
 the EMA cross-down, it is deduplicated so that fixed rule appears exactly once.
 
-At least 3 completed campaigns (`MIN_BACKTEST_TRADES = 3`) are required in staged exit selection when net return is
-strictly positive, drawdown is reported for evaluation, and structural,
-data-integrity, candidate-provenance, and paper-compatibility checks pass.
-Campaign count, profit factor, trade count, and weak-evidence status are
-telemetry; they are not staged rejection gates. Production remains long-only
+Campaign count, opportunity count, profit factor, trade count, and weak-evidence
+status are adaptive evidence telemetry, not a fixed campaign-count gate. Sparse
+safe candidates remain eligible for further evidence, while no-trade candidates
+cannot promote. Net return must be strictly positive, drawdown must be finite and
+below the shared `4.99%` cap, and structural, data-integrity,
+candidate-provenance, replay-parity, and paper-compatibility checks must pass.
+Over-cap or liquidating results are retained only for audit and are never
+promotion candidates. Research emits parameter data; the fixed Rust executor is
+the only code path that can create paper orders. Production remains long-only
 and paper-only. Every promoted result records the exact source revision in
 `build_hash`; builds without `GIT_COMMIT_HASH` are marked `unknown`, and the
 release bundler injects the current Git HEAD before compiling.

@@ -349,6 +349,10 @@ mod tests {
             0.0006,
         )
         .unwrap();
-        assert!(adapter.on_completed_event_stream("BTCUSDT", &candles).is_err());
+        assert!(
+            adapter
+                .on_completed_event_stream("BTCUSDT", &candles)
+                .is_err()
+        );
     }
 }

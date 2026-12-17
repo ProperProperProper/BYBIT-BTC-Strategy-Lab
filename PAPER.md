@@ -115,7 +115,7 @@ To balance exploration breadth against causal execution fidelity, `staged_resear
 
 ### Scoring & Evidence Thresholds
 
-- **Minimum Trade Evidence**: Candidates must complete at least `MIN_BACKTEST_TRADES = 3` trades to qualify for ranking.
+- **Evidence policy**: Campaign count and opportunity count are adaptive evidence telemetry. A low-frequency candidate is not rejected solely for having few campaigns, while a no-trade candidate cannot promote. Hard safety remains non-negotiable: liquidation, invalid data/structure, non-finite metrics, non-positive return, profit factor below 1, or drawdown at/above 5% reject promotion.
 - **Composite Objective**: Candidates are scored using a Calmar-based objective with a **1.25× drawdown penalty** combined with `regime_dispersion_score`, rewarding strategies that achieve strong risk-adjusted returns while maintaining positive participation across multiple JEPA-detected market regimes.
 
 ---
@@ -128,6 +128,7 @@ The live/paper runtime (`bybit-btc-strategy-lab`) couples continuous background 
 - **Promotion Guards (`bot.rs`)**: Newly discovered winning parameters are **never** hot-swapped mid-trade or prematurely. `bot.rs` enforces two hard guards before promotion:
   1. **2-Candle Minimum Parameter Run**: The currently active parameter set must have been active for at least 2 completed 35m candles.
   2. **Flat-Position Guard**: The active position must be completely flat (no open position) at the promotion boundary.
+- **Candidate/code boundary**: Staged research emits serialized `StrategyParams` and replay evidence only. It does not emit executable trading code. The paper bot applies those parameters through the fixed, versioned Rust execution path; malformed, stale, unvalidated, liquidating, or replay-unproven candidates are blocked.
 - **Dual Paper Traders & Web Dashboard (`paper_bot.rs`)**: `paper_bot.rs` runs two independent paper traders side by side—a **15m Adaptive Paper Trader** (which adopts promoted parameters from the 15m research loop) and a **24h Daily Paper Trader** (which holds a daily-cadence parameter baseline)—with separate wallets, PnL, and trade histories. Live BBO quotes are validated against a 60,000 ms freshness threshold with no redraw or backdated fills, and exposed via a lightweight web dashboard at `http://127.0.0.1:8787` (`/api/status`, `/api/snapshot`, `/api/start`, `/api/stop`).
 
 ---

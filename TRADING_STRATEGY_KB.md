@@ -207,18 +207,22 @@ Use staged selection to control multiple testing:
 2. Run broad cheap screening on the `1,800`-bar 35m scored window (43.75 days, after `256` warm-up bars = `2,056` total) with realistic costs.
 3. Re-run the top families with full replay, BBO, funding, and parity checks.
 4. Require stability under parameter perturbations and record the result.
-5. Treat campaign count, profit factor, and trade count as evidence telemetry
-   for staged JEPA promotion; at least 3 completed campaigns (`MIN_BACKTEST_TRADES = 3`) are required. The active
-   staged gate is strictly positive net return, with drawdown reported for
-   evaluation, plus structural, data-integrity, exact-candidate-provenance, and
-   paper-compatibility checks. Drawdown is reported for risk awareness and is not
-   a promotion gate.
+5. Treat campaign count, opportunity count, profit factor, and trade count as
+   adaptive evidence telemetry for staged JEPA promotion; there is no fixed
+   minimum campaign-count blocker because the market may produce sparse signals. The active
+   staged gate is strictly positive net return and drawdown below
+   `MAX_FULL_WINDOW_DRAWDOWN_PCT` (`4.99%`), plus structural, data-integrity,
+   exact-candidate-provenance, and paper-compatibility checks. Over-cap results
+   remain telemetry only.
 6. Keep the best entry, best exit, and best composition as separate audit rows.
 7. Promote only a complete composition with exact paper parity. For staged
-   JEPA, the active gate is positive net return with drawdown reported, plus
-   structural and data-integrity checks. The canonical path
+   JEPA, the active gate is positive net return with drawdown below the shared
+   `4.99%` cap, plus structural and data-integrity checks. The canonical path
    keeps its stricter full-window quality gate; do not apply that gate to
    staged telemetry.
+8. Keep the candidate/code boundary explicit: generated candidates are serialized
+   parameters and evidence, never executable code. Only the versioned Rust
+   executor may translate validated parameters into paper orders.
 
 ## Knowledge-base fields to persist
 

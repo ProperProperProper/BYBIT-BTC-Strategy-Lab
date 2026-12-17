@@ -342,8 +342,7 @@ pub fn run_equation_backtest_range(
         .filter(|t| t.net_pnl < 0.0)
         .map(|t| -t.net_pnl)
         .sum();
-    let sharpe =
-        crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades));
+    let sharpe = crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades));
     Ok(BacktestResult {
         symbol: symbol.into(),
         interval,
@@ -366,6 +365,7 @@ pub fn run_equation_backtest_range(
         sharpe,
         ending_equity: cash,
         funding_pnl: 0.0,
+        opportunity_count: 0,
         trades,
     })
 }
@@ -713,18 +713,9 @@ mod tests {
             take_profit_pct: 0.02,
             ..Default::default()
         };
-        let out = run_equation_backtest(
-            &rewrite,
-            "TEST",
-            35,
-            &bars,
-            &params,
-            1_000.0,
-            0.5,
-            0.0,
-            0.0,
-        )
-        .unwrap();
+        let out =
+            run_equation_backtest(&rewrite, "TEST", 35, &bars, &params, 1_000.0, 0.5, 0.0, 0.0)
+                .unwrap();
         assert_eq!(out.trades.len(), 1);
         assert_eq!(out.trades[0].reason, "STOP_LOSS");
         assert!((out.trades[0].exit_price - 110.0).abs() < 1e-9);

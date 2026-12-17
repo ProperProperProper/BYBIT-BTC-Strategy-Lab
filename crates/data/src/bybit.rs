@@ -3,6 +3,8 @@
 
 use crate::BarCache;
 pub use crate::cache::FundingEvent;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::dns;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
@@ -12,9 +14,13 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::sync::{Mutex, RwLock};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    Connector, client_async_tls_with_config,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 use tr_core::Bar;
 
 pub const BYBIT_SYMBOL: &str = "BTCUSDT";
@@ -62,6 +68,29 @@ pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
 // equivalent 1m source window so local aggregation can reproduce it exactly.
 pub const WARMUP_ONE_MINUTE_BARS: usize = 64_760;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
+const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
+/// future change cannot accidentally request an oversized page.
+pub const BYBIT_KLINE_MAX_LIMIT: usize = 1_000;
+/// Conservative project-wide pacing for public REST calls. This is below the
+/// documented IP protection threshold and is shared by every endpoint.
+pub const BYBIT_REST_MIN_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct BybitKlineFetchTelemetry {
+    pub requests: u64,
+    pub successful_pages: u64,
+    pub retries: u64,
+    pub rate_limited: u64,
+    pub http_errors: u64,
+    pub empty_pages: u64,
+    pub duplicate_bars: u64,
+    pub overlapping_bars: u64,
+    pub last_page_limit: usize,
+    pub last_page_rows: usize,
+    pub last_latency_ms: u64,
+    pub last_error: Option<String>,
+}
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
     notional.max(0.0)
@@ -287,15 +316,55 @@ fn parse_position_size(row: &Value) -> Result<f64> {
     }
 }
 
+fn parse_position_price(row: &Value, field: &str, required: bool) -> Result<f64> {
+    let Some(value) = row.get(field) else {
+        if required {
+            bail!("Bybit position {field} is missing");
+        }
+        return Ok(0.0);
+    };
+    let Some(raw) = value.as_str() else {
+        bail!("invalid Bybit position {field} field: {value}");
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        if required {
+            bail!("Bybit position {field} is missing or invalid");
+        }
+        return Ok(0.0);
+    }
+    let parsed = raw
+        .parse::<f64>()
+        .with_context(|| format!("invalid Bybit position {field} '{raw}'"))?;
+    if !parsed.is_finite() || parsed < 0.0 || (required && parsed == 0.0) {
+        bail!("invalid Bybit position {field} '{raw}'");
+    }
+    Ok(parsed)
+}
+
+fn parse_position_risk(row: &Value, size: f64) -> Result<BybitPositionRisk> {
+    let side = row
+        .get("side")
+        .and_then(Value::as_str)
+        .filter(|side| matches!(*side, "Buy" | "Sell"))
+        .ok_or_else(|| anyhow::anyhow!("invalid or missing Bybit position side"))?;
+    Ok(BybitPositionRisk {
+        side: side.to_string(),
+        size,
+        entry_price: parse_position_price(row, "avgPrice", true)?,
+        stop_loss: parse_position_price(row, "stopLoss", false)?,
+        take_profit: parse_position_price(row, "takeProfit", false)?,
+    })
+}
+
 async fn parse_bybit_json_response(
     response: reqwest::Response,
     context_label: &str,
 ) -> Result<Value> {
     let status = response.status();
-    let text = response
-        .text()
-        .await
-        .with_context(|| format!("{context_label}: failed reading response body (HTTP {status})"))?;
+    let text = response.text().await.with_context(|| {
+        format!("{context_label}: failed reading response body (HTTP {status})")
+    })?;
     if !status.is_success() {
         if let Ok(json) = serde_json::from_str::<Value>(&text)
             && let (Some(code), msg) = (
@@ -363,6 +432,7 @@ pub struct BybitClient {
     last_rest_bbo_attempt: Arc<RwLock<Option<i64>>>,
     last_rest_quote_attempt: Arc<RwLock<Option<i64>>>,
     rest_gate: Arc<Mutex<tokio::time::Instant>>,
+    kline_telemetry: Arc<RwLock<BybitKlineFetchTelemetry>>,
 }
 
 #[derive(Debug, Clone)]
@@ -388,12 +458,27 @@ impl Default for BybitClient {
 impl BybitClient {
     pub fn new() -> Self {
         let base = std::env::var("BYBIT_API_BASE").unwrap_or_else(|_| BYBIT_API_BASE.into());
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("Bybit-BTC-Strategy-Lab/0.1");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Do not silently fall back to machine DNS. The resolver
+            // preference is a reliability policy for this client, so a
+            // construction failure fails closed at startup.
+            let resolver =
+                dns::resolver().expect("project-scoped DNS resolver must be constructible");
+            tracing::info!(
+                primary = dns::PREFERRED_RESOLVERS[0],
+                secondary = dns::PREFERRED_RESOLVERS[1],
+                "using project-scoped DNS resolver preference"
+            );
+            builder = builder.dns_resolver(resolver);
+        }
         Self {
-            http: Client::builder()
-                .timeout(Duration::from_secs(15))
-                .user_agent("Bybit-BTC-Strategy-Lab/0.1")
+            http: builder
                 .build()
-                .unwrap_or_else(|_| Client::new()),
+                .expect("Bybit REST client construction must preserve DNS policy"),
             base: base.trim_end_matches('/').into(),
             creds: BybitCredentials::from_keychain_or_env(),
             latest_bbo: Arc::new(RwLock::new(None)),
@@ -401,6 +486,7 @@ impl BybitClient {
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
             rest_gate: Arc::new(Mutex::new(
                 tokio::time::Instant::now() - Duration::from_secs(1),
             )),
@@ -413,11 +499,15 @@ impl BybitClient {
     async fn rest_slot(&self) {
         let mut last = self.rest_gate.lock().await;
         let now = tokio::time::Instant::now();
-        let next = *last + Duration::from_millis(250);
+        let next = *last + BYBIT_REST_MIN_INTERVAL;
         if next > now {
             tokio::time::sleep_until(next).await;
         }
         *last = tokio::time::Instant::now();
+    }
+
+    pub async fn kline_fetch_telemetry(&self) -> BybitKlineFetchTelemetry {
+        self.kline_telemetry.read().await.clone()
     }
 
     pub fn has_read_credentials(&self) -> bool {
@@ -587,8 +677,7 @@ impl BybitClient {
             .send()
             .await
             .with_context(|| format!("Bybit authenticated POST failed: {path}"))?;
-        let response =
-            parse_bybit_json_response(http_response, &format!("Bybit {path}")).await?;
+        let response = parse_bybit_json_response(http_response, &format!("Bybit {path}")).await?;
         if response["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit {path} rejected (code {}): {}",
@@ -709,22 +798,7 @@ impl BybitClient {
         if size <= 0.0 {
             return Ok(None);
         }
-        Ok(Some(BybitPositionRisk {
-            side: row["side"].as_str().unwrap_or_default().to_string(),
-            size,
-            entry_price: row["avgPrice"]
-                .as_str()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.0),
-            stop_loss: row["stopLoss"]
-                .as_str()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.0),
-            take_profit: row["takeProfit"]
-                .as_str()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.0),
-        }))
+        Ok(Some(parse_position_risk(row, size)?))
     }
 
     async fn fetch_live_order_status(&self, order_id: &str) -> Result<Option<(String, f64)>> {
@@ -854,8 +928,7 @@ impl BybitClient {
             .send()
             .await
             .context("Bybit wallet-balance read failed")?;
-        let value =
-            parse_bybit_json_response(http_response, "Bybit wallet-balance read").await?;
+        let value = parse_bybit_json_response(http_response, "Bybit wallet-balance read").await?;
         if value["retCode"].as_i64() != Some(0) {
             bail!(
                 "Bybit wallet-balance rejected: {}",
@@ -1102,7 +1175,14 @@ impl BybitClient {
             "invalid Bybit kline time range"
         );
         ensure!(limit > 0, "Bybit kline limit must be positive");
-        let limit = limit.min(1000);
+        let limit = limit.min(BYBIT_KLINE_MAX_LIMIT);
+        let started = Instant::now();
+        {
+            let mut telemetry = self.kline_telemetry.write().await;
+            telemetry.requests += 1;
+            telemetry.last_page_limit = limit;
+            telemetry.last_error = None;
+        }
         self.rest_slot().await;
         let http_response = self
             .http
@@ -1118,12 +1198,34 @@ impl BybitClient {
             .send()
             .await
             .context("Bybit kline request failed")?;
-        let v = parse_bybit_json_response(http_response, "Bybit kline").await?;
+        let status = http_response.status();
+        let v = match parse_bybit_json_response(http_response, "Bybit kline").await {
+            Ok(value) => value,
+            Err(error) => {
+                let mut telemetry = self.kline_telemetry.write().await;
+                telemetry.http_errors += 1;
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    telemetry.rate_limited += 1;
+                }
+                telemetry.last_latency_ms = started.elapsed().as_millis() as u64;
+                telemetry.last_error = Some(error.to_string());
+                return Err(error);
+            }
+        };
         if v["retCode"].as_i64() != Some(0) {
-            bail!(
+            let message = format!(
                 "Bybit kline rejected request: {}",
                 v["retMsg"].as_str().unwrap_or("unknown error")
             );
+            let mut telemetry = self.kline_telemetry.write().await;
+            telemetry.http_errors += 1;
+            if v["retCode"].as_i64() == Some(10006) || message.to_ascii_lowercase().contains("rate")
+            {
+                telemetry.rate_limited += 1;
+            }
+            telemetry.last_latency_ms = started.elapsed().as_millis() as u64;
+            telemetry.last_error = Some(message.clone());
+            bail!("{message}");
         }
         let rows = v["result"]["list"]
             .as_array()
@@ -1165,6 +1267,15 @@ impl BybitClient {
         bars.retain(|b| b.ts >= start_ms / 1000 && b.ts <= end_ms / 1000);
         bars.sort_by_key(|b| b.ts);
         bars.dedup_by_key(|b| b.ts);
+        {
+            let mut telemetry = self.kline_telemetry.write().await;
+            telemetry.successful_pages += 1;
+            telemetry.last_page_rows = bars.len();
+            telemetry.last_latency_ms = started.elapsed().as_millis() as u64;
+            if bars.is_empty() {
+                telemetry.empty_pages += 1;
+            }
+        }
         Ok(bars)
     }
 
@@ -1184,10 +1295,10 @@ impl BybitClient {
         let requested = requested.saturating_add(800).clamp(1, 100_000);
         let start = end - requested as i64 * 60;
         let mut cursor = start;
-        let mut all = Vec::with_capacity(requested);
+        let mut all: Vec<Bar> = Vec::with_capacity(requested);
         while cursor < end {
             let remaining = ((end - cursor) / 60 + 1).max(1) as usize;
-            let page_limit = remaining.min(1_000);
+            let page_limit = remaining.min(BYBIT_KLINE_MAX_LIMIT);
             let page_end = (cursor + page_limit as i64 * 60 - 60).min(end);
             let mut page = None;
             let mut last_err = None;
@@ -1201,10 +1312,18 @@ impl BybitClient {
                         break;
                     }
                     Err(err) => {
+                        let rate_limited = err.to_string().to_ascii_lowercase().contains("rate")
+                            || err.to_string().contains("429")
+                            || err.to_string().contains("10006");
                         last_err = Some(err);
                         if attempt + 1 < 3 {
-                            tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1)))
-                                .await;
+                            let delay = if rate_limited {
+                                Duration::from_secs(5 * (attempt as u64 + 1))
+                            } else {
+                                Duration::from_secs(1 << attempt)
+                            };
+                            self.kline_telemetry.write().await.retries += 1;
+                            tokio::time::sleep(delay).await;
                         }
                     }
                 }
@@ -1214,9 +1333,30 @@ impl BybitClient {
                 None => return Err(last_err.expect("at least one attempt")),
             };
             if page.is_empty() {
-                break;
+                let error = anyhow::anyhow!(
+                    "Bybit kline returned an empty page; requested range is truncated before completion"
+                );
+                self.kline_telemetry.write().await.last_error = Some(error.to_string());
+                return Err(error);
             }
-            cursor = page.last().map(|b| b.ts + 60).unwrap_or(page_end + 60);
+            let previous_cursor = cursor;
+            let page_first = page.first().map(|b| b.ts).unwrap_or(previous_cursor);
+            let page_last = page.last().map(|b| b.ts).unwrap_or(previous_cursor);
+            if page_last < previous_cursor || page_last + 60 <= previous_cursor {
+                bail!(
+                    "Bybit kline page made no forward progress: cursor={previous_cursor}, first={page_first}, last={page_last}"
+                );
+            }
+            let mut seen = std::collections::HashSet::new();
+            for bar in &all {
+                seen.insert(bar.ts);
+            }
+            let duplicates = page.iter().filter(|bar| seen.contains(&bar.ts)).count();
+            if duplicates > 0 {
+                self.kline_telemetry.write().await.duplicate_bars += duplicates as u64;
+                self.kline_telemetry.write().await.overlapping_bars += duplicates as u64;
+            }
+            cursor = page_last + 60;
             all.extend(page);
         }
         all.sort_by_key(|b| b.ts);
@@ -1234,6 +1374,31 @@ impl BybitClient {
             "Bybit 1m candle history truncated at {latest_ts} before target end {end}"
         );
         Ok(all)
+    }
+
+    /// Runs the potentially long paginated market-data operation on a
+    /// dedicated blocking-pool worker.  Dropping a Tokio future is only
+    /// cooperative; this boundary ensures a stalled resolver/socket/page
+    /// cannot retain the paper scheduler's executor thread.  The worker is
+    /// deliberately detached on timeout and all callers fail closed.
+    pub async fn fetch_recent_1m_candles_hard_timeout(
+        &self,
+        requested: usize,
+        timeout: Duration,
+    ) -> Result<Vec<Bar>> {
+        let client = self.clone();
+        let join = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| anyhow::anyhow!("market-data runtime failed: {error}"))?;
+            runtime.block_on(client.fetch_recent_1m_candles(requested))
+        });
+        match tokio::time::timeout(timeout, join).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => bail!("market-data worker failed: {error}"),
+            Err(_) => bail!("market-data worker timed out after {}s", timeout.as_secs()),
+        }
     }
 
     /// Fetches Bybit's persisted funding settlements for the requested window.
@@ -1404,7 +1569,7 @@ impl BybitClient {
         let ws_url = std::env::var("BYBIT_PUBLIC_WS").unwrap_or_else(|_| BYBIT_PUBLIC_WS.into());
         let mut backoff = Duration::from_secs(1);
         loop {
-            match connect_async(ws_url.as_str()).await {
+            match connect_bybit_websocket(&ws_url).await {
                 Ok((mut ws, _)) => {
                     backoff = Duration::from_secs(1);
                     if let Err(error) = ws
@@ -1585,7 +1750,9 @@ impl BybitClient {
                         break;
                     }
                     Err(_) => {
-                        tracing::warn!("Bybit live-feed persistence worker exited; restarting feed");
+                        tracing::warn!(
+                            "Bybit live-feed persistence worker exited; restarting feed"
+                        );
                         storage_failed = true;
                         break;
                     }
@@ -1605,6 +1772,72 @@ impl BybitClient {
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
     }
+}
+
+/// Connect the native Bybit websocket without consulting the machine resolver.
+/// DNS, TCP connect, TLS handshake, and websocket handshake are all bounded;
+/// TLS still verifies the original hostname, not the resolved address.
+#[cfg(not(target_arch = "wasm32"))]
+async fn connect_bybit_websocket(
+    url: &str,
+) -> Result<(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::handshake::client::Response,
+)> {
+    let parsed = reqwest::Url::parse(url).context("invalid Bybit websocket URL")?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Bybit websocket URL has no host"))?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| anyhow::anyhow!("Bybit websocket URL has no port"))?;
+    let resolver = dns::PreferredResolver::new()?;
+    let lookup = tokio::time::timeout(NETWORK_CONNECT_TIMEOUT, resolver.lookup(host.to_string()))
+        .await
+        .map_err(|_| anyhow::anyhow!("Bybit websocket DNS lookup timed out"))??;
+    let mut last_error = None;
+    for ip in lookup.iter() {
+        let addr = std::net::SocketAddr::new(*ip, port);
+        let stream = match tokio::time::timeout(
+            NETWORK_CONNECT_TIMEOUT,
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                last_error = Some(error.to_string());
+                continue;
+            }
+            Err(_) => {
+                last_error = Some(format!("TCP connect to {addr} timed out"));
+                continue;
+            }
+        };
+        let request = url
+            .into_client_request()
+            .context("invalid Bybit websocket request")?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = Connector::Rustls(std::sync::Arc::new(tls));
+        match tokio::time::timeout(
+            NETWORK_CONNECT_TIMEOUT,
+            client_async_tls_with_config(request, stream, None, Some(connector)),
+        )
+        .await
+        {
+            Ok(Ok(result)) => return Ok(result),
+            Ok(Err(error)) => last_error = Some(error.to_string()),
+            Err(_) => last_error = Some("Bybit websocket TLS/handshake timed out".into()),
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Bybit websocket connection failed: {}",
+        last_error.unwrap_or_else(|| "DNS returned no addresses".into())
+    ))
 }
 
 fn persist_ws_event(cache: &mut BarCache, event: &BybitWsEvent) -> Result<()> {
@@ -1753,6 +1986,7 @@ mod tests {
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
             rest_gate: Arc::new(Mutex::new(
                 tokio::time::Instant::now() - Duration::from_secs(1),
             )),
@@ -2158,6 +2392,7 @@ mod tests {
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_bbo_attempt: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
             rest_gate: Arc::new(Mutex::new(
                 tokio::time::Instant::now() - Duration::from_secs(1),
             )),
@@ -2225,6 +2460,7 @@ mod tests {
             rest_gate: Arc::new(Mutex::new(
                 tokio::time::Instant::now() - Duration::from_secs(1),
             )),
+            kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
         };
 
         let res = client
@@ -2370,6 +2606,31 @@ mod tests {
         assert!(parse_position_size(&serde_json::json!({"size": "inf"})).is_err());
     }
 
+    #[test]
+    fn parse_position_risk_fails_closed_on_malformed_side_and_prices() {
+        let valid = serde_json::json!({
+            "side": "Buy", "avgPrice": "42000", "stopLoss": "", "takeProfit": "0"
+        });
+        let risk = parse_position_risk(&valid, 0.25).unwrap();
+        assert_eq!(risk.side, "Buy");
+        assert_eq!(risk.entry_price, 42_000.0);
+        assert_eq!(risk.stop_loss, 0.0);
+        assert_eq!(risk.take_profit, 0.0);
+
+        for side in ["", "Long", "buy"] {
+            let mut row = valid.clone();
+            row["side"] = serde_json::json!(side);
+            assert!(parse_position_risk(&row, 0.25).is_err());
+        }
+        for field in ["avgPrice", "stopLoss", "takeProfit"] {
+            for value in ["abc", "NaN", "inf", "-1"] {
+                let mut row = valid.clone();
+                row[field] = serde_json::json!(value);
+                assert!(parse_position_risk(&row, 0.25).is_err(), "{field}={value}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn http_error_preserves_bybit_retcode_and_retmsg() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2404,5 +2665,34 @@ mod tests {
         assert!(msg.contains("retCode 10001"), "missing retCode in {msg}");
         assert!(msg.contains("invalid symbol"), "missing retMsg in {msg}");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hung_market_data_worker_returns_control_to_scheduler() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let client = loopback_client(format!("http://{addr}"));
+        let started = tokio::time::Instant::now();
+        let result = client
+            .fetch_recent_1m_candles_hard_timeout(1, Duration::from_millis(50))
+            .await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.abort();
+    }
+
+    #[test]
+    fn native_websocket_network_policy_is_bounded_and_paper_only() {
+        assert_eq!(PAPER_ONLY, true);
+        assert_eq!(LIVE_MIRROR_ENABLED, false);
+        assert!(NETWORK_CONNECT_TIMEOUT <= Duration::from_secs(10));
+        assert_eq!(dns::telemetry(), ("1.1.1.1", "8.8.8.8"));
     }
 }

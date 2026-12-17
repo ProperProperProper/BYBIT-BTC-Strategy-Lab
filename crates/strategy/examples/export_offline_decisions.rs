@@ -16,7 +16,7 @@ use std::{
     env,
     fs::File,
     io::{BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use tr_core::Bar;
 use tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES;
@@ -163,7 +163,7 @@ fn iso(ts: i64) -> Result<String> {
         .context("invalid unix timestamp")
 }
 
-fn validate_bars_snapshot_path(path: &PathBuf) -> Result<()> {
+fn validate_bars_snapshot_path(path: &Path) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|x| x.to_str())
@@ -404,7 +404,8 @@ fn main() -> Result<()> {
                     "risk_refinement_eligible": candidate.metrics.total_return_pct.is_finite()
                         && candidate.metrics.total_return_pct > 0.0
                         && candidate.metrics.max_drawdown_pct.is_finite()
-                        && candidate.metrics.max_drawdown_pct >= 0.0,
+                        && (0.0..tr_strategy::MAX_FULL_WINDOW_DRAWDOWN_PCT)
+                            .contains(&candidate.metrics.max_drawdown_pct),
                 })
             })
         })
@@ -418,7 +419,7 @@ fn main() -> Result<()> {
         generator_version: report.generator_version.clone(),
         strategy_spec_hash: report.strategy_spec_hash.clone(),
         generation_seed: report.generation_seed,
-        risk_refinement_rule: "positive finite total_return_pct and finite non-negative max_drawdown_pct; drawdown does not gate refinement eligibility",
+        risk_refinement_rule: "positive finite total_return_pct and max_drawdown_pct in [0%, 4.99%); candidates at or above the hard drawdown cap are ineligible",
         candidates,
     };
     std::fs::write(

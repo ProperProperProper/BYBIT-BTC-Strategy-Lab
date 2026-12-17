@@ -262,7 +262,11 @@ impl MarketData for Markets {
                             match reseed {
                                 Ok(fresh) if !fresh.is_empty() => {
                                     m1_bars = fresh;
-                                    Self::production_candles(&m1_bars, chrono::Utc::now().timestamp()).ok()
+                                    Self::production_candles(
+                                        &m1_bars,
+                                        chrono::Utc::now().timestamp(),
+                                    )
+                                    .ok()
                                 }
                                 Ok(_) => {
                                     tracing::warn!("Bybit live-feed re-seed returned no candles");

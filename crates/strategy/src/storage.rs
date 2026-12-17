@@ -7,7 +7,6 @@ use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -87,13 +86,30 @@ fn result_metadata(res: &BacktestResult) -> (String, String) {
     let build_hash = option_env!("GIT_COMMIT_HASH")
         .unwrap_or("unknown")
         .to_string();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&res.params)
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    res.interval.hash(&mut hasher);
-    let config_hash = format!("{:016x}", hasher.finish());
+    let config_hash = candidate_fingerprint(&res.symbol, res.interval, &res.params);
     (build_hash, config_hash)
+}
+
+/// Stable identity of the exact candidate consumed by research and execution.
+/// This deliberately uses an explicit versioned record and SHA-256 rather than
+/// Rust's `DefaultHasher`, whose output is not a durable cross-process contract.
+pub fn candidate_fingerprint(symbol: &str, interval: usize, params: &StrategyParams) -> String {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Serialize)]
+    struct Candidate<'a> {
+        schema_version: u32,
+        symbol: &'a str,
+        interval: usize,
+        params: &'a StrategyParams,
+    }
+    let bytes = serde_json::to_vec(&Candidate {
+        schema_version: 1,
+        symbol,
+        interval,
+        params,
+    })
+    .expect("candidate identity must serialize");
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// A profitable parameter set retained for warm-starting future optimization runs.
@@ -125,6 +141,14 @@ pub struct LivePositionRisk {
     pub entry_price: f64,
     pub stop_loss: f64,
     pub take_profit: f64,
+    #[serde(default)]
+    pub mark_price: Option<f64>,
+    #[serde(default)]
+    pub margin_ratio: Option<f64>,
+    #[serde(default)]
+    pub unrealized_pnl: Option<f64>,
+    #[serde(default)]
+    pub liquidation_distance: Option<f64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -889,9 +913,38 @@ pub fn save_unified_strategy_pair(
     rank: usize,
     source: &str,
 ) -> Result<()> {
-    if long_result.params.direction != crate::model::TradeDirection::Long {
-        return Ok(());
-    }
+    anyhow::ensure!(
+        long_result.params.direction == crate::model::TradeDirection::Long,
+        "refusing promotion record without a long-direction result"
+    );
+    anyhow::ensure!(
+        long_result.params == *long_params,
+        "promotion record parameters do not match tested result parameters"
+    );
+    anyhow::ensure!(
+        long_result.symbol == symbol && long_result.interval == interval,
+        "promotion record identity does not match tested result"
+    );
+    // A unified record has historically duplicated the long result in its
+    // Combined row. Keep that invariant explicit so loaders cannot activate a
+    // record whose two durable rows describe different strategies.
+    anyhow::ensure!(
+        _combined.symbol == symbol && _combined.interval == interval,
+        "promotion record combined identity does not match"
+    );
+    anyhow::ensure!(
+        _short_result.symbol == symbol && _short_result.interval == interval,
+        "promotion record short identity does not match"
+    );
+    anyhow::ensure!(
+        candidate_fingerprint(symbol, interval, long_params)
+            == candidate_fingerprint(
+                &long_result.symbol,
+                long_result.interval,
+                &long_result.params
+            ),
+        "promotion candidate fingerprint mismatch"
+    );
     let mut conn = open_param_db(root)?;
     let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let created_at = chrono::Utc::now().timestamp();
@@ -1447,10 +1500,7 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
 
 fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
     let write_res = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -1572,6 +1622,20 @@ mod profitable_seed_tests {
     use tr_core::Bar;
 
     #[test]
+    fn candidate_fingerprint_is_stable_and_binds_identity() {
+        let params = StrategyParams::default();
+        let first = candidate_fingerprint("BTCUSDT", 35, &params);
+        let second = candidate_fingerprint("BTCUSDT", 35, &params);
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, candidate_fingerprint("BTCUSDT", 60, &params));
+        assert_ne!(first, candidate_fingerprint("ETHUSDT", 35, &params));
+        let mut changed = params.clone();
+        changed.take_profit_pct += 0.001;
+        assert_ne!(first, candidate_fingerprint("BTCUSDT", 35, &changed));
+    }
+
+    #[test]
     fn profitable_params_round_trip_through_bars_db() {
         let root = std::env::temp_dir().join(format!("qfex_seed_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1648,6 +1712,7 @@ mod profitable_seed_tests {
             sharpe: 1.0,
             ending_equity: 101.0,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         }
     }
 
@@ -1971,6 +2036,10 @@ mod profitable_seed_tests {
             entry_price: 100.0,
             stop_loss: 95.0,
             take_profit: 110.0,
+            mark_price: None,
+            margin_ratio: None,
+            unrealized_pnl: None,
+            liquidation_distance: None,
         };
         let published =
             save_live_recovery_snapshot(&root, std::slice::from_ref(&fill), Some(&risk), 2000)

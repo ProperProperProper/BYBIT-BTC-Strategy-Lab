@@ -82,6 +82,7 @@ fn execution_ledger_does_not_fabricate_quotes_or_drop_funding() {
         total_trades: 1,
         sharpe: 0.0,
         ending_equity: 100.9,
+        opportunity_count: 0,
         funding_pnl: -0.25,
     };
     let rows = tr_strategy::execution_ledger(&result, 100.0);
@@ -194,18 +195,20 @@ fn validation_requires_the_documented_minimum_trade_sample() {
         total_trades: 4,
         sharpe: 0.0,
         ending_equity: 110.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let baseline = BacktestResult {
         total_return_pct: 0.0,
         ..candidate.clone()
     };
-    // Four completed campaigns are required by the hard promotion rule.
+    // Four campaigns have sufficient evidence, but campaign count is not a
+    // hard promotion gate when the result passes hard safety checks.
     assert!(evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
 }
 
 #[test]
-fn promotion_gate_has_an_explicit_two_vs_three_campaign_boundary() {
+fn promotion_gate_allows_sparse_safe_evidence_and_rejects_only_hard_failures() {
     let make_result = |trades: Vec<tr_strategy::Trade>| {
         let total_trades = trades.len();
         BacktestResult {
@@ -220,6 +223,7 @@ fn promotion_gate_has_an_explicit_two_vs_three_campaign_boundary() {
             total_trades,
             sharpe: 0.0,
             ending_equity: 101.0,
+            opportunity_count: 0,
             funding_pnl: 0.0,
         }
     };
@@ -235,9 +239,61 @@ fn promotion_gate_has_an_explicit_two_vs_three_campaign_boundary() {
             .map(|i| campaign_trade(&i.to_string(), 100.0 + i as f64, 1.0))
             .collect(),
     );
-    assert!(!evaluate_promotion_gate(&two, &baseline, 1).allowed);
-    let gate = evaluate_promotion_gate(&three, &baseline, 1);
-    assert!(gate.allowed, "{}", gate.reason);
+    let two_gate = evaluate_promotion_gate(&two, &baseline, 1);
+    assert!(
+        two_gate.allowed,
+        "sparse safe evidence should remain promotable: {}",
+        two_gate.reason
+    );
+    let three_gate = evaluate_promotion_gate(&three, &baseline, 1);
+    assert!(three_gate.allowed, "{}", three_gate.reason);
+
+    let mut liquidated = two.clone();
+    liquidated.trades.push(campaign_trade("liq", 102.0, -10.0));
+    liquidated.trades.last_mut().unwrap().reason = "LIQUIDATION".into();
+    assert!(!evaluate_promotion_gate(&liquidated, &baseline, 1).allowed);
+}
+
+#[test]
+fn end_of_data_close_is_not_a_campaign_but_sparse_safe_result_can_promote() {
+    let real_trade = |entry: &str, reason: &str| tr_strategy::Trade {
+        entry_time: entry.into(),
+        exit_time: format!("{entry}x"),
+        entry_price: 100.0,
+        exit_price: 101.0,
+        qty: 1.0,
+        gross_pnl: 1.0,
+        costs: 0.0,
+        net_pnl: 1.0,
+        return_pct: 1.0,
+        reason: reason.into(),
+        strategy_snapshot: None,
+    };
+    let candidate = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 35,
+        params: StrategyParams::default(),
+        trades: vec![
+            real_trade("1", "TAKE_PROFIT"),
+            real_trade("2", "STOP_LOSS"),
+            real_trade("3", "END_OF_DATA"),
+        ],
+        total_return_pct: 1.0,
+        win_rate: 50.0,
+        profit_factor: 2.0,
+        max_drawdown: 0.0,
+        total_trades: 3,
+        sharpe: 0.0,
+        ending_equity: 101.0,
+        opportunity_count: 0,
+        funding_pnl: 0.0,
+    };
+    assert_eq!(candidate.entry_campaign_count(), 2);
+    assert!(tr_strategy::is_promotion_eligible(&candidate));
+
+    let mut liquidated = candidate.clone();
+    liquidated.trades.push(real_trade("4", "LIQUIDATION"));
+    assert!(!tr_strategy::is_promotion_eligible(&liquidated));
 }
 
 #[test]
@@ -258,6 +314,7 @@ fn partial_exit_fills_do_not_count_as_extra_promotion_campaigns() {
         total_trades: 2,
         sharpe: 0.0,
         ending_equity: 101.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     assert_eq!(result.entry_campaign_count(), 1);
@@ -333,6 +390,7 @@ fn legacy_interval_evidence_is_rejected_at_the_storage_boundary() {
         total_trades: 0,
         sharpe: 0.0,
         ending_equity: 100.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let root = std::env::temp_dir().join(format!("tr-strategy-legacy-{}", std::process::id()));
@@ -357,6 +415,7 @@ fn interval_evidence_preserves_symbol_identity() {
         total_trades: 20,
         sharpe: 1.0,
         ending_equity: 101.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let root = std::env::temp_dir().join(format!("tr-strategy-symbol-{}", std::process::id()));
@@ -390,6 +449,7 @@ fn registered_hypotheses_require_trade_count_and_improvement() {
         total_trades: 20,
         sharpe: 1.0,
         ending_equity: 101.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let mut improved = baseline.clone();
@@ -420,6 +480,7 @@ fn registered_hypotheses_count_campaigns_not_partial_fills() {
         total_trades: 4,
         sharpe: 1.0,
         ending_equity: 101.0,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let mut candidate = baseline.clone();
@@ -553,6 +614,34 @@ fn current_long_only_promotion_contract_is_explicit() {
             .iter()
             .all(|p| p.direction == TradeDirection::Long)
     );
+}
+
+#[test]
+fn generated_candidates_are_parameter_data_until_causal_replay() {
+    // Research generation returns StrategyParams only.  The executable path is
+    // the shared Rust replay/paper engine; a generated record is not itself an
+    // order, a fill, or promotion evidence.
+    let bars = (0..160)
+        .map(|i| {
+            let close = 100.0 + (i as f64 * 0.15) + ((i % 7) as f64 * 0.03);
+            Bar::new(i * 2_100, close, close + 0.4, close - 0.3, close, 1_000.0)
+        })
+        .collect::<Vec<_>>();
+    let candidate =
+        generate_technical_informed_candidates(1, &StrategyParams::default(), None, &[])
+            .pop()
+            .expect("candidate generator must return requested parameter data");
+    let replay = run_backtest("BTCUSDT", 35, &bars, &candidate, 100.0, 0.95, 0.0, 0.0);
+    assert_eq!(replay.params, candidate);
+    assert!(
+        replay
+            .trades
+            .iter()
+            .all(|fill| fill.strategy_snapshot.is_some())
+    );
+    // Promotion is evaluated from replay output, never from the generated
+    // parameter record alone.
+    assert!(!tr_strategy::is_promotion_eligible(&replay) || !replay.trades.is_empty());
 }
 
 #[test]
@@ -698,6 +787,7 @@ fn legacy_trade_signal_time_is_fail_closed_not_reconstructed() {
         total_trades: 1,
         sharpe: 0.0,
         ending_equity: 100.9,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let rows = tr_strategy::execution_ledger(&result, 100.0);
@@ -719,6 +809,7 @@ fn stitched_walk_forward_result_retains_fold_funding_pnl() {
         total_trades: 0,
         sharpe: 0.0,
         ending_equity: 102.0,
+        opportunity_count: 0,
         funding_pnl: 2.0,
     };
     let stitched = stitch_walk_forward_results("BTCUSDT", 35, &params, 100.0, &[fold]);
@@ -859,6 +950,7 @@ fn execution_ledger_uses_exit_time_for_exits_and_excludes_entry_from_campaign_to
         total_trades: 1,
         sharpe: 0.0,
         ending_equity: 101.9,
+        opportunity_count: 0,
         funding_pnl: 0.0,
     };
     let rows = tr_strategy::execution_ledger(&result, 100.0);

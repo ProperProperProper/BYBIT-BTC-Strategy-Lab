@@ -15,10 +15,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tr_core::Bar;
 
-/// Shared hard evidence minimum for every promotion path.
+/// Historical evidence threshold used for diagnostics only.
 pub const MIN_FULL_WINDOW_CAMPAIGNS: usize = crate::model::MIN_BACKTEST_TRADES;
-/// Compatibility export retained for callers; drawdown is telemetry, not a hard
-/// promotion ceiling.
+/// Compatibility export retained for callers; promotion applies the shared
+/// hard drawdown ceiling.
 pub use crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -123,18 +123,23 @@ pub fn evaluate_equation_promotion_gate(
     }
     if campaigns < MIN_FULL_WINDOW_CAMPAIGNS {
         failures.push(format!(
-            "full-window campaign count {campaigns} is below {MIN_FULL_WINDOW_CAMPAIGNS}"
+            "SOFT_EVIDENCE: full-window campaign count {campaigns} is below {MIN_FULL_WINDOW_CAMPAIGNS}"
         ));
     }
     if candidate.trades.is_empty() {
         failures.push("full-window completed campaign ledger is empty".to_string());
+    }
+    if candidate.contains_liquidation() {
+        failures.push("candidate contains a forced liquidation".to_string());
     }
     if !candidate.total_return_pct.is_finite() || candidate.total_return_pct <= 0.0 {
         failures.push("candidate net return is not positive".to_string());
     }
     // Baseline comparison is reported for ranking/audit only. The hard
     // promotion contract is defined by the full-window result itself.
-    if !candidate.max_drawdown.is_finite() || candidate.max_drawdown < 0.0 {
+    if !candidate.max_drawdown.is_finite()
+        || !(0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&candidate.max_drawdown)
+    {
         failures.push(format!(
             "full-window drawdown {:.2}% is not finite and non-negative",
             candidate.max_drawdown
@@ -144,14 +149,24 @@ pub fn evaluate_equation_promotion_gate(
         failures.push("full-window profit factor is below 1.0".to_string());
     }
 
-    if failures.is_empty() {
+    let hard_failures = failures
+        .iter()
+        .any(|failure| !failure.starts_with("SOFT_EVIDENCE:"));
+    if !hard_failures {
         PromotionGate {
             allowed: true,
-            reason: format!(
-                "equation rewrite passed full-window gate: {campaigns} campaigns, +{:.2}% vs baseline, DD {:.2}%",
-                candidate.total_return_pct - baseline.total_return_pct,
-                candidate.max_drawdown
-            ),
+            reason: if failures.is_empty() {
+                format!(
+                    "equation rewrite passed full-window gate: {campaigns} campaigns, +{:.2}% vs baseline, DD {:.2}%",
+                    candidate.total_return_pct - baseline.total_return_pct,
+                    candidate.max_drawdown
+                )
+            } else {
+                format!(
+                    "equation rewrite passed hard safety; {}",
+                    failures.join("; ")
+                )
+            },
             beats_baseline,
         }
     } else {
@@ -174,10 +189,11 @@ pub fn rank_equation_rewrites(
         .iter()
         .map(|(rewrite, result)| {
             let gate = evaluate_equation_promotion_gate(result, baseline, evidence);
-            // Once the evidence gates are applied, return is the primary
-            // objective; drawdown remains telemetry and tie-breakers remain
-            // deterministic.
-            let score = result.total_return_pct;
+            // Once the evidence and drawdown gates are applied, improvement
+            // over the active baseline is the primary objective. This avoids
+            // selecting a high-return rewrite that is actually worse than the
+            // strategy already running in the same scored window.
+            let score = crate::optimizer::profit_improvement_pct(result, baseline);
             EquationCandidateEvaluation {
                 rewrite: rewrite.clone(),
                 result: result.clone(),
@@ -353,6 +369,7 @@ mod tests {
             sharpe: 1.0,
             ending_equity: 100.0 + return_pct,
             funding_pnl: 0.0,
+            opportunity_count: 0,
             trades,
         }
     }
@@ -411,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_search_cannot_promote_but_drawdown_is_not_a_gate() {
+    fn incomplete_search_cannot_promote_even_within_the_drawdown_cap() {
         let candidate = result(5.0, 4.01, 2.0);
         let baseline = result(1.0, 5.0, 1.2);
         assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 1)).allowed);
@@ -420,8 +437,8 @@ mod tests {
     }
 
     #[test]
-    fn equation_promotion_uses_the_shared_three_campaign_minimum() {
-        let mut candidate = result(5.0, 40.0, 2.0);
+    fn equation_promotion_retains_low_campaign_candidates_as_weak_evidence() {
+        let mut candidate = result(5.0, 4.0, 2.0);
         let baseline = result(1.0, 1.0, 1.2);
         candidate
             .trades
@@ -431,6 +448,8 @@ mod tests {
             candidate.entry_campaign_count(),
             crate::model::MIN_BACKTEST_TRADES - 1
         );
-        assert!(!evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2)).allowed);
+        let gate = evaluate_equation_promotion_gate(&candidate, &baseline, &evidence(2, 2));
+        assert!(gate.allowed);
+        assert!(gate.reason.contains("SOFT_EVIDENCE"));
     }
 }

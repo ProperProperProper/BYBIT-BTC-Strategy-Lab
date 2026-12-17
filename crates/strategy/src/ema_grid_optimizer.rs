@@ -589,6 +589,7 @@ pub fn run_ema_grid_backtest(
         sharpe: crate::backtest::sharpe_from_returns(&crate::backtest::campaign_returns(&trades)),
         ending_equity,
         funding_pnl: 0.0,
+        opportunity_count: 0,
         trades,
     })
 }
@@ -815,17 +816,17 @@ mod tests {
         grid_params.grid_spacing_pct = 0.10;
         let mut source = bars(60);
         // Downtrend first so fast EMA starts below slow EMA, then cross up and sharp drawdown
-        for idx in 0..15 {
-            source[idx].close = 110.0 - idx as f64 * 0.5;
-            source[idx].open = source[idx].close + 0.2;
-            source[idx].high = source[idx].open + 0.2;
-            source[idx].low = source[idx].close - 0.2;
+        for (idx, bar) in source.iter_mut().enumerate().take(15) {
+            bar.close = 110.0 - idx as f64 * 0.5;
+            bar.open = bar.close + 0.2;
+            bar.high = bar.open + 0.2;
+            bar.low = bar.close - 0.2;
         }
-        for idx in 15..25 {
-            source[idx].close = 110.0 + idx as f64;
-            source[idx].open = source[idx].close - 0.2;
-            source[idx].high = source[idx].close + 0.5;
-            source[idx].low = source[idx].open - 0.2;
+        for (idx, bar) in source.iter_mut().enumerate().skip(15).take(10) {
+            bar.close = 110.0 + idx as f64;
+            bar.open = bar.close - 0.2;
+            bar.high = bar.close + 0.5;
+            bar.low = bar.open - 0.2;
         }
         for idx in 25..40 {
             source[idx].open = source[idx - 1].close;

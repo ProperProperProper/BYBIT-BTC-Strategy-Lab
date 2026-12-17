@@ -17,6 +17,8 @@ pub mod bybit;
 pub mod cache;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dns;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod paper;
@@ -65,14 +67,15 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use bybit::{
-    BACKTEST_SLIPPAGE_BPS, BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL,
-    BybitClient, BybitCredentials, BybitExecutionFill, BybitPositionRisk, EXECUTION_ALLOCATION,
-    EXECUTION_COMMISSION, EXECUTION_QTY_STEP, FundingEvent, ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED,
-    LONG_ONLY, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS, PAPER_ONLY, PAPER_SLIPPAGE_BPS,
-    PRODUCTION_STRATEGY_INTERVAL_MINUTES, PRODUCTION_STRATEGY_TIMEFRAME, RECV_WINDOW_MS,
-    REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE, TESTING_WINDOW_ONE_MINUTE_BARS,
-    TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee,
-    sign_read_request, validate_symbol,
+    BACKTEST_SLIPPAGE_BPS, BYBIT_CATEGORY, BYBIT_KLINE_MAX_LIMIT,
+    BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_REST_MIN_INTERVAL, BYBIT_SYMBOL, BybitClient,
+    BybitCredentials, BybitExecutionFill, BybitKlineFetchTelemetry, BybitPositionRisk,
+    EXECUTION_ALLOCATION, EXECUTION_COMMISSION, EXECUTION_QTY_STEP, FundingEvent,
+    ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED, LONG_ONLY, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS,
+    PAPER_ONLY, PAPER_SLIPPAGE_BPS, PRODUCTION_STRATEGY_INTERVAL_MINUTES,
+    PRODUCTION_STRATEGY_TIMEFRAME, RECV_WINDOW_MS, REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE,
+    TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS,
+    calculate_bybit_execution_fee, sign_read_request, validate_symbol,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;

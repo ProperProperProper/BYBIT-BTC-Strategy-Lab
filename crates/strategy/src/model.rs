@@ -221,6 +221,30 @@ impl Default for StrategyParams {
 impl StrategyParams {}
 
 impl StrategyParams {
+    /// Strict execution-boundary validation. Unlike `validated_for_entry`, this
+    /// never repairs or clamps data: persisted/API state must already be a
+    /// member of the typed search space before it can reach a paper runner.
+    pub fn validate_for_execution(&self) -> Result<(), String> {
+        let floats = [
+            ("stop_loss_pct", self.stop_loss_pct),
+            ("take_profit_pct", self.take_profit_pct),
+            ("trailing_activation_pct", self.trailing_activation_pct),
+            ("trailing_stop_pct", self.trailing_stop_pct),
+            ("min_rel_volume", self.min_rel_volume),
+            ("volume_multiplier", self.volume_multiplier),
+        ];
+        for (name, value) in floats {
+            if !value.is_finite() {
+                return Err(format!("{name} is not finite"));
+            }
+        }
+        let normalized = self.validated_for_entry();
+        if normalized != *self {
+            return Err("strategy parameters are outside the typed execution bounds".into());
+        }
+        Ok(())
+    }
+
     /// Clamp persisted or generated parameters to the one supported search space.
     /// This is deliberately shared by optimizer and signal evaluation callers.
     pub fn validated_for_entry(&self) -> Self {
@@ -274,6 +298,22 @@ mod tests {
     fn funding_cashflow_has_exchange_sign_parity() {
         assert!((funding_cashflow(10_000.0, 0.001) + 10.0).abs() < f64::EPSILON);
         assert!((funding_cashflow(10_000.0, -0.001) - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn execution_validation_rejects_nonfinite_and_out_of_bounds_persisted_params() {
+        let mut nonfinite = StrategyParams::default();
+        nonfinite.take_profit_pct = f64::NAN;
+        assert!(nonfinite.validate_for_execution().is_err());
+
+        let mut out_of_bounds = StrategyParams::default();
+        out_of_bounds.entry_ema_fast = 1;
+        assert!(out_of_bounds.validate_for_execution().is_err());
+    }
+
+    #[test]
+    fn default_typed_params_are_execution_valid() {
+        assert!(StrategyParams::default().validate_for_execution().is_ok());
     }
 
     #[test]
@@ -521,12 +561,12 @@ pub struct TradeStrategySnapshot {
     pub signal_time: Option<i64>,
 }
 
-/// Hard promotion rule: at least three completed campaigns (>=3), positive
-/// return, and PF >= 1. Drawdown is reported/ranked but is not a hard gate.
+/// Historical evidence threshold. Campaign count is soft evidence, not a hard
+/// promotion blocker: a market may produce only one or two valid trades.
 pub const MIN_BACKTEST_TRADES: usize = 3;
-/// Compatibility constant retained for persisted callers. Drawdown is
-/// reported and ranked, but is not a hard promotion gate.
-pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = f64::INFINITY;
+/// Shared hard ceiling for candidate drawdown. The strict inequality is used
+/// by every promotion and ranking path, so a result at 5% is rejected.
+pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = 4.99;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
@@ -543,9 +583,22 @@ pub struct BacktestResult {
     pub ending_equity: f64,
     #[serde(default)]
     pub funding_pnl: f64,
+    /// Number of causal strategy signals observed in the scored window before
+    /// position, sizing, and fill filters. This is opportunity telemetry only.
+    #[serde(default)]
+    pub opportunity_count: usize,
 }
 
 impl BacktestResult {
+    /// Forced liquidation is a hard replay failure. A result that contains a
+    /// liquidation must never be promoted, even if later trades recover its
+    /// net return or reported drawdown.
+    pub fn contains_liquidation(&self) -> bool {
+        self.trades
+            .iter()
+            .any(|trade| trade.reason == "LIQUIDATION")
+    }
+
     /// Number of distinct entry campaigns. Partial exits are fills belonging
     /// to the same campaign and must not be reported as separate trades.
     pub fn entry_campaign_count(&self) -> usize {
@@ -556,7 +609,14 @@ impl BacktestResult {
             return self.total_trades;
         }
         let mut campaigns: Vec<(&str, u64)> = Vec::new();
-        for trade in &self.trades {
+        for trade in self
+            .trades
+            .iter()
+            // A tail liquidation is valuation/accounting, not a completed
+            // strategy campaign.  Keeping it in the ledger is useful for
+            // P&L parity, but it must not satisfy the evidence threshold.
+            .filter(|trade| trade.reason != "END_OF_DATA")
+        {
             let key = (trade.entry_time.as_str(), trade.entry_price.to_bits());
             if !campaigns.contains(&key) {
                 campaigns.push(key);
@@ -575,7 +635,13 @@ impl BacktestResult {
     /// split into multiple fills.
     pub fn campaign_metrics(&self) -> (usize, f64, f64) {
         let mut campaigns: Vec<(String, u64, f64)> = Vec::new();
-        for trade in &self.trades {
+        for trade in self
+            .trades
+            .iter()
+            // See `entry_campaign_count`: synthetic end-of-data closes are
+            // retained for accounting but excluded from validation evidence.
+            .filter(|trade| trade.reason != "END_OF_DATA")
+        {
             let key = (trade.entry_time.clone(), trade.entry_price.to_bits());
             if let Some(campaign) = campaigns
                 .iter_mut()
@@ -633,6 +699,7 @@ mod backtest_result_tests {
             sharpe: 0.0,
             ending_equity: 0.0,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         for (qty, pnl) in [(0.5, 2.0), (0.5, -0.5)] {
             result.trades.push(Trade {

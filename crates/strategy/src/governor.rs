@@ -124,7 +124,9 @@ pub fn detect_cpu_topology() -> CpuTopology {
 /// in a config file, so it remains correct when the app is moved to another
 /// Apple Silicon machine.
 pub fn preferred_research_workers() -> usize {
-    detect_cpu_topology().e_cores.max(1)
+    // Keep background research bounded so several concurrent test cases do
+    // not occupy every efficiency core and trigger thermal throttling.
+    detect_cpu_topology().e_cores.clamp(1, 2)
 }
 
 pub fn check_thermal_status() -> (ThermalStatus, Option<f64>) {
@@ -212,7 +214,14 @@ pub fn get_governor_state() -> GovernorState {
     );
 
     let qos_active = QOS_ACTIVE.load(Ordering::Relaxed);
-    build_governor_state(topology, thermal_status, speed_limit, load_1m, status_text, qos_active)
+    build_governor_state(
+        topology,
+        thermal_status,
+        speed_limit,
+        load_1m,
+        status_text,
+        qos_active,
+    )
 }
 
 fn build_governor_state(

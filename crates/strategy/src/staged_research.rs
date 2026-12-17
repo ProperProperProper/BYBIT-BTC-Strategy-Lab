@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
 use tr_core::Bar;
 
 // The full five-day window is the sole scored and promotion window.
@@ -29,10 +30,7 @@ pub const MAX_RISK_REFINEMENT_PARENTS: usize = 8;
 pub const MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT: usize = 11;
 pub const MAX_RISK_REFINEMENT_OFFSPRING: usize =
     MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT;
-/// Risk refinement is intentionally not capped by drawdown. Positive-profit
-/// candidates remain eligible so the refinement pass can attempt to reduce
-/// their risk; drawdown remains telemetry and has no hard upper promotion gate.
-
+// Risk refinement and promotion both use the shared hard drawdown ceiling.
 /// Fresh, auditable seed for each persisted research cycle. A given cycle is
 /// reproducible after restart; the next hourly cycle explores a new population.
 pub fn cycle_seed(cycle: u64) -> u64 {
@@ -264,7 +262,7 @@ pub fn run_staged_research_with_seed_winner(
         ));
     }
     let stage_bounds = bounds;
-    let mut affinity = load_regime_affinity(Path::new("config"));
+    let mut affinity = load_regime_affinity(Path::new("config"))?;
     // The generator identity is a pure function of the complete input window,
     // search specification, implementation version, and campaign label.  A
     // wall-clock seed would make promotion evidence irreproducible.
@@ -353,17 +351,20 @@ pub fn run_staged_research_with_seed_winner(
     // made the displayed count look complete while skipping finalist pairs.
     let pair_count = entry_finalists.len().saturating_mul(exit_finalists.len());
     let mut stage3_pool = Vec::with_capacity(sampled.len().max(pair_count));
-    for (index, (entry_parent, exit_parent)) in entry_finalists
+    for (entry_parent, exit_parent) in entry_finalists
         .iter()
         .flat_map(|entry| exit_finalists.iter().map(move |exit| (entry, exit)))
-        .enumerate()
     {
-        let random = sampled[index % sampled.len()].clone();
         stage3_pool.push((
             AlternativeGridParams {
-                entries: entry_parent.params.entries.clone(),
+                // Compose two working finalists.  The entry finalist owns
+                // the executable entry context (construction, activation,
+                // sizing, safety EMA, and allocation); only the exit family
+                // is replaced by the exit finalist.  Using a random full
+                // parameter set here silently discarded that context and
+                // produced combination candidates with no entries.
                 exits: exit_parent.params.exits.clone(),
-                ..random
+                ..entry_parent.params.clone()
             },
             vec![
                 entry_parent.candidate_id.clone(),
@@ -373,20 +374,37 @@ pub fn run_staged_research_with_seed_winner(
     }
     // Remaining budget explores new grid/activation/sizing variants while
     // preserving the complete pair coverage above.
+    let mut stage3_keys: HashSet<String> = stage3_pool
+        .iter()
+        .filter_map(|(params, _)| serde_json::to_string(params).ok())
+        .collect();
     for (index, random) in sampled.into_iter().enumerate().skip(stage3_pool.len()) {
         let entry_parent = &entry_finalists[index % entry_finalists.len()];
         let exit_parent = &exit_finalists[index % exit_finalists.len()];
-        stage3_pool.push((
-            AlternativeGridParams {
-                entries: entry_parent.params.entries.clone(),
-                exits: exit_parent.params.exits.clone(),
-                ..random
-            },
-            vec![
-                entry_parent.candidate_id.clone(),
-                exit_parent.candidate_id.clone(),
-            ],
-        ));
+        // Preserve the working entry context and the selected exit stack, but
+        // use the sampled grid dimensions for genuine exploration. The old
+        // code discarded `random` and appended duplicate finalist pairs.
+        let params = AlternativeGridParams {
+            exits: exit_parent.params.exits.clone(),
+            construction: random.construction,
+            activation: random.activation,
+            sizing: random.sizing,
+            levels: random.levels,
+            safety_ema_fast: entry_parent.params.safety_ema_fast,
+            safety_ema_slow: entry_parent.params.safety_ema_slow,
+            allocation: entry_parent.params.allocation,
+            ..entry_parent.params.clone()
+        };
+        let key = serde_json::to_string(&params).map_err(|error| error.to_string())?;
+        if stage3_keys.insert(key) {
+            stage3_pool.push((
+                params,
+                vec![
+                    entry_parent.candidate_id.clone(),
+                    exit_parent.candidate_id.clone(),
+                ],
+            ));
+        }
     }
     let (window_bar_regimes, window_observed_regimes) =
         compute_window_bar_regimes(&window, stage1.score_start, window.len());
@@ -427,11 +445,8 @@ pub fn run_staged_research_with_seed_winner(
         true,
         Some(&affinity),
     )?;
-    // A high-return combination with elevated drawdown is valuable evidence,
-    // not a dead end. Run one deterministic, finite risk-directed mutation
-    // pass on the same complete window, then let the ordinary finalist and
-    // promotion gates decide. Offspring are never fed back into this pass;
-    // drawdown is telemetry, not a hard promotion gate.
+    // Exploratory candidates may receive one deterministic risk-directed
+    // mutation pass, but the shared drawdown ceiling applies before promotion.
     let refinements = risk_refinements(symbol, &window, config, &stage3)?;
     let mut stage3 = stage3;
     stage3.candidates.extend(refinements);
@@ -531,7 +546,7 @@ pub fn run_staged_research_with_seed_winner(
         let family = entry_scenario_family(&candidate.params);
         affinity.record(current_regime, family, candidate.result.total_return_pct);
     }
-    save_regime_affinity(Path::new("config"), &affinity);
+    save_regime_affinity(Path::new("config"), &affinity)?;
 
     let start_ts = window[0].ts;
     let end_ts = window[window.len() - 1].ts;
@@ -650,9 +665,10 @@ fn seed_entry_mutations(
             buffer_pct,
         } => {
             for delta in [-2_isize, 2] {
-                let lb = (lookback as isize + delta)
-                    .clamp(bounds.breakout_lookback.0 as isize, bounds.breakout_lookback.1 as isize)
-                    as usize;
+                let lb = (lookback as isize + delta).clamp(
+                    bounds.breakout_lookback.0 as isize,
+                    bounds.breakout_lookback.1 as isize,
+                ) as usize;
                 variants.push(vec![AlternativeEntry::Breakout {
                     lookback: lb,
                     buffer_pct,
@@ -673,9 +689,10 @@ fn seed_entry_mutations(
             min_slope_pct,
         } => {
             for delta in [-3_isize, 3] {
-                let ep = (ema_period as isize + delta)
-                    .clamp(bounds.slope_ema_period.0 as isize, bounds.slope_ema_period.1 as isize)
-                    as usize;
+                let ep = (ema_period as isize + delta).clamp(
+                    bounds.slope_ema_period.0 as isize,
+                    bounds.slope_ema_period.1 as isize,
+                ) as usize;
                 variants.push(vec![AlternativeEntry::EmaSlope {
                     ema_period: ep,
                     slope_bars,
@@ -948,6 +965,10 @@ fn evaluate_stage_with_parents(
     select_finalists: bool,
     affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
 ) -> Result<ResearchStageReport, String> {
+    // Staged research is intentionally background work.  On macOS this QoS
+    // class lets the scheduler prefer efficiency cores and prevents a long
+    // research test from competing with the interactive/paper-trading paths.
+    crate::governor::apply_cooling_qos();
     let stage_id = format!("stage-{}-{:016x}", stage.label(), stage_seed);
     let requested = candidates.len();
     let candidate_pairs: HashSet<String> = candidates
@@ -956,41 +977,79 @@ fn evaluate_stage_with_parents(
         .collect();
     let theoretical_combinations = candidate_pairs.len();
     let strategy_spec_hash = spec_hash(symbol, candles, &config, &bounds);
+    // Candidate replays are independent. Use only the governor-approved
+    // background worker count, then restore generation order so evidence and
+    // finalist selection remain deterministic across runs.
+    let worker_count = crate::governor::preferred_research_workers()
+        .min(requested)
+        .max(1);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let mut buckets = (0..worker_count)
+            .map(|_| Vec::<(usize, AlternativeGridParams, Vec<String>)>::new())
+            .collect::<Vec<_>>();
+        for (index, (params, parents)) in candidates.into_iter().enumerate() {
+            buckets[index % worker_count].push((index, params, parents));
+        }
+        for bucket in buckets {
+            let tx = tx.clone();
+            let stage_id = stage_id.clone();
+            let strategy_spec_hash = strategy_spec_hash.clone();
+            scope.spawn(move || {
+                for (index, params, parent_candidate_ids) in bucket {
+                    let report = crate::canonical::replay(
+                        symbol,
+                        candles,
+                        crate::canonical::StrategySpec::AlternativeGrid(params.clone()),
+                        config.capital,
+                        config.allocation,
+                        config.slippage_bps,
+                        config.commission,
+                        crate::canonical::ReplayRange {
+                            score_start,
+                            score_end,
+                            activation_ts: None,
+                        },
+                    )
+                    .map(|output| StagedCandidateReport {
+                        candidate_id: candidate_id(
+                            &stage_id,
+                            index,
+                            params.clone(),
+                            &parent_candidate_ids,
+                        ),
+                        parent_candidate_ids,
+                        params,
+                        result: output.result,
+                        robustness_result: None,
+                        selected_as_finalist: false,
+                        jepa_risk_score: None,
+                        jepa_risk_directive: None,
+                        generation_seed: stage_seed,
+                        strategy_spec_hash: strategy_spec_hash.clone(),
+                        family: match stage {
+                            ResearchStageKind::EntryFinalists => CandidateFamily::EntryOnly,
+                            ResearchStageKind::ExitRatchetFinalists => CandidateFamily::ExitOnly,
+                            ResearchStageKind::EntryExitGridCombinations
+                            | ResearchStageKind::FullWindowSelection => CandidateFamily::Combined,
+                        },
+                    });
+                    let _ = tx.send((index, report));
+                }
+            });
+        }
+    });
+    drop(tx);
+    let mut ordered = (0..requested)
+        .map(|_| None)
+        .collect::<Vec<Option<Result<StagedCandidateReport, String>>>>();
+    for (index, report) in rx {
+        ordered[index] = Some(report);
+    }
     let mut evaluated = Vec::with_capacity(requested);
-    for (index, (params, parent_candidate_ids)) in candidates.into_iter().enumerate() {
-        let result = crate::canonical::replay(
-            symbol,
-            candles,
-            crate::canonical::StrategySpec::AlternativeGrid(params.clone()),
-            config.capital,
-            config.allocation,
-            config.slippage_bps,
-            config.commission,
-            crate::canonical::ReplayRange {
-                score_start,
-                score_end,
-                activation_ts: None,
-            },
-        )?
-        .result;
-        evaluated.push(StagedCandidateReport {
-            candidate_id: candidate_id(&stage_id, index, params.clone(), &parent_candidate_ids),
-            parent_candidate_ids,
-            params,
-            result,
-            robustness_result: None,
-            selected_as_finalist: false,
-            jepa_risk_score: None,
-            jepa_risk_directive: None,
-            generation_seed: stage_seed,
-            strategy_spec_hash: strategy_spec_hash.clone(),
-            family: match stage {
-                ResearchStageKind::EntryFinalists => CandidateFamily::EntryOnly,
-                ResearchStageKind::ExitRatchetFinalists => CandidateFamily::ExitOnly,
-                ResearchStageKind::EntryExitGridCombinations
-                | ResearchStageKind::FullWindowSelection => CandidateFamily::Combined,
-            },
-        });
+    for report in ordered {
+        evaluated
+            .push(report.ok_or_else(|| "staged replay worker returned no result".to_string())??);
     }
     let finalist_ids = if select_finalists {
         let (bar_regimes, observed_regimes_count) =
@@ -1089,18 +1148,16 @@ fn select_stage_finalists_with_regimes_and_affinity(
                 affinity,
             )
         } else {
-            qualifies(right)
-                .cmp(&qualifies(left))
-                .then_with(|| {
-                    rank_with_regimes_and_affinity(
-                        left,
-                        right,
-                        bar_regimes,
-                        observed_regimes_count,
-                        window_regime,
-                        affinity,
-                    )
-                })
+            qualifies(right).cmp(&qualifies(left)).then_with(|| {
+                rank_with_regimes_and_affinity(
+                    left,
+                    right,
+                    bar_regimes,
+                    observed_regimes_count,
+                    window_regime,
+                    affinity,
+                )
+            })
         }
     });
     let mut selected = Vec::with_capacity(limit);
@@ -1170,29 +1227,49 @@ fn exit_scenario_family(params: &AlternativeGridParams) -> &'static str {
 
 const JEPA_REGIME_AFFINITY_FILE: &str = "jepa_regime_affinity.json";
 
-pub fn load_regime_affinity(config_root: &Path) -> crate::jepa::RegimeStrategyAffinity {
+pub fn load_regime_affinity(
+    config_root: &Path,
+) -> Result<crate::jepa::RegimeStrategyAffinity, String> {
     let path = config_root.join(JEPA_REGIME_AFFINITY_FILE);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return crate::jepa::RegimeStrategyAffinity::default();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(crate::jepa::RegimeStrategyAffinity::default());
+        }
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "malformed regime affinity config {}: {error}",
+            path.display()
+        )
+    })
 }
 
 pub fn save_regime_affinity(
     config_root: &Path,
     affinity: &crate::jepa::RegimeStrategyAffinity,
-) {
+) -> Result<(), String> {
     let path = config_root.join(JEPA_REGIME_AFFINITY_FILE);
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
     }
-    if let Ok(json) = serde_json::to_vec_pretty(affinity) {
-        let _ = std::fs::write(path, json);
-    }
+    let json = serde_json::to_vec_pretty(affinity)
+        .map_err(|error| format!("failed to encode regime affinity: {error}"))?;
+    std::fs::write(&path, json)
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))
 }
 
 fn qualifies(candidate: &StagedCandidateReport) -> bool {
-    candidate.result.max_drawdown.is_finite() && candidate.result.max_drawdown >= 0.0
+    !candidate.result.contains_liquidation()
+        && candidate.result.total_return_pct.is_finite()
+        && candidate.result.total_return_pct > 0.0
+        && candidate.result.max_drawdown.is_finite()
+        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT)
+            .contains(&candidate.result.max_drawdown)
+        && candidate.result.campaign_metrics().2.is_finite()
+        && candidate.result.campaign_metrics().2 >= 1.0
 }
 
 #[cfg(test)]
@@ -1232,6 +1309,15 @@ fn rank_with_regimes_and_affinity(
     qualifies(right)
         .cmp(&qualifies(left))
         .then_with(|| {
+            // Profit improvement is the primary research objective once hard
+            // safety is satisfied. Evidence breadth remains a soft tie-break
+            // so sparse markets are not rejected merely for low opportunity.
+            right
+                .result
+                .total_return_pct
+                .total_cmp(&left.result.total_return_pct)
+        })
+        .then_with(|| {
             let right_score =
                 research_score_with_regimes(&right.result, bar_regimes, observed_regimes_count)
                     + boost(right);
@@ -1239,12 +1325,6 @@ fn rank_with_regimes_and_affinity(
                 research_score_with_regimes(&left.result, bar_regimes, observed_regimes_count)
                     + boost(left);
             right_score.total_cmp(&left_score)
-        })
-        .then_with(|| {
-            right
-                .result
-                .total_return_pct
-                .total_cmp(&left.result.total_return_pct)
         })
         .then_with(|| {
             right
@@ -1283,11 +1363,11 @@ fn compute_window_bar_regimes(
     let mut bar_regimes = HashMap::new();
     let mut observed_regimes = HashSet::new();
     for idx in score_start..end {
-        if let Some(features) = features_at(candles, idx) {
-            if features.regime != JepaRegime::Unknown {
-                bar_regimes.insert(candles[idx].ts, features.regime);
-                observed_regimes.insert(features.regime);
-            }
+        if let Some(features) = features_at(candles, idx)
+            && features.regime != JepaRegime::Unknown
+        {
+            bar_regimes.insert(candles[idx].ts, features.regime);
+            observed_regimes.insert(features.regime);
         }
     }
     (bar_regimes, observed_regimes.len())
@@ -1321,10 +1401,10 @@ fn regime_dispersion_score(
         let Some(ts) = parse_trade_timestamp(&trade.entry_time) else {
             continue;
         };
-        if let Some(&regime) = bar_regimes.get(&ts) {
-            if regime != JepaRegime::Unknown {
-                traded_regimes.insert(regime);
-            }
+        if let Some(&regime) = bar_regimes.get(&ts)
+            && regime != JepaRegime::Unknown
+        {
+            traded_regimes.insert(regime);
         }
     }
 
@@ -1333,9 +1413,7 @@ fn regime_dispersion_score(
 
 /// Ranking-only score. Promotion remains governed by the hard gates in the
 /// staged backtester; this score only prefers evidence that is less fragile.
-/// Fewer than three campaigns is below the hard evidence minimum; the score
-/// still rewards additional evidence up to twenty campaigns, while drawdown
-/// is penalised continuously and never hard-gated.
+/// Campaign breadth is a confidence adjustment only; it is never a hard gate.
 #[cfg_attr(not(test), allow(dead_code))]
 fn research_score(result: &BacktestResult) -> f64 {
     research_score_with_regimes(result, &HashMap::new(), 0)
@@ -1353,6 +1431,11 @@ fn research_score_with_regimes(
     let confidence = (campaigns / 20.0).clamp(0.0, 1.0).sqrt();
     let weak_evidence_penalty = ((20.0 - campaigns).max(0.0) / 20.0) * 2.0;
     let drawdown_penalty = result.max_drawdown.max(0.0) * 1.25;
+    let profit_factor_quality = if result.profit_factor.is_finite() {
+        (result.profit_factor.clamp(0.0, 5.0) - 1.0).max(0.0) * 1.5
+    } else {
+        0.0
+    };
     let calmar_bonus = if result.total_return_pct > 0.0 {
         (result.total_return_pct / result.max_drawdown.max(1.0)).min(10.0) * 0.5
     } else {
@@ -1381,6 +1464,7 @@ fn research_score_with_regimes(
         + win_rate_bonus
         + profit_target_bonus
         + calmar_bonus
+        + profit_factor_quality
         - drawdown_penalty
         - weak_evidence_penalty
         + dispersion_bonus
@@ -1726,13 +1810,14 @@ fn risk_refinements_with_config_root(
                 },
             )?
             .result;
-            let selected = result.total_return_pct.is_finite()
-                && result.total_return_pct > 0.0
-                && result.max_drawdown.is_finite()
+            // A refinement finalist must satisfy the same complete contract
+            // as promotion in both replays.  Return/DD alone allowed
+            // zero-trade, low-PF, and liquidated offspring to be surfaced as
+            // finalists even though the canonical promotion gate rejected
+            // them later.
+            let selected = crate::optimizer::is_promotion_eligible(&result)
                 && result.max_drawdown < parent.result.max_drawdown
-                && robustness_result.total_return_pct.is_finite()
-                && robustness_result.total_return_pct > 0.0
-                && robustness_result.max_drawdown.is_finite();
+                && crate::optimizer::is_promotion_eligible(&robustness_result);
             let parents = vec![parent.candidate_id.clone()];
             let id = format!(
                 "{}:risk-refine-{}-{}",
@@ -1764,7 +1849,7 @@ fn risk_refinement_eligible(total_return_pct: f64, max_drawdown_pct: f64) -> boo
     total_return_pct.is_finite()
         && total_return_pct > 0.0
         && max_drawdown_pct.is_finite()
-        && max_drawdown_pct >= 0.0
+        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&max_drawdown_pct)
 }
 
 /// Return a bounded causal risk score in [0, 1]. JEPA observes only completed
@@ -2114,6 +2199,28 @@ mod tests {
                 .unwrap();
             assert_eq!(candidate.params.entries, entry_parent.params.entries);
             assert_eq!(candidate.params.exits, exit_parent.params.exits);
+            assert_eq!(
+                candidate.params.construction,
+                entry_parent.params.construction
+            );
+            assert_eq!(candidate.params.activation, entry_parent.params.activation);
+            assert_eq!(candidate.params.sizing, entry_parent.params.sizing);
+            assert_eq!(
+                candidate.params.safety_ema_fast,
+                entry_parent.params.safety_ema_fast
+            );
+            assert_eq!(
+                candidate.params.safety_ema_slow,
+                entry_parent.params.safety_ema_slow
+            );
+            assert_eq!(candidate.params.allocation, entry_parent.params.allocation);
+            if entry_parent.result.total_trades > 0 {
+                assert!(
+                    candidate.result.total_trades > 0,
+                    "composed candidate {} lost the entry finalist's trades",
+                    candidate.candidate_id
+                );
+            }
         }
     }
 
@@ -2141,7 +2248,10 @@ mod tests {
                 ..fill.clone()
             })
             .collect();
-        qualified.result.max_drawdown = 14.0;
+        // Keep both synthetic candidates inside the live hard safety band so
+        // this test exercises adaptive evidence ranking rather than rejecting
+        // the weak candidate for an unsafe drawdown.
+        qualified.result.max_drawdown = 2.0;
         qualified.result.total_return_pct = 1.0;
         qualified.selected_as_finalist = false;
         let mut weak = qualified.clone();
@@ -2199,7 +2309,10 @@ mod tests {
             candidate.selected_as_finalist = false;
             let selected =
                 select_stage_finalists(stage.stage, std::slice::from_mut(&mut candidate), 1);
-            let exploratory = true;
+            let exploratory = matches!(
+                stage.stage,
+                ResearchStageKind::EntryFinalists | ResearchStageKind::ExitRatchetFinalists
+            );
             assert_eq!(!selected.is_empty(), exploratory);
             assert_eq!(candidate.selected_as_finalist, exploratory);
         }
@@ -2278,7 +2391,7 @@ mod tests {
         assert!(first.len() <= MAX_RISK_REFINEMENT_OFFSPRING);
         assert!(first.iter().all(|candidate| {
             candidate.parent_candidate_ids.len() == 1
-                && (3..=6).contains(&candidate.params.entries.len())
+                && (1..=6).contains(&candidate.params.entries.len())
                 && candidate.params.safety_ema_fast >= 2
                 && candidate.params.safety_ema_fast <= 7
                 && candidate.params.safety_ema_slow >= 8
@@ -2319,7 +2432,7 @@ mod tests {
     }
 
     #[test]
-    fn high_drawdown_refinement_does_not_change_the_promotion_gate() {
+    fn high_drawdown_refinement_is_rejected_by_the_promotion_gate() {
         let report = run_staged_research(
             "BTCUSDT",
             &synthetic_five_days(),
@@ -2330,14 +2443,21 @@ mod tests {
         let mut result = report.stages[2].candidates[0].result.clone();
         result.total_return_pct = 54.81;
         result.max_drawdown = 20.0;
-        assert!(crate::staged_backtester::staged_result_is_quantitatively_eligible(&result));
+        assert!(!crate::staged_backtester::staged_result_is_quantitatively_eligible(&result));
     }
 
     #[test]
     fn risk_refinement_band_has_explicit_promotion_boundaries() {
         assert!(risk_refinement_eligible(1.0, 0.0));
-        assert!(risk_refinement_eligible(1.0, 15.0));
-        assert!(risk_refinement_eligible(1.0, 200.0));
+        assert!(risk_refinement_eligible(
+            1.0,
+            crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT - 0.001,
+        ));
+        assert!(!risk_refinement_eligible(
+            1.0,
+            crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT,
+        ));
+        assert!(!risk_refinement_eligible(1.0, 200.0));
         assert!(!risk_refinement_eligible(1.0, -0.01));
         assert!(!risk_refinement_eligible(0.0, 17.0));
     }
@@ -2416,9 +2536,14 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&absent_dir);
         fs::create_dir_all(&absent_dir).unwrap();
-        let without_neural =
-            risk_refinements_with_config_root("BTCUSDT", &candles, config, &stage, Some(&absent_dir))
-                .unwrap();
+        let without_neural = risk_refinements_with_config_root(
+            "BTCUSDT",
+            &candles,
+            config,
+            &stage,
+            Some(&absent_dir),
+        )
+        .unwrap();
         assert!(!without_neural.is_empty());
         assert!(without_neural.iter().all(|candidate| {
             candidate.jepa_risk_directive
@@ -2471,7 +2596,7 @@ mod tests {
         let mut gate_result = stage.candidates[0].result.clone();
         gate_result.total_return_pct = 54.81;
         gate_result.max_drawdown = 20.0;
-        assert!(crate::staged_backtester::staged_result_is_quantitatively_eligible(&gate_result));
+        assert!(!crate::staged_backtester::staged_result_is_quantitatively_eligible(&gate_result));
 
         let _ = fs::remove_dir_all(&absent_dir);
         let _ = fs::remove_dir_all(&present_dir);
@@ -2482,27 +2607,37 @@ mod tests {
         use crate::jepa::JepaRegime;
 
         let base = AlternativeGridParams::default();
-        let expansion =
-            build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Expansion);
-        let compression =
-            build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Compression);
+        let expansion = build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Expansion);
+        let compression = build_regime_ordered_variants(&base, 0.95, 0.5, JepaRegime::Compression);
         assert_eq!(expansion.len(), MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
         assert_eq!(compression.len(), MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT);
 
         assert_eq!(
-            expansion.iter().filter(|(_, f)| *f == CandidateFamily::ExitOnly).count(),
+            expansion
+                .iter()
+                .filter(|(_, f)| *f == CandidateFamily::ExitOnly)
+                .count(),
             5
         );
         assert_eq!(
-            expansion.iter().filter(|(_, f)| *f == CandidateFamily::EntryOnly).count(),
+            expansion
+                .iter()
+                .filter(|(_, f)| *f == CandidateFamily::EntryOnly)
+                .count(),
             1
         );
         assert_eq!(
-            compression.iter().filter(|(_, f)| *f == CandidateFamily::ExitOnly).count(),
+            compression
+                .iter()
+                .filter(|(_, f)| *f == CandidateFamily::ExitOnly)
+                .count(),
             5
         );
         assert_eq!(
-            compression.iter().filter(|(_, f)| *f == CandidateFamily::EntryOnly).count(),
+            compression
+                .iter()
+                .filter(|(_, f)| *f == CandidateFamily::EntryOnly)
+                .count(),
             1
         );
 
@@ -2513,8 +2648,7 @@ mod tests {
 
     #[test]
     fn jepa_risk_directive_serde_defaults_preserve_legacy_reports() {
-        let directive: JepaRiskDirective =
-            serde_json::from_str(r#"{"risk_score":0.42}"#).unwrap();
+        let directive: JepaRiskDirective = serde_json::from_str(r#"{"risk_score":0.42}"#).unwrap();
         assert_eq!(directive.risk_score, 0.42);
         assert_eq!(directive.regime, crate::jepa::JepaRegime::Unknown);
         assert!(!directive.neural_capability_used);
@@ -2543,7 +2677,7 @@ mod tests {
             strategy_snapshot: None,
         };
         assert_eq!(
-            regime_dispersion_score(&[dummy_trade.clone()], &bar_regimes, 0),
+            regime_dispersion_score(std::slice::from_ref(&dummy_trade), &bar_regimes, 0),
             0.0
         );
 
@@ -2593,6 +2727,7 @@ mod tests {
                 sharpe: 1.0,
                 ending_equity: 1050.0,
                 funding_pnl: 0.0,
+                opportunity_count: 0,
             },
             robustness_result: None,
             selected_as_finalist: false,
@@ -2722,24 +2857,37 @@ mod tests {
 
     #[test]
     fn regime_affinity_updates_from_outcomes_and_persists_cleanly() {
-        let dir = std::env::temp_dir().join(format!(
-            "jepa_regime_affinity_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("jepa_regime_affinity_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        let mut affinity = load_regime_affinity(&dir);
+        let mut affinity = load_regime_affinity(&dir).unwrap();
         assert!(affinity.scores.is_empty());
 
         affinity.record(JepaRegime::Trend, "breakout", 8.0);
         affinity.record(JepaRegime::Trend, "ratchet", 4.0);
-        save_regime_affinity(&dir, &affinity);
+        save_regime_affinity(&dir, &affinity).unwrap();
 
-        let reloaded = load_regime_affinity(&dir);
+        let reloaded = load_regime_affinity(&dir).unwrap();
         assert_eq!(reloaded, affinity);
         assert!((reloaded.score(JepaRegime::Trend, "breakout") - 1.2).abs() < 1e-12);
         assert!((reloaded.score(JepaRegime::Trend, "ratchet") - 0.6).abs() < 1e-12);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_regime_affinity_is_reported_instead_of_defaulted() {
+        let dir = std::env::temp_dir().join(format!(
+            "jepa_regime_affinity_malformed_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(JEPA_REGIME_AFFINITY_FILE), b"not json").unwrap();
+
+        let error = load_regime_affinity(&dir).unwrap_err();
+        assert!(error.contains("malformed regime affinity config"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

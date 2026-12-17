@@ -511,13 +511,24 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
     let mut rankings: Vec<_> = grouped
         .into_iter()
         .filter_map(|(family, values)| {
-            let best = values.iter().copied().max_by(|left, right| {
-                randomized_research_score(&left.result)
-                    .total_cmp(&randomized_research_score(&right.result))
+            let eligible: Vec<_> = values
+                .into_iter()
+                .filter(|evaluation| {
+                    evaluation.result.total_return_pct.is_finite()
+                        && evaluation.result.total_return_pct > 0.0
+                        && evaluation.result.max_drawdown.is_finite()
+                        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT)
+                            .contains(&evaluation.result.max_drawdown)
+                })
+                .collect();
+            let eligible_count = eligible.len();
+            let best = eligible.into_iter().max_by(|left, right| {
+                left.result
+                    .total_return_pct
+                    .total_cmp(&right.result.total_return_pct)
                     .then_with(|| {
-                        left.result
-                            .total_return_pct
-                            .total_cmp(&right.result.total_return_pct)
+                        randomized_research_score(&left.result)
+                            .total_cmp(&randomized_research_score(&right.result))
                     })
                     .then_with(|| {
                         left.result
@@ -534,7 +545,7 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
             Some(ExitFamilyRanking {
                 rank: 0,
                 exit_family: family,
-                candidate_count: values.len(),
+                candidate_count: eligible_count,
                 best_candidate_index: best.candidate_index,
                 best_return_pct: best.result.total_return_pct,
                 best_profit_factor: best.result.profit_factor,
@@ -543,19 +554,22 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
         })
         .collect();
     rankings.sort_by(|left, right| {
-        let left_score = evaluations
-            .iter()
-            .find(|evaluation| evaluation.candidate_index == left.best_candidate_index)
-            .map(|evaluation| randomized_research_score(&evaluation.result))
-            .unwrap_or(f64::NEG_INFINITY);
-        let right_score = evaluations
-            .iter()
-            .find(|evaluation| evaluation.candidate_index == right.best_candidate_index)
-            .map(|evaluation| randomized_research_score(&evaluation.result))
-            .unwrap_or(f64::NEG_INFINITY);
-        right_score
-            .total_cmp(&left_score)
-            .then_with(|| right.best_return_pct.total_cmp(&left.best_return_pct))
+        right
+            .best_return_pct
+            .total_cmp(&left.best_return_pct)
+            .then_with(|| {
+                let left_score = evaluations
+                    .iter()
+                    .find(|evaluation| evaluation.candidate_index == left.best_candidate_index)
+                    .map(|evaluation| randomized_research_score(&evaluation.result))
+                    .unwrap_or(f64::NEG_INFINITY);
+                let right_score = evaluations
+                    .iter()
+                    .find(|evaluation| evaluation.candidate_index == right.best_candidate_index)
+                    .map(|evaluation| randomized_research_score(&evaluation.result))
+                    .unwrap_or(f64::NEG_INFINITY);
+                right_score.total_cmp(&left_score)
+            })
     });
     for (rank, item) in rankings.iter_mut().enumerate() {
         item.rank = rank + 1;
@@ -563,9 +577,13 @@ pub fn rank_exit_families(evaluations: &[RandomizedCandidateEvaluation]) -> Vec<
     rankings
 }
 
-/// Ranking-only confidence/risk score; it never replaces promotion gates.
+/// Ranking-only confidence/risk score for already eligible results.
 fn randomized_research_score(result: &BacktestResult) -> f64 {
-    if !result.total_return_pct.is_finite() || !result.max_drawdown.is_finite() {
+    if !result.total_return_pct.is_finite()
+        || result.total_return_pct <= 0.0
+        || !result.max_drawdown.is_finite()
+        || !(0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&result.max_drawdown)
+    {
         return f64::NEG_INFINITY;
     }
     let campaigns = result.entry_campaign_count() as f64;
@@ -1045,6 +1063,7 @@ impl SplitMix64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -1381,6 +1400,7 @@ mod tests {
 
     #[test]
     fn exit_research_samples_beyond_ordinal_seven_and_runs_with_35m_interval() {
+        #[allow(clippy::field_reassign_with_default)]
         let mut config = RandomizedResearchConfig::default();
         config.candidate_count = 16;
         let bounds = RandomizedResearchBounds::default();

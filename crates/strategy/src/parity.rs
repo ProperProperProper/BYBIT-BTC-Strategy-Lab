@@ -257,13 +257,11 @@ pub fn inspect_one_minute_source(
     // A range declaration beyond the final completed source minute means the
     // evidence is stale/truncated.  Do not let a short cache silently score a
     // smaller window than the manifest claims.
-    let scored_range_is_available = scored_start
-        .zip(scored_end)
-        .is_none_or(|(start, end)| {
-            sorted.first().is_some_and(|first| *first <= start)
-                && sorted.last().is_some_and(|last| *last >= end - 60)
-        })
-        && warmup_start.is_none_or(|w| sorted.first().is_some_and(|first| *first <= w));
+    let scored_range_is_available = scored_start.zip(scored_end).is_none_or(|(start, end)| {
+        sorted.first().is_some_and(|first| *first <= start)
+            && sorted.last().is_some_and(|last| *last >= end - 60)
+    }) && warmup_start
+        .is_none_or(|w| sorted.first().is_some_and(|first| *first <= w));
     DataIntegrityReport {
         valid: !sorted.is_empty()
             && duplicates.is_empty()
@@ -467,6 +465,7 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 102.05,
             funding_pnl: -0.50,
+            opportunity_count: 0,
         };
         let rows = execution_ledger(&result, 100.0);
         assert_eq!(rows.len(), 2);

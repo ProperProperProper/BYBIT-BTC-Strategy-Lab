@@ -435,13 +435,47 @@ pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     // fills can incorrectly promote a campaign whose aggregate result loses.
     // Do not trust a summary-only trade count: an eligible result must carry a
     // real completed ledger with at least one profitable campaign.
-    let (campaigns, _, campaign_profit_factor) = res.campaign_metrics();
-    campaigns >= crate::model::MIN_BACKTEST_TRADES
+    let (_, _, campaign_profit_factor) = res.campaign_metrics();
+    !res.contains_liquidation()
         && res.total_return_pct > 0.0
         && !res.trades.is_empty()
         && campaign_profit_factor >= 1.0
         && res.max_drawdown.is_finite()
-        && res.max_drawdown >= 0.0
+        && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&res.max_drawdown)
+}
+
+/// Ranking objective for safe candidates. Safety is deliberately checked
+/// before this score is used: this function cannot make an unsafe result
+/// eligible. Among safe results it searches for materially higher net profit
+/// while preferring cleaner profit (campaign PF/win rate) and lower DD.
+fn improvement_score(res: &BacktestResult) -> f64 {
+    if !is_promotion_eligible(res)
+        || !res.profit_factor.is_finite()
+        || !res.win_rate.is_finite()
+        || !res.max_drawdown.is_finite()
+    {
+        return f64::NEG_INFINITY;
+    }
+    let (_, _, campaign_pf) = res.campaign_metrics();
+    if !campaign_pf.is_finite() {
+        return f64::NEG_INFINITY;
+    }
+    // Net return remains dominant. The other terms break ties in favour of
+    // repeatable, low-loss outcomes rather than allowing a single large,
+    // fragile winner to dominate the search.
+    let quality = campaign_pf.clamp(0.0, 5.0) * 1.5
+        + res.profit_factor.clamp(0.0, 5.0) * 0.5
+        + res.win_rate.clamp(0.0, 1.0) * 2.0;
+    let risk_penalty = res.max_drawdown * 2.0;
+    res.total_return_pct * 10.0 + quality - risk_penalty
+}
+
+/// Return improvement over the active baseline in percentage points.
+/// Ranking by this value keeps research focused on genuinely better profit,
+/// rather than merely selecting the largest absolute return from a different
+/// market window or regime.
+pub fn profit_improvement_pct(candidate: &BacktestResult, baseline: &BacktestResult) -> f64 {
+    candidate.total_return_pct - baseline.total_return_pct
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -464,38 +498,61 @@ pub struct QualificationResult {
     pub total_return_pct: f64,
     pub profit_factor: f64,
     pub max_drawdown_pct: f64,
+    /// Observed executable opportunities in the replay window. This is kept
+    /// separate from hard safety: a sparse market can legitimately produce
+    /// very few campaigns.
+    pub opportunity_count: usize,
+    pub evidence_class: String,
 }
 
 fn promotion_failure_reasons(res: &BacktestResult) -> Vec<String> {
     let (campaigns, _, campaign_profit_factor) = res.campaign_metrics();
     let mut reasons = Vec::new();
+    if res.contains_liquidation() {
+        reasons.push("HARD_SAFETY: liquidation present".to_string());
+    }
+    if !res.max_drawdown.is_finite()
+        || !(0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&res.max_drawdown)
+    {
+        reasons.push(format!(
+            "HARD_SAFETY: drawdown {:.2}% is outside the strict cap",
+            res.max_drawdown
+        ));
+    }
     if campaigns < crate::model::MIN_BACKTEST_TRADES {
         reasons.push(format!(
-            "campaigns {} < {}",
+            "SOFT_EVIDENCE: campaigns {} < {}",
             campaigns,
             crate::model::MIN_BACKTEST_TRADES
         ));
     }
-    if !(res.total_return_pct > 0.0) {
-        reasons.push(format!("net return {:+.2}% <= 0.0%", res.total_return_pct));
+    if res.total_return_pct <= 0.0 {
+        reasons.push(format!(
+            "SOFT_EVIDENCE: net return {:+.2}% <= 0.0%",
+            res.total_return_pct
+        ));
     }
     if res.trades.is_empty() {
-        reasons.push("completed trade ledger is empty".to_string());
+        reasons
+            .push("HARD_SAFETY: completed trade ledger is empty/structurally invalid".to_string());
     }
     if campaign_profit_factor < 1.0 {
         reasons.push(format!(
-            "campaign profit factor {:.2} < 1.00",
+            "SOFT_EVIDENCE: campaign profit factor {:.2} < 1.00",
             campaign_profit_factor
         ));
-    }
-    if !res.max_drawdown.is_finite() || res.max_drawdown < 0.0 {
-        reasons.push(format!("invalid max drawdown {:.2}%", res.max_drawdown));
     }
     reasons
 }
 
 /// Evaluates whether a backtest result satisfies the shared promotion gates.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
+    let opportunity_count = res.opportunity_count;
+    let evidence_class = if opportunity_count < crate::model::MIN_BACKTEST_TRADES {
+        "WEAK_EVIDENCE/LOW_OPPORTUNITY".to_string()
+    } else {
+        "SUFFICIENT_OPPORTUNITY".to_string()
+    };
     if !is_promotion_eligible(res) {
         let reasons = promotion_failure_reasons(res);
         let reason = format!("Culled: {}", reasons.join("; "));
@@ -508,6 +565,8 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
             total_return_pct: res.total_return_pct,
             profit_factor: res.profit_factor,
             max_drawdown_pct: res.max_drawdown,
+            opportunity_count,
+            evidence_class,
         };
     }
 
@@ -515,7 +574,12 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         symbol: res.symbol.clone(),
         qualified: true,
         reason: format!(
-            "Qualified: Return {:+.2}%, Max DD {:.2}%, Campaigns: {}, Fills: {}, Win Rate {:.1}%, PF: {:.2}",
+            "Qualified: {}Return {:+.2}%, Max DD {:.2}%, Campaigns: {}, Fills: {}, Win Rate {:.1}%, PF: {:.2}",
+            if res.opportunity_count < crate::model::MIN_BACKTEST_TRADES {
+                "SOFT_EVIDENCE: "
+            } else {
+                ""
+            },
             res.total_return_pct,
             res.max_drawdown,
             res.entry_campaign_count(),
@@ -528,6 +592,8 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         total_return_pct: res.total_return_pct,
         profit_factor: res.profit_factor,
         max_drawdown_pct: res.max_drawdown,
+        opportunity_count,
+        evidence_class,
     }
 }
 
@@ -547,13 +613,14 @@ pub fn evaluate_promotion_gate(
         };
     }
 
-    let beats = candidate.total_return_pct > baseline.total_return_pct;
+    let improvement = profit_improvement_pct(candidate, baseline);
+    let beats = improvement > 0.0;
     if !beats {
         return PromotionGate {
             allowed: false,
             reason: format!(
-                "candidate return ({:.2}%) does not beat active baseline ({:.2}%)",
-                candidate.total_return_pct, baseline.total_return_pct
+                "candidate improvement ({:+.2}pp) does not beat active baseline ({:.2}%)",
+                improvement, baseline.total_return_pct
             ),
             beats_baseline: false,
         };
@@ -562,11 +629,11 @@ pub fn evaluate_promotion_gate(
     PromotionGate {
         allowed: true,
         reason: format!(
-            "meets return/campaign checks: {} sessions, {} campaigns ({} fills), +{:.2}% return (beats baseline {:.2}%)",
+            "meets safety/economic checks: {} sessions, {} campaigns ({} fills), {:+.2}pp profit improvement (baseline {:.2}%)",
             completed_sessions,
             candidate.entry_campaign_count(),
             candidate.total_trades,
-            candidate.total_return_pct,
+            improvement,
             baseline.total_return_pct
         ),
         beats_baseline: true,
@@ -795,10 +862,9 @@ pub fn generate_ranked_proposals_with_history(
             };
             let qualifies = is_promotion_eligible(&res);
             let score = if qualifies {
-                // Highest positive PnL wins. Drawdown is informational.
-                res.total_return_pct
+                improvement_score(&res)
             } else {
-                -1000.0
+                f64::NEG_INFINITY
             };
             (qualifies, score, cand)
         })
@@ -846,7 +912,15 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 100.0 + return_pct,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         }
+    }
+
+    #[test]
+    fn liquidation_always_invalidates_promotion_even_with_positive_return() {
+        let mut candidate = result(TradeDirection::Long, 10.0);
+        candidate.trades[0].reason = "LIQUIDATION".into();
+        assert!(!is_promotion_eligible(&candidate));
     }
 
     #[test]
@@ -886,6 +960,7 @@ mod tests {
             sharpe: 1.8,
             ending_equity: 104.5,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
 
         let qualified = evaluate_alpha_strat_qualification(&res);
@@ -1013,7 +1088,11 @@ mod tests {
                     .iter()
                     .map(|c| (c.entry_family, c.exit_model))
                     .collect();
-            assert_eq!(pairs.len(), 12, "expected all 12 (EntryFamily, ExitModel) pairs");
+            assert_eq!(
+                pairs.len(),
+                12,
+                "expected all 12 (EntryFamily, ExitModel) pairs"
+            );
         }
     }
 
@@ -1088,14 +1167,20 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 100.1,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         assert!(!is_promotion_eligible(&result));
 
         result.trades[1].net_pnl = 0.5;
-        assert!(
-            !is_promotion_eligible(&result),
-            "one campaign cannot satisfy the four-campaign rule"
-        );
+        assert!(is_promotion_eligible(&result));
+
+        let mut safer = result.clone();
+        safer.total_return_pct = 1.0;
+        safer.max_drawdown = 0.5;
+        let mut fragile = result.clone();
+        fragile.total_return_pct = 1.05;
+        fragile.max_drawdown = 4.8;
+        assert!(improvement_score(&safer) > improvement_score(&fragile));
     }
 
     #[test]
@@ -1113,8 +1198,33 @@ mod tests {
             sharpe: 0.0,
             ending_equity: 101.0,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         assert!(!is_promotion_eligible(&result));
+    }
+
+    #[test]
+    fn profit_improvement_is_measured_against_the_active_baseline() {
+        let mut candidate = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 8.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 1.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 108.0,
+            funding_pnl: 0.0,
+            opportunity_count: 0,
+        };
+        let mut baseline = candidate.clone();
+        baseline.total_return_pct = 7.5;
+        assert!((profit_improvement_pct(&candidate, &baseline) - 0.5).abs() < 1e-9);
+        candidate.total_return_pct = 7.0;
+        assert!(profit_improvement_pct(&candidate, &baseline) < 0.0);
     }
 
     #[test]
@@ -1132,6 +1242,7 @@ mod tests {
             sharpe: 1.0,
             ending_equity: 104.5,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
         let qual = evaluate_alpha_strat_qualification(&positive_empty);
         assert!(!qual.qualified);

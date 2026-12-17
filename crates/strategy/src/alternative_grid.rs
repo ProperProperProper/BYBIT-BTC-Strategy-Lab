@@ -25,7 +25,9 @@ pub const ALT_GRID_HOLD_BARS_BOUNDS: (usize, usize) = (1, 2_880);
 /// Production and promotable candidates are strictly multi-entry stacks
 /// (`3..=6` distinct strategies spanning at least 2 regime scenarios) to
 /// ensure coverage across BTC 35-minute market regimes.
-pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (3, 6);
+// Sparse markets may legitimately produce a single useful entry family. The
+// hard gates are profitability, finite metrics, parity, liquidation, and DD.
+pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (1, 6);
 pub const ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS: (usize, usize) = (4, 64);
 /// Mandatory safety-exit EMA search space. These are candidate-owned fields,
 /// independent of whichever entry families happen to be selected.
@@ -452,8 +454,8 @@ pub fn bounded_alternative_grid_candidates() -> Vec<AlternativeGridParams> {
 
 /// Replays every supplied candidate independently. No candidate is selected
 /// or promoted here; callers must rank results on the canonical full window
-/// and apply the shared campaign, return, profit-factor, and parity rules;
-/// drawdown is reported but has no hard upper gate.
+/// and apply the shared campaign, return, profit-factor, drawdown-cap, and
+/// parity rules. Over-cap results are retained only for audit telemetry.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_alternative_grid_candidates(
     symbol: &str,
@@ -566,9 +568,9 @@ impl AlternativeGridParams {
         Ok(self.clone())
     }
 
-    /// Validate a newly generated or active/promotable candidate. Every
-    /// promotable candidate must be a multi-entry stack (`3..=6` distinct
-    /// entries spanning at least 2 distinct regime scenarios). EMA/SMA-cross
+    /// Validate a newly generated or active/promotable candidate. A
+    /// promotable candidate may be sparse (`1..=6` distinct entries) when the
+    /// market only provides one useful entry family. EMA/SMA-cross
     /// entries are legacy-readable only; EMA cross-down remains exit-only.
     pub fn validate_for_promotion(&self) -> Result<Self, String> {
         self.validate()?;
@@ -615,7 +617,7 @@ impl AlternativeGridParams {
             };
             scenarios.insert(scenario);
         }
-        if scenarios.len() < 2 {
+        if self.entries.len() > 1 && scenarios.len() < 2 {
             return Err(
                 "promotable multi-entry stack must cover at least 2 distinct regime scenarios"
                     .into(),
@@ -1092,9 +1094,7 @@ fn run_alternative_grid_replay_range(
         } => {
             let ohlcv = tr_core::indicators::Ohlcv::new(candles);
             Some(tr_core::indicators::supertrend(
-                &ohlcv,
-                atr_period,
-                multiplier,
+                &ohlcv, atr_period, multiplier,
             ))
         }
         _ => None,
@@ -1163,6 +1163,7 @@ fn run_alternative_grid_replay_range(
     }
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
+    let mut opportunity_count = 0usize;
 
     for i in 0..score_end {
         while funding_index < funding_events.len()
@@ -1196,14 +1197,56 @@ fn run_alternative_grid_replay_range(
                 &mut events,
             );
         }
-        mark_drawdown(
-            &mut peak_equity,
-            &mut max_drawdown,
-            equity(cash, position.as_ref(), candles[i].close, leverage),
-        );
-
         if let Some(open) = position.as_mut() {
             open.hold_bars += 1;
+            let bybit_liq_price = crate::isolated_margin::liquidation_price(
+                crate::isolated_margin::IsolatedPosition {
+                    side: crate::isolated_margin::PositionSide::Long,
+                    quantity: open.qty,
+                    entry_price: open.entry_price,
+                    mark_price: candles[i].low.max(1e-9),
+                    leverage,
+                    extra_margin: 0.0,
+                    risk_tier: crate::isolated_margin::RiskTier {
+                        risk_limit: 2_000_000.0,
+                        maintenance_margin_rate: 0.005,
+                        maintenance_margin_deduction: 0.0,
+                    },
+                },
+                tr_data::TAKER_FEE_RATE,
+            )
+            .ok();
+            if bybit_liq_price.is_some_and(|liq| candles[i].low <= liq) {
+                let liq = bybit_liq_price.expect("checked liquidation price");
+                execute_pending(
+                    PendingAction::Full {
+                        reason: "LIQUIDATION",
+                    },
+                    liq,
+                    candles[i].ts,
+                    symbol,
+                    params.clone(),
+                    allocation,
+                    slip,
+                    // Forced liquidation is charged at Bybit's taker close
+                    // fee, regardless of the replay's ordinary-fill fee
+                    // override.  Using `fee_rate` here could make a zero-fee
+                    // replay understate the liquidation loss.
+                    tr_data::TAKER_FEE_RATE,
+                    leverage,
+                    &mut cash,
+                    &mut position,
+                    &mut engine,
+                    &mut trades,
+                    &mut events,
+                );
+                // The liquidation candle is still part of the equity curve.
+                // Do not `continue` before recording the realized post-
+                // liquidation equity, or DD can be understated when the
+                // position is liquidated on the final scored candle.
+                mark_drawdown(&mut peak_equity, &mut max_drawdown, cash);
+                continue;
+            }
             let prior_peak = open.peak_close;
             open.peak_close = open.peak_close.max(candles[i].close);
             let stop_hits = open.sl_levels[open.next_sl..]
@@ -1388,18 +1431,9 @@ fn run_alternative_grid_replay_range(
                     pending = Some(PendingAction::Full {
                         reason: "TAKE_PROFIT",
                     });
-                } else if open.next_sl == 0 {
-                    open.next_sl = 1;
-                    pending = Some(if open.next_sl >= params.levels {
-                        PendingAction::Full {
-                            reason: "STOP_LOSS",
-                        }
-                    } else {
-                        PendingAction::Partial {
-                            start: 0,
-                            count: 1,
-                            stop: true,
-                        }
+                } else {
+                    pending = Some(PendingAction::Full {
+                        reason: "STOP_LOSS",
                     });
                 }
             } else if pending.is_none()
@@ -1457,21 +1491,30 @@ fn run_alternative_grid_replay_range(
         } else if pending.is_none()
             && i >= score_start
             && i + 1 < score_end
-            && params
-                .entries
-                .iter()
-                .zip(ema_series_by_entry.iter().zip(atr_series_by_entry.iter()))
-                .any(|(entry, ((fast, slow), atrs))| {
-                    entry_signal(
-                        *entry,
-                        i,
-                        candles,
-                        fast.as_deref(),
-                        slow.as_deref(),
-                        atrs.as_deref(),
-                    )
-                })
-            && activation_active(params.activation, i, candles, activation_atrs.as_deref())
+            && {
+                let opportunity = params
+                    .entries
+                    .iter()
+                    .zip(ema_series_by_entry.iter().zip(atr_series_by_entry.iter()))
+                    .any(|(entry, ((fast, slow), atrs))| {
+                        entry_signal(
+                            *entry,
+                            i,
+                            candles,
+                            fast.as_deref(),
+                            slow.as_deref(),
+                            atrs.as_deref(),
+                        )
+                    });
+                if opportunity
+                    && activation_active(params.activation, i, candles, activation_atrs.as_deref())
+                {
+                    opportunity_count = opportunity_count.saturating_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
             && let Some(spacing) = spacing_at_signal(
                 params.construction,
                 i,
@@ -1485,6 +1528,11 @@ fn run_alternative_grid_replay_range(
                 signal_time: candles[i].ts,
             });
         }
+        mark_drawdown(
+            &mut peak_equity,
+            &mut max_drawdown,
+            equity(cash, position.as_ref(), candles[i].close, leverage),
+        );
     }
 
     if finalize_open_position && let Some(mut open) = position.take() {
@@ -1505,6 +1553,8 @@ fn run_alternative_grid_replay_range(
             &mut events,
             slip,
         );
+        // Include final execution fees/slippage in the reported equity curve.
+        mark_drawdown(&mut peak_equity, &mut max_drawdown, cash);
     }
     // End-of-data is a real liquidation fill, so the persisted final state is
     // flat and cannot ask a restarted paper adapter to replay an already
@@ -1557,6 +1607,7 @@ fn run_alternative_grid_replay_range(
         sharpe: 0.0,
         ending_equity,
         funding_pnl,
+        opportunity_count,
     };
     Ok(AlternativeGridReplay {
         result,
@@ -1696,7 +1747,11 @@ fn execute_pending(
                 } else {
                     long_trigger_fill_price(open_price, slip * 10_000.0)
                 };
-                if reason == "STOP_LOSS" || reason == "TRAILING_STOP" {
+                if reason == "STOP_LOSS" || reason == "TRAILING_STOP" || reason == "LIQUIDATION" {
+                    // Liquidation is a forced reduce-only close.  Do not
+                    // report it as a filled take-profit order in the paper
+                    // order state, which leaves stale TP state behind and
+                    // makes restart/event reconstruction incorrect.
                     engine.fill_stop(open.qty, exit_price, ts);
                 } else {
                     engine.fill_tp1_signed(
@@ -1870,9 +1925,7 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
                 || !threshold.is_finite()
                 || threshold <= 0.0
             {
-                return Err(
-                    "custom-expression entry parameters are outside bounded ranges".into(),
-                );
+                return Err("custom-expression entry parameters are outside bounded ranges".into());
             }
         }
         AlternativeEntry::RsiPullback { period, oversold } => {
@@ -1888,9 +1941,7 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
                 || !std_mult.is_finite()
                 || !(0.5..=4.0).contains(&std_mult)
             {
-                return Err(
-                    "Bollinger reclaim entry parameters are outside bounded ranges".into(),
-                );
+                return Err("Bollinger reclaim entry parameters are outside bounded ranges".into());
             }
         }
         AlternativeEntry::KeltnerReclaim { period, atr_mult } => {
@@ -1970,9 +2021,7 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
             span_b,
         } => {
             if conversion < 2 || base <= conversion || span_b <= base {
-                return Err(
-                    "Ichimoku breakout entry parameters are outside bounded ranges".into(),
-                );
+                return Err("Ichimoku breakout entry parameters are outside bounded ranges".into());
             }
         }
         AlternativeEntry::PivotReclaim { min_vol_mult } => {
@@ -1999,10 +2048,7 @@ fn validate_entry(entry: AlternativeEntry) -> Result<(), String> {
             period,
             min_efficiency,
         } => {
-            if period < 2
-                || !min_efficiency.is_finite()
-                || !(0.0..=1.0).contains(&min_efficiency)
-            {
+            if period < 2 || !min_efficiency.is_finite() || !(0.0..=1.0).contains(&min_efficiency) {
                 return Err(
                     "efficiency breakout entry parameters are outside bounded ranges".into(),
                 );
@@ -2191,17 +2237,13 @@ fn validate_exit(exit: GridExitFamily) -> Result<(), String> {
         }
         GridExitFamily::RsiOverboughtExit { period, threshold } => {
             if period < 2 || !threshold.is_finite() || !(50.0..=95.0).contains(&threshold) {
-                return Err(
-                    "RSI overbought exit parameters are outside bounded ranges".into(),
-                );
+                return Err("RSI overbought exit parameters are outside bounded ranges".into());
             }
             Ok(())
         }
         GridExitFamily::BollingerUpperExit { period, std_mult } => {
             if period < 2 || !std_mult.is_finite() || std_mult <= 0.0 {
-                return Err(
-                    "bollinger upper exit parameters are outside bounded ranges".into(),
-                );
+                return Err("bollinger upper exit parameters are outside bounded ranges".into());
             }
             Ok(())
         }
@@ -2565,10 +2607,7 @@ fn entry_signal(
             }
             let ohlcv = tr_core::indicators::Ohlcv::new(&candles[..=i]);
             let m = tr_core::indicators::mfi(&ohlcv, period);
-            m[i - 1].is_finite()
-                && m[i].is_finite()
-                && m[i - 1] <= oversold
-                && m[i] > oversold
+            m[i - 1].is_finite() && m[i].is_finite() && m[i - 1] <= oversold && m[i] > oversold
         }
         AlternativeEntry::StochRsiPop { period, threshold } => {
             if i < period * 2 + 3 || i >= candles.len() {
@@ -2588,10 +2627,7 @@ fn entry_signal(
             }
             let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
             let c = tr_core::indicators::cci(&closes, period);
-            c[i - 1].is_finite()
-                && c[i].is_finite()
-                && c[i - 1] <= -threshold
-                && c[i] > -threshold
+            c[i - 1].is_finite() && c[i].is_finite() && c[i - 1] <= -threshold && c[i] > -threshold
         }
         AlternativeEntry::EfficiencyBreakout {
             period,
@@ -2602,9 +2638,7 @@ fn entry_signal(
             }
             let closes: Vec<f64> = candles[..=i].iter().map(|bar| bar.close).collect();
             let er = tr_core::indicators::efficiency_ratio(&closes, period);
-            er[i].is_finite()
-                && er[i] >= min_efficiency
-                && candles[i].close > candles[i - 1].close
+            er[i].is_finite() && er[i] >= min_efficiency && candles[i].close > candles[i - 1].close
         }
     }
 }
@@ -2803,6 +2837,7 @@ fn mark_drawdown(peak: &mut f64, max_drawdown: &mut f64, current: f64) {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -2845,10 +2880,14 @@ mod tests {
             ..parsed.clone()
         };
         assert!(multi.validate().is_ok());
-        assert!(multi.validate_for_promotion().is_err());
+        assert!(multi.validate_for_promotion().is_ok());
         assert!(parsed.validate().is_ok());
-        assert!(parsed.validate_for_promotion().is_err());
-        assert!(AlternativeGridParams::default().validate_for_promotion().is_ok());
+        assert!(parsed.validate_for_promotion().is_ok());
+        assert!(
+            AlternativeGridParams::default()
+                .validate_for_promotion()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2932,9 +2971,11 @@ mod tests {
                 .iter()
                 .all(|entry| !matches!(entry, AlternativeEntry::EmaCross { .. }))
         }));
-        assert!(candidates.iter().all(|candidate| {
-            (3..=6).contains(&candidate.entries.len())
-        }));
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| { (1..=6).contains(&candidate.entries.len()) })
+        );
         assert!(candidates.iter().any(|candidate| {
             candidate
                 .entries
@@ -3794,17 +3835,9 @@ mod tests {
         let source = bars(&[
             100.0, 99.0, 98.0, 99.0, 103.0, 105.0, 107.0, 109.0, 111.0, 113.0, 115.0,
         ]);
-        let result = run_alternative_grid_backtest(
-            "BTCUSDT",
-            35,
-            &source,
-            params,
-            10_000.0,
-            0.5,
-            0.0,
-            0.0,
-        )
-        .unwrap();
+        let result =
+            run_alternative_grid_backtest("BTCUSDT", 35, &source, params, 10_000.0, 0.5, 0.0, 0.0)
+                .unwrap();
         assert!(!result.trades.is_empty());
         assert!(result.trades.iter().all(|t| t.net_pnl > 0.0));
         assert_eq!(result.profit_factor, 99.9);
@@ -3818,17 +3851,9 @@ mod tests {
         let source = bars(&[
             100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0,
         ]);
-        let result = run_alternative_grid_backtest(
-            "BTCUSDT",
-            35,
-            &source,
-            base(),
-            10_000.0,
-            0.5,
-            0.0,
-            0.0,
-        )
-        .unwrap();
+        let result =
+            run_alternative_grid_backtest("BTCUSDT", 35, &source, base(), 10_000.0, 0.5, 0.0, 0.0)
+                .unwrap();
         assert!(!result.trades.is_empty());
         assert!(result.trades.iter().all(|trade| trade.costs == 0.0));
 
@@ -3869,6 +3894,7 @@ mod tests {
             threshold: 0.5,
         };
 
+        #[allow(clippy::field_reassign_with_default)]
         let mut candidate = AlternativeGridParams::default();
         candidate.entries = vec![
             custom,
@@ -3930,14 +3956,13 @@ mod tests {
 
     #[test]
     fn smart_breakeven_arms_after_threshold_and_exits_with_positive_net_pnl() {
+        #[allow(clippy::field_reassign_with_default)]
         let mut params = AlternativeGridParams::default();
         params.entries = vec![AlternativeEntry::Breakout {
             lookback: 5,
             buffer_pct: 0.0,
         }];
-        params.construction = GridConstruction::Percentage {
-            spacing_pct: 0.05,
-        };
+        params.construction = GridConstruction::Percentage { spacing_pct: 0.05 };
         params.levels = 1;
         params.exits = canonical_exit_stack(&[GridExitFamily::SmartBreakeven {
             atr_period: 3,
@@ -3982,7 +4007,7 @@ mod tests {
             (100.0, 101.0, 99.0, 100.0),
             (100.0, 101.0, 99.0, 100.0),
             (100.0, 101.0, 99.0, 100.0),
-            (100.0, 103.0, 99.5, 102.5), // breakout signal
+            (100.0, 103.0, 99.5, 102.5),  // breakout signal
             (102.5, 103.5, 102.0, 103.0), // entry at open=102.5; peak_close=103.0 (< 102.5 + 2*ATR)
             (103.0, 103.2, 101.0, 102.0), // dip below entry+fees, must NOT arm/exit SmartBreakeven
             (102.0, 110.5, 102.0, 110.0), // arms SmartBreakeven (peak_close=110.0 >= 102.5 + 2*ATR)
@@ -4074,6 +4099,7 @@ mod tests {
 
         // Verify distinct scenario names in validate_for_promotion by pairing each with Breakout.
         for entry in new_entries {
+            #[allow(clippy::field_reassign_with_default)]
             let mut params = AlternativeGridParams::default();
             params.entries = vec![
                 AlternativeEntry::Breakout {
@@ -4195,6 +4221,7 @@ mod tests {
             .collect();
 
         for entry in new_entries {
+            #[allow(clippy::field_reassign_with_default)]
             let mut params = AlternativeGridParams::default();
             params.entries = vec![
                 AlternativeEntry::Breakout {
@@ -4225,6 +4252,7 @@ mod tests {
         }
 
         for exit in new_exits {
+            #[allow(clippy::field_reassign_with_default)]
             let mut params = AlternativeGridParams::default();
             params.exits = canonical_exit_stack(&[exit]);
             params.validate().expect("new exit should validate");

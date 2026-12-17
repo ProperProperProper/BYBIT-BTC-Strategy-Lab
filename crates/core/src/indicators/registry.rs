@@ -1801,7 +1801,8 @@ mod tests {
         let json = serde_json::to_string(&specs).unwrap();
         assert_eq!(json, r#"["BB 20 2.5","ICHIMOKU 9 26 52 26"]"#);
         assert_eq!(serde_json::from_str::<Vec<Spec>>(&json).unwrap(), specs);
-        let legacy = r#"[{"Sma":20},{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
+        let legacy =
+            r#"[{"Sma":20},{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
         let labels: Vec<String> = serde_json::from_str::<Vec<Spec>>(legacy)
             .unwrap()
             .iter()
@@ -1809,7 +1810,14 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["SMA 20", "EMA 9", "VWAP", "BB 20 2", "RSI 14", "MACD 12 26 9"]
+            [
+                "SMA 20",
+                "EMA 9",
+                "VWAP",
+                "BB 20 2",
+                "RSI 14",
+                "MACD 12 26 9"
+            ]
         );
         // Codes this build doesn't know survive a round trip untouched, filtering non-finite params.
         let future: Spec = serde_json::from_str(r#""HYPERWAVE 7 1.5 nan inf""#).unwrap();

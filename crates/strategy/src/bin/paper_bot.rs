@@ -129,6 +129,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     </div>
     <div style="display:flex; gap:8px; align-items:center">
       <button id="toggle-btn" onclick="toggleBot()" style="padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:#1e293b;color:var(--text);cursor:pointer;font-weight:600">...</button>
+      <button id="research-btn" onclick="runResearchNow()" style="padding:6px 12px;border-radius:6px;border:1px solid #2563eb;background:#1d4ed8;color:white;cursor:pointer;font-weight:600">Run research now</button>
       <span class="badge" id="run-badge">...</span>
     </div>
   </div>
@@ -139,7 +140,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
   <div class="grid">
     <div class="card">
-      <div class="label">Wallet Balance</div>
+      <div class="label">Account Equity (entry-marked)</div>
       <div class="val" id="balance">$--</div>
       <div class="sub" id="tick-info">tick --</div>
     </div>
@@ -157,6 +158,13 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       <div class="label">JEPA Telemetry</div>
       <div class="val" id="jepa-regime">--</div>
       <div class="sub" id="jepa-sub">samples --</div>
+    </div>
+    <div class="card">
+      <div class="label">Research Harness</div>
+      <div class="val" id="research-state">--</div>
+      <div class="sub" id="research-stage">stage --</div>
+      <div class="sub" id="research-trigger">trigger --</div>
+      <div id="research-stages" class="sub" style="margin-top:8px;line-height:1.6">all stages --</div>
     </div>
   </div>
 
@@ -179,9 +187,9 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
   <div class="grid">
     <div class="card">
-      <div class="label">Wallet Balance</div>
+      <div class="label">Wallet Balance (Bybit isolated)</div>
       <div class="val" id="t24-balance">$--</div>
-      <div class="sub" id="t24-tick-info">tick --</div>
+      <div class="sub" id="t24-tick-info">available cash · tick --</div>
     </div>
     <div class="card">
       <div class="label">Realized PnL</div>
@@ -202,6 +210,10 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
   <div class="card" style="margin-bottom:16px">
     <div class="label">Active Strategy In Use (24h paper.json)</div>
+    <div style="display:flex;gap:10px;align-items:center;margin:8px 0">
+      <button onclick="applyLatest24h()" style="padding:7px 12px;border-radius:6px;border:1px solid var(--border);background:#14532d;color:var(--text);cursor:pointer;font-weight:600">Apply latest strategy</button>
+      <span id="t24-apply-status" class="sub"></span>
+    </div>
     <div id="t24-strat" class="sub" style="color:var(--text)">Loading...</div>
   </div>
 
@@ -216,7 +228,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   <div class="card" style="margin-bottom:16px">
     <div class="label">Top Research Candidates (Latest Staged Report)</div>
     <table>
-      <thead><tr><th>#</th><th>Return</th><th>Max DD</th><th>Cum Loss</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Trades</th><th>Entries</th><th>Exits</th></tr></thead>
+      <thead><tr><th>#</th><th>Class</th><th>Return</th><th>Max DD</th><th>Cum Loss</th><th>PF</th><th>Win Rate</th><th>Campaigns</th><th>Trades</th><th>Entries</th><th>Exits</th></tr></thead>
       <tbody id="candidates-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody>
     </table>
   </div>
@@ -225,6 +237,27 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 let isRunning = false;
 async function toggleBot() {
   await fetch(isRunning ? '/api/stop' : '/api/start', { method: 'POST' });
+  setTimeout(refresh, 250);
+}
+async function runResearchNow() {
+  const button = document.getElementById('research-btn');
+  button.disabled = true;
+  button.textContent = 'Research queued...';
+  try {
+    const response = await fetch('/api/run-research-now', { method: 'POST' });
+    const result = await response.json();
+    button.textContent = result.message || (result.ok ? 'Research queued' : 'Research unavailable');
+  } catch (_) {
+    button.textContent = 'Research request failed';
+  }
+  setTimeout(() => { button.disabled = false; button.textContent = 'Run research now'; refresh(); }, 1500);
+}
+async function applyLatest24h() {
+  const status = document.getElementById('t24-apply-status');
+  status.textContent = 'Applying...';
+  const response = await fetch('/api/apply-latest-24h', { method: 'POST' });
+  const result = await response.json();
+  status.textContent = result.message || (result.ok ? 'Applied' : 'Not applied');
   setTimeout(refresh, 250);
 }
 function renderTrades(tbodyId, trades) {
@@ -251,7 +284,12 @@ async function refresh() {
     const t15Badge = document.getElementById('t15-badge');
     t15Badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
     t15Badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
-    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${s.status_message}`;
+    const ingestion = s.candle_ingestion_progress || '';
+    const recovering = /backfill|repair|incomplete/i.test(ingestion) || /complete research snapshot/i.test(s.backtest_cycle_status || '');
+    const liveStatus = recovering
+      ? `PAPER PAUSED · ${ingestion || s.backtest_cycle_status || 'repairing candle snapshot'}`
+      : s.status_message;
+    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus}`;
     document.getElementById('balance').textContent = `$${s.paper_balance.toFixed(2)}`;
     document.getElementById('tick-info').textContent = `tick ${s.tick_count}`;
 
@@ -277,6 +315,21 @@ async function refresh() {
     document.getElementById('jepa-regime').textContent = s.jepa_regime || 'Unknown';
     const unc = s.jepa_uncertainty != null ? s.jepa_uncertainty.toFixed(4) : 'n/a';
     document.getElementById('jepa-sub').textContent = `samples ${s.jepa_samples} · unc ${unc}`;
+    const staged = s.staged_research || {};
+    const researchState = staged.phase === 'running' || (s.backtest_cycle_status || '').toLowerCase().includes('running')
+      ? 'RUNNING' : (staged.phase || s.backtest_cycle_status || 'IDLE').toUpperCase();
+    document.getElementById('research-state').textContent = researchState;
+    document.getElementById('research-stage').textContent = `stage ${staged.current_stage_name || staged.current_stage || 'idle'}`;
+    document.getElementById('research-trigger').textContent = `trigger ${s.research_trigger_reason || 'scheduled'}`;
+    const stageRows = ['entry_finalists','exit_ratchet_finalists','entry_exit_grid_combinations','risk_refinement','full_window_selection'];
+    const stageMap = Object.fromEntries((staged.stages || []).map(x => [x.stage_name, x]));
+    document.getElementById('research-stages').innerHTML = stageRows.map(name => {
+      const row = stageMap[name];
+      const active = (staged.current_stage_name || staged.current_stage) === name;
+      const state = active ? 'RUNNING' : (row ? 'DONE' : 'WAITING');
+      const detail = row ? `${row.candidates_evaluated}/${row.candidates_requested} eval · ${row.finalist_count} finalists · ${row.trade_count} trades` : 'no results yet';
+      return `<div><span style="color:${active ? '#60a5fa' : (row ? '#4ade80' : 'var(--muted)')}">${state}</span> · ${name} · ${detail}</div>`;
+    }).join('');
 
     renderTrades('trades-body', trades);
     if (s.active_strategy) {
@@ -287,18 +340,19 @@ async function refresh() {
     if (cands.length > 0) {
       cbody.innerHTML = cands.map((c, idx) => {
         const cls = c.return_pct >= 0 ? 'pos' : 'neg';
-        return `<tr><td>${idx+1}</td><td class="${cls}">${c.return_pct >= 0 ? '+' : ''}${c.return_pct.toFixed(2)}%</td><td>${c.drawdown_pct.toFixed(2)}%</td><td>${(c.cum_loss_pct || 0).toFixed(2)}%</td><td>${c.profit_factor.toFixed(2)}</td><td>${c.win_rate_pct.toFixed(1)}%</td><td>${c.campaigns}</td><td>${c.trades ?? c.campaigns}</td><td>${c.entries}</td><td>${c.exits}</td></tr>`;
+        return `<tr><td>${idx+1}</td><td>${c.classification || 'SOFT_EVIDENCE'}</td><td class="${cls}">${c.return_pct >= 0 ? '+' : ''}${c.return_pct.toFixed(2)}%</td><td>${c.drawdown_pct.toFixed(2)}%</td><td>${(c.cum_loss_pct || 0).toFixed(2)}%</td><td>${Number.isFinite(c.profit_factor) ? c.profit_factor.toFixed(2) : 'n/a'}</td><td>${c.win_rate_pct.toFixed(1)}%</td><td>${c.campaigns}</td><td>${c.trades ?? c.campaigns}</td><td>${c.entries}</td><td>${c.exits}</td></tr>`;
       }).join('');
     } else {
-      cbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted)">No candidates yet</td></tr>';
+      cbody.innerHTML = '<tr><td colspan="11" style="color:var(--muted)">No candidates yet</td></tr>';
     }
     if (s.trader_24h) {
       const t = s.trader_24h;
       const tBadge = document.getElementById('t24-badge');
       tBadge.textContent = t.running ? 'RUNNING' : 'STOPPED';
       tBadge.className = 'badge ' + (t.running ? 'ok' : 'warn');
-      document.getElementById('t24-balance').textContent = `$${t.wallet_balance.toFixed(2)}`;
-      document.getElementById('t24-tick-info').textContent = `tick ${t.tick_count || 0}`;
+      const money = (v) => v == null ? '--' : `$${Number(v).toFixed(2)}`;
+      document.getElementById('t24-balance').textContent = money(t.wallet_balance);
+      document.getElementById('t24-tick-info').textContent = `available $${t.available_balance == null ? '--' : Number(t.available_balance).toFixed(2)} · margin $${t.position_margin == null ? '--' : Number(t.position_margin).toFixed(2)} · tick ${t.tick_count || 0}`;
       const tPnl = document.getElementById('t24-pnl');
       tPnl.textContent = `${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)} (${t.pnl_pct >= 0 ? '+' : ''}${t.pnl_pct.toFixed(2)}%)`;
       tPnl.className = 'val ' + (t.pnl >= 0 ? 'pos' : 'neg');
@@ -306,7 +360,7 @@ async function refresh() {
       document.getElementById('t24-trades-info').textContent = `${tTrades.length} closed fills`;
       if (t.position_open) {
         document.getElementById('t24-pos').textContent = `${t.position_qty.toFixed(4)} BTC`;
-        document.getElementById('t24-pos-detail').textContent = `${t.position_side || 'LONG'} · Entry $${t.position_entry_price.toFixed(2)}`;
+        document.getElementById('t24-pos-detail').textContent = `${t.position_side || 'LONG'} · Mark ${money(t.mark_price)} · uPnL ${money(t.unrealized_pnl)} · Liq ${money(t.liquidation_price)} · Bankruptcy ${money(t.bankruptcy_price)}`;
       } else {
         document.getElementById('t24-pos').textContent = 'Flat';
         document.getElementById('t24-pos-detail').textContent = 'No open position';
@@ -342,18 +396,54 @@ fn summarize_variants(items: &[serde_json::Value]) -> String {
         .join(" + ")
 }
 
-fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec<serde_json::Value>) {
-    let paper_path = config_root.join("strategies").join("US-BTCUSDT").join("paper.json");
+/// Dashboard candidates must represent an observed execution opportunity, not
+/// an unevaluated/no-op row emitted by exploratory staged research.  Weak
+/// evidence remains useful when it has at least one campaign/trade; zero-trade
+/// rows belong in diagnostics only and must never be labelled "Top".
+fn is_dashboard_candidate(metrics: &serde_json::Value) -> bool {
+    let campaigns = metrics
+        .get("campaign_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let trades = metrics
+        .get("trade_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    campaigns > 0 && trades > 0
+}
+
+#[allow(clippy::collapsible_if)]
+fn load_active_and_top_candidates(
+    config_root: &std::path::Path,
+) -> (String, Vec<serde_json::Value>) {
+    let paper_path = config_root
+        .join("strategies")
+        .join("US-BTCUSDT")
+        .join("paper.json");
     let active_strategy = std::fs::read_to_string(&paper_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|v| {
             let alt = v.get("alternative_params")?;
+            // The UI must not call a malformed/stale paper file active.  The
+            // runner applies this same promotion-shape validation on reload;
+            // mirror it here so status cannot contradict execution.
+            let params: tr_strategy::AlternativeGridParams =
+                serde_json::from_value(alt.clone()).ok()?;
+            params.validate_for_promotion().ok()?;
             let entries = summarize_variants(alt.get("entries")?.as_array()?);
             let exits = summarize_variants(alt.get("exits")?.as_array()?);
-            let fast = alt.get("safety_ema_fast").and_then(|x| x.as_u64()).unwrap_or(0);
-            let slow = alt.get("safety_ema_slow").and_then(|x| x.as_u64()).unwrap_or(0);
-            Some(format!("Entries: [{entries}] · Exits: [{exits}] · Safety EMA: {fast}/{slow}"))
+            let fast = alt
+                .get("safety_ema_fast")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let slow = alt
+                .get("safety_ema_slow")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            Some(format!(
+                "Entries: [{entries}] · Exits: [{exits}] · Safety EMA: {fast}/{slow}"
+            ))
         })
         .unwrap_or_else(|| "No active alternative_params in paper.json".into());
 
@@ -362,7 +452,9 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
     if let Ok(entries) = std::fs::read_dir(&research_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
             if name.starts_with("staged-backtest-BTCUSDT-") && name.ends_with(".json") {
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
@@ -388,7 +480,55 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
                             let pf = m.get("profit_factor")?.as_f64()?;
                             let wr = m.get("win_rate_pct")?.as_f64()?;
                             let camp = m.get("campaign_count")?.as_u64()?;
-                            let trades = m.get("trade_count").and_then(|v| v.as_u64()).unwrap_or(camp);
+                            let trades = m.get("trade_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                            // Preserve weak evidence for diagnosis, but never
+                            // put a no-op/zero-trade row in the Top Candidates
+                            // API. Those rows remain available in the staged
+                            // report for diagnostics.
+                            if !is_dashboard_candidate(m) {
+                                return None;
+                            }
+                            // Only hard safety failures are excluded beyond
+                            // the no-op filter above.
+                            let liquidated = c
+                                .get("result")
+                                .and_then(|result| result.get("trades"))
+                                .and_then(|trades| trades.as_array())
+                                .is_some_and(|trades| {
+                                    trades.iter().any(|trade| {
+                                        trade.get("reason").and_then(|r| r.as_str())
+                                            == Some("LIQUIDATION")
+                                    })
+                                });
+                            let structural_invalid = c
+                                .get("params")
+                                .and_then(|params| {
+                                    serde_json::from_value::<tr_strategy::AlternativeGridParams>(
+                                        params.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .is_none_or(|params| params.validate_for_promotion().is_err());
+                            if !ret.is_finite()
+                                || !dd.is_finite()
+                                || !pf.is_finite()
+                                || !(0.0..tr_strategy::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&dd)
+                                || liquidated
+                                || structural_invalid
+                            {
+                                return None;
+                            }
+                            let classification = if ret <= 0.0
+                                || pf < 1.0
+                                || camp < tr_strategy::MIN_BACKTEST_TRADES as u64
+                                || m.get("weak_evidence")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                            {
+                                "SOFT_EVIDENCE"
+                            } else {
+                                "QUALIFIED_METRICS"
+                            };
                             let cum_loss_pct = if pf > 1.0 && ret > 0.0 {
                                 ret / (pf - 1.0)
                             } else if pf < 1.0 && ret < 0.0 {
@@ -411,6 +551,7 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
                                     "trades": trades,
                                     "entries": entries,
                                     "exits": exits,
+                                    "classification": classification,
                                 }),
                             ))
                         })
@@ -422,6 +563,33 @@ fn load_active_and_top_candidates(config_root: &std::path::Path) -> (String, Vec
         }
     }
     (active_strategy, top_candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dashboard_candidate;
+    use serde_json::json;
+
+    #[test]
+    fn dashboard_excludes_zero_trade_no_op_rows_but_keeps_sparse_evidence() {
+        assert!(!is_dashboard_candidate(&json!({
+            "campaign_count": 0,
+            "trade_count": 0
+        })));
+        assert!(!is_dashboard_candidate(&json!({
+            "campaign_count": 1,
+            "trade_count": 0
+        })));
+        assert!(is_dashboard_candidate(&json!({
+            "campaign_count": 1,
+            "trade_count": 1,
+            "weak_evidence": true
+        })));
+        assert!(is_dashboard_candidate(&json!({
+            "campaign_count": 2,
+            "trade_count": 3
+        })));
+    }
 }
 
 fn now_epoch_secs() -> u64 {
@@ -440,31 +608,38 @@ fn maybe_update_24h_strategy(
     config_root_24h: &std::path::Path,
     snap_24h: &tr_strategy::BotSnapshot,
     last_update_24h: &AtomicU64,
-) {
+) -> bool {
     if has_open_position(snap_24h) {
-        return;
+        return false;
     }
-    let src = config_root.join("strategies").join("US-BTCUSDT").join("paper.json");
+    let src = config_root
+        .join("strategies")
+        .join("US-BTCUSDT")
+        .join("paper.json");
     if !src.exists() {
-        return;
+        return false;
     }
-    let dst = config_root_24h.join("strategies").join("US-BTCUSDT").join("paper.json");
+    let dst = config_root_24h
+        .join("strategies")
+        .join("US-BTCUSDT")
+        .join("paper.json");
     let now = now_epoch_secs();
     let last = last_update_24h.load(Ordering::Relaxed);
-    let has_active = dst.exists()
-        && !snap_24h.status_message.contains("waiting for a qualified");
+    let has_active = dst.exists() && !snap_24h.status_message.contains("waiting for a qualified");
     if !has_active {
         last_update_24h.store(0, Ordering::Relaxed);
     }
     if has_active && last > 0 && now.saturating_sub(last) < STRATEGY_UPDATE_INTERVAL_SECS {
-        return;
+        return false;
     }
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     if std::fs::copy(&src, &dst).is_ok() {
         last_update_24h.store(now, Ordering::Relaxed);
+        return true;
     }
+    false
 }
 
 fn build_trader_24h_status(
@@ -472,10 +647,42 @@ fn build_trader_24h_status(
     config_root_24h: &std::path::Path,
     last_update_24h: &AtomicU64,
 ) -> serde_json::Value {
-    let pnl: f64 = snap_24h.trade_history.iter().map(|t| t.net_pnl).sum();
-    let base_balance = (snap_24h.paper_balance - pnl).max(1.0);
-    let pnl_pct = (pnl / base_balance) * 100.0;
+    let reconciled_trades: Vec<serde_json::Value> = snap_24h
+        .trade_history
+        .iter()
+        .map(|trade| {
+            // Historical records predate the centralized ledger. Recompute
+            // their USDT-linear long PnL from fills and persisted costs so
+            // old rows use the same accounting displayed for new rows.
+            let gross = trade.qty * (trade.exit_price - trade.entry_price);
+            let costs = if trade.costs.is_finite() && trade.costs >= 0.0 {
+                trade.costs
+            } else {
+                0.0
+            };
+            let net = gross - costs;
+            let margin = trade.qty * trade.entry_price / tr_data::ISOLATED_LEVERAGE as f64;
+            serde_json::json!({
+                "entry_time": trade.entry_time,
+                "exit_time": trade.exit_time,
+                "entry_price": trade.entry_price,
+                "exit_price": trade.exit_price,
+                "qty": trade.qty,
+                "gross_pnl": gross,
+                "costs": costs,
+                "net_pnl": net,
+                "return_pct": if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
+                "reason": trade.reason,
+                "strategy_snapshot": trade.strategy_snapshot,
+            })
+        })
+        .collect();
+    let pnl: f64 = reconciled_trades
+        .iter()
+        .filter_map(|trade| trade.get("net_pnl").and_then(|value| value.as_f64()))
+        .sum();
     let open_pos = snap_24h.positions.values().find(|p| p.qty > 0.0);
+    let pnl_pct = (pnl / tr_strategy::DEFAULT_TESTING_BALANCE) * 100.0;
     let position_open = open_pos.is_some() || snap_24h.position_qty > 0.0;
     let position_side = if position_open { Some("LONG") } else { None };
     let position_qty = open_pos.map(|p| p.qty).unwrap_or(snap_24h.position_qty);
@@ -491,7 +698,20 @@ fn build_trader_24h_status(
     serde_json::json!({
         "running": snap_24h.running,
         "tick_count": snap_24h.tick_count,
-        "wallet_balance": snap_24h.paper_balance,
+        "wallet_balance": snap_24h
+            .margin
+            .map(|m| m.wallet_balance_after_costs)
+            .or(Some(snap_24h.paper_balance)),
+        "available_balance": snap_24h
+            .margin
+            .map(|m| m.available_balance)
+            .or(Some(snap_24h.paper_balance)),
+        "position_margin": snap_24h.margin.map(|m| m.isolated_margin),
+        "mark_price": snap_24h.mark_price,
+        "unrealized_pnl": snap_24h.margin.map(|m| m.unrealized_pnl),
+        "maintenance_margin": snap_24h.margin.map(|m| m.maintenance_margin),
+        "liquidation_price": snap_24h.margin.map(|m| m.liquidation_price),
+        "bankruptcy_price": snap_24h.margin.map(|m| m.bankruptcy_price),
         "pnl": pnl,
         "pnl_pct": pnl_pct,
         "position_open": position_open,
@@ -501,7 +721,7 @@ fn build_trader_24h_status(
         "active_strategy": active_strategy,
         "next_update_secs": next_update_secs,
         "status_message": snap_24h.status_message,
-        "trades": snap_24h.trade_history,
+        "trades": reconciled_trades,
     })
 }
 
@@ -532,7 +752,14 @@ async fn spawn_web_gui(
             let last_update_24h = last_update_24h.clone();
             tokio::spawn(async move {
                 let mut buf = [0_u8; 1024];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let n = match stream.read(&mut buf).await {
+                    Ok(n) if n > 0 => n,
+                    Ok(_) => return,
+                    Err(error) => {
+                        eprintln!("paper bot HTTP request read failed: {error}");
+                        return;
+                    }
+                };
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let (status, ctype, body) = if req.starts_with("POST /api/start") {
                     runner.start();
@@ -542,14 +769,50 @@ async fn spawn_web_gui(
                     runner.stop();
                     runner_24h.stop();
                     ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
-                } else if req.starts_with("GET /api/snapshot") || req.starts_with("GET /api/status") {
+                } else if req.starts_with("POST /api/run-research-now") {
+                    runner.trigger_backtest();
+                    ("202 Accepted", "application/json", r#"{"ok":true,"message":"Research cycle queued; existing safety and in-flight guards remain active."}"#.to_string())
+                } else if req.starts_with("POST /api/apply-latest-24h") {
+                    let snap_24h = runner_24h.get_snapshot();
+                    if has_open_position(&snap_24h) {
+                        (
+                            "409 Conflict",
+                            "application/json",
+                            r#"{"ok":false,"message":"Close the 24h paper position before applying a new strategy."}"#.to_string(),
+                        )
+                    } else {
+                        last_update_24h.store(0, Ordering::Relaxed);
+                        if maybe_update_24h_strategy(
+                            &config_root,
+                            &config_root_24h,
+                            &snap_24h,
+                            &last_update_24h,
+                        ) {
+                            runner_24h.force_tick();
+                            (
+                                "200 OK",
+                                "application/json",
+                                r#"{"ok":true,"message":"Latest eligible strategy applied."}"#
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                "404 Not Found",
+                                "application/json",
+                                r#"{"ok":false,"message":"No latest eligible strategy is available."}"#.to_string(),
+                            )
+                        }
+                    }
+                } else if req.starts_with("GET /api/snapshot") || req.starts_with("GET /api/status")
+                {
                     let snap = runner.get_snapshot();
                     let snap_24h = runner_24h.get_snapshot();
                     let (active_strategy, top_candidates) =
                         load_active_and_top_candidates(&config_root);
                     let trader_24h =
                         build_trader_24h_status(&snap_24h, &config_root_24h, &last_update_24h);
-                    let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| serde_json::json!({}));
+                    let mut val =
+                        serde_json::to_value(&snap).unwrap_or_else(|_| serde_json::json!({}));
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("active_strategy".into(), serde_json::json!(active_strategy));
                         obj.insert("top_candidates".into(), serde_json::json!(top_candidates));
@@ -558,7 +821,11 @@ async fn spawn_web_gui(
                     let json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
                     ("200 OK", "application/json", json)
                 } else {
-                    ("200 OK", "text/html; charset=utf-8", DASHBOARD_HTML.to_string())
+                    (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        DASHBOARD_HTML.to_string(),
+                    )
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
@@ -590,7 +857,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runner_24h = PaperTradingRunner::spawn(config_root_24h.clone(), cfg.tick_secs);
     let last_update_24h = Arc::new(AtomicU64::new(0));
     let initial_24h = runner_24h.get_snapshot();
-    maybe_update_24h_strategy(&cfg.config_root, &config_root_24h, &initial_24h, &last_update_24h);
+    maybe_update_24h_strategy(
+        &cfg.config_root,
+        &config_root_24h,
+        &initial_24h,
+        &last_update_24h,
+    );
     let initial = runner.get_snapshot();
     print_snapshot(&initial);
 
@@ -600,7 +872,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let snap = runner.get_snapshot();
         let snap_24h = runner_24h.get_snapshot();
-        maybe_update_24h_strategy(&cfg.config_root, &config_root_24h, &snap_24h, &last_update_24h);
+        maybe_update_24h_strategy(
+            &cfg.config_root,
+            &config_root_24h,
+            &snap_24h,
+            &last_update_24h,
+        );
         print_snapshot(&snap);
         runner.stop();
         runner_24h.stop();
@@ -625,8 +902,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 println!("shutdown requested; stopping paper bot");
-                runner.stop();
-                runner_24h.stop();
+                runner.shutdown();
+                runner_24h.shutdown();
                 break;
             }
             _ = poll.tick() => {

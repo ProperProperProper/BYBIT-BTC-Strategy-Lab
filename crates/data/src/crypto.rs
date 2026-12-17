@@ -75,7 +75,7 @@ fn valid_bar(ts: i64, open: f64, high: f64, low: f64, close: f64, volume: f64) -
         && high >= low
         && high >= open.max(close)
         && low <= open.min(close))
-        .then(|| Bar::new(ts, open, high, low, close, volume))
+    .then(|| Bar::new(ts, open, high, low, close, volume))
 }
 
 /// Parse `/api/v3/klines`: arrays of `[open_ms, o, h, l, c, v, close_ms, ...]` with
@@ -673,7 +673,8 @@ mod tests {
             r#"{"k":{"t":1700000000000,"o":"100","h":"105","l":"99","c":"98","v":"10"}}"#;
         assert!(parse_binance_ws(bad_binance_ws_low).is_none());
 
-        let bad_binance_ws = r#"{"k":{"t":1700000000000,"o":"100","h":"90","l":"95","c":"98","v":"10"}}"#;
+        let bad_binance_ws =
+            r#"{"k":{"t":1700000000000,"o":"100","h":"90","l":"95","c":"98","v":"10"}}"#;
         assert!(parse_binance_ws(bad_binance_ws).is_none());
 
         let bad_coinbase = r#"[

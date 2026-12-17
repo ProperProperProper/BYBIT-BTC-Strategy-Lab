@@ -50,7 +50,8 @@ pub enum StagedResearchOutcome {
     NoData,
     NoTrades,
     WeakEvidence,
-    /// Legacy persisted label; current promotion never applies a DD ceiling.
+    /// Legacy persisted label for reports that were rejected by the hard DD
+    /// ceiling. New reports use the canonical promotion gate directly.
     DrawdownRejected,
     CandidateExhaustion,
     ImplementationFailure,
@@ -126,6 +127,14 @@ pub struct StagedResearchTelemetry {
     pub current_stage_name: String,
     pub run_id: Option<String>,
     pub interval_minutes: usize,
+    #[serde(default = "default_refresh_interval_hours")]
+    pub refresh_interval_hours: u32,
+    #[serde(default)]
+    pub warmup_candle_count: usize,
+    #[serde(default)]
+    pub scored_candle_count: usize,
+    #[serde(default)]
+    pub refresh_due_ts: Option<i64>,
     pub candle_count: usize,
     pub candle_data_hash: Option<String>,
     pub generator_version: Option<String>,
@@ -167,6 +176,10 @@ pub struct StagedResearchTelemetry {
     pub window_end_ts: Option<i64>,
 }
 
+fn default_refresh_interval_hours() -> u32 {
+    24
+}
+
 impl Default for StagedResearchTelemetry {
     fn default() -> Self {
         Self {
@@ -175,6 +188,10 @@ impl Default for StagedResearchTelemetry {
             current_stage_name: "idle".to_string(),
             run_id: None,
             interval_minutes: 35,
+            refresh_interval_hours: 24,
+            warmup_candle_count: crate::staged_backtester::STAGED_WARMUP_CANDLE_COUNT,
+            scored_candle_count: crate::staged_backtester::STAGED_SELECTION_CANDLE_COUNT,
+            refresh_due_ts: None,
             candle_count: 0,
             candle_data_hash: None,
             generator_version: None,
@@ -227,6 +244,10 @@ impl StagedResearchTelemetry {
         self.current_stage_name = "completed".to_string();
         self.run_id = Some(report.run_id.clone());
         self.interval_minutes = report.window.interval_minutes;
+        self.refresh_interval_hours = 24;
+        self.warmup_candle_count = crate::staged_backtester::STAGED_WARMUP_CANDLE_COUNT;
+        self.scored_candle_count = crate::staged_backtester::STAGED_SELECTION_CANDLE_COUNT;
+        self.refresh_due_ts = Some(chrono::Utc::now().timestamp().saturating_add(86_400));
         self.candle_count = report.window.candle_count;
         self.candle_data_hash = Some(report.window.candle_data_hash.clone());
         self.generator_version = Some(report.generator_version.clone());
@@ -252,7 +273,7 @@ impl StagedResearchTelemetry {
             if !result.trades.is_empty()
                 && result.total_return_pct.is_finite()
                 && result.max_drawdown.is_finite()
-                && result.max_drawdown >= 0.0
+                && (0.0..crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&result.max_drawdown)
                 && self
                     .best_over_drawdown
                     .as_ref()
@@ -377,11 +398,13 @@ impl StagedResearchTelemetry {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
     #[test]
     fn failure_preserves_rejection_until_next_run() {
+        #[allow(clippy::field_reassign_with_default)]
         let mut status = StagedResearchTelemetry::default();
         status.set_promotion(StagedPromotionStatus::Rejected, "drawdown exceeded");
         status.fail("search exhausted");
@@ -402,6 +425,15 @@ mod tests {
         assert_eq!(status.current_stage_name, "entry_finalists");
         assert_eq!(status.report_path.as_deref(), Some("/tmp/staged.json"));
         assert_eq!(status.promotion_status, StagedPromotionStatus::NotAttempted);
+        assert_eq!(status.refresh_interval_hours, 24);
+        assert_eq!(
+            status.warmup_candle_count,
+            crate::staged_backtester::STAGED_WARMUP_CANDLE_COUNT
+        );
+        assert_eq!(
+            status.scored_candle_count,
+            crate::staged_backtester::STAGED_SELECTION_CANDLE_COUNT
+        );
 
         status.fail("insufficient five-day data");
         assert_eq!(status.phase, StagedResearchPhase::Failed);
@@ -422,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn traded_candidates_do_not_become_drawdown_rejected() {
+    fn over_cap_candidates_are_not_recorded_as_best_eligible_drawdown() {
         let mut status = StagedResearchTelemetry::default();
         status.candle_count = 1;
         status.best_over_drawdown = Some(("candidate".into(), 1.0, 80.0));

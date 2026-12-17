@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use tr_core::{Bar, Timeframe};
 
@@ -82,6 +82,43 @@ impl BarCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        match Self::open_once(path) {
+            Ok(cache) => Ok(cache),
+            Err(error) => {
+                // A corrupt SQLite cache is disposable market data. Quarantine
+                // it before rebuilding so the next REST/WebSocket backfill can
+                // repair the data without destroying the diagnostic artifact.
+                let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+                let quarantine = path.with_file_name(format!(
+                    "{}.quarantine-{}",
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("bars.sqlite3"),
+                    stamp
+                ));
+                let _ = std::fs::rename(path, &quarantine);
+                for suffix in ["-wal", "-shm"] {
+                    let sidecar = path.with_file_name(format!(
+                        "{}{}",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("bars.sqlite3"),
+                        suffix
+                    ));
+                    let _ = std::fs::rename(
+                        sidecar,
+                        quarantine.with_extension(format!("{}{}", stamp, suffix)),
+                    );
+                }
+                tracing::error!(%error, quarantined = %quarantine.display(), "market cache was corrupt; rebuilding empty cache");
+                Self::open_once(path).with_context(|| {
+                    format!("rebuilding quarantined market cache {}", path.display())
+                })
+            }
+        }
+    }
+
+    fn open_once(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(15))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -143,9 +180,10 @@ impl BarCache {
                    AND ((ts>=?2 AND ts<=?3) OR (ts>=?4 AND ts<=?5))
                  ORDER BY ts ASC",
             )?;
-            let rows = stmt.query_map(params![kind, start_ts, end_ts, start_ms, end_ms], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+            let rows = stmt
+                .query_map(params![kind, start_ts, end_ts, start_ms, end_ms], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
             return Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         }
         let mut stmt = self.conn.prepare(
@@ -280,15 +318,16 @@ impl BarCache {
             .query_map(
                 params![symbol, tf.label(), i64::try_from(limit).unwrap_or(i64::MAX)],
                 |r| {
-                Ok(Bar::new(
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
+                    Ok(Bar::new(
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<_>>()?;
         bars.reverse();
         if symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {

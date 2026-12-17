@@ -91,12 +91,10 @@ pub fn load_latest_neural_capability(
     let mut consider = |record: NeuralCapabilityRecord| {
         if record.available_ts <= decision_ts
             && record.decision_ts <= decision_ts
-            && best
-                .as_ref()
-                .is_none_or(|current| {
-                    (record.decision_ts, record.available_ts)
-                        > (current.decision_ts, current.available_ts)
-                })
+            && best.as_ref().is_none_or(|current| {
+                (record.decision_ts, record.available_ts)
+                    > (current.decision_ts, current.available_ts)
+            })
         {
             best = Some(record);
         }
@@ -152,7 +150,10 @@ mod tests {
 
     fn record_json(decision_ts: i64, available_ts: i64) -> String {
         valid()
-            .replace("\"decision_ts\":100", &format!("\"decision_ts\":{decision_ts}"))
+            .replace(
+                "\"decision_ts\":100",
+                &format!("\"decision_ts\":{decision_ts}"),
+            )
             .replace(
                 "\"available_ts\":100",
                 &format!("\"available_ts\":{available_ts}"),

@@ -15,16 +15,21 @@ pub mod ema_grid_optimizer;
 pub mod equation;
 pub mod equation_backtest;
 pub mod equation_optimizer;
+pub mod evaluation_harness;
 pub mod exits;
 pub mod governor;
 pub mod hypotheses;
+pub mod isolated_margin;
 pub mod jepa;
 pub mod model;
 pub mod neural_capability;
 pub mod optimizer;
+pub mod paper_execution;
 pub mod parity;
 pub mod randomized_research;
 pub mod runner;
+pub mod runtime_health;
+pub mod self_audit;
 pub mod signals;
 pub mod staged_backtester;
 pub mod staged_research;
@@ -83,6 +88,13 @@ pub use equation_optimizer::{
     optimize_select_equation_rewrite, promote_equation_rewrite, rank_equation_rewrites,
     select_equation_rewrite,
 };
+pub use evaluation_harness::{
+    ALL_REMEDIATION_ACTIONS, CandidateEvaluation, EvaluationFailure, EvaluationInput, FailureClass,
+    FailureCode, MAX_REMEDIATION_ATTEMPTS, MAX_REMEDIATION_RETRIES, RecoveryFault,
+    RemediationAction, RemediationExecutor, RemediationReport, RemediationResult,
+    evaluate_candidate, evaluate_candidate_json, remediate, remediation_actions, remediation_for,
+    remediation_for_recovery, retry_allowed,
+};
 pub use exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
     exit_fill_accounting, exit_fill_accounting_signed,
@@ -95,10 +107,16 @@ pub use hypotheses::{
     EntryFamily, ExitModel, FIVE_ENTRY_ROUTER_FAMILIES, RegisteredHypothesis,
     registered_hypotheses, select_validated_hypothesis,
 };
+pub use isolated_margin::{
+    AccountInputs as IsolatedAccountInputs, AccountingError, IsolatedMarginSnapshot,
+    IsolatedPosition, PositionSide as IsolatedPositionSide, RiskTier, bankruptcy_price,
+    calculate as calculate_isolated_margin, liquidation_price,
+};
 pub use jepa::{
-    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features,
-    forecast, observe as jepa_observe, observe_completed, observe_completed_batch,
-    propose as jepa_propose, refine_from_backtest as jepa_refine_from_backtest,
+    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaRiskTelemetry, JepaState,
+    completed_features, forecast, observe as jepa_observe, observe_completed,
+    observe_completed_batch, observe_completed_with_risk, propose as jepa_propose,
+    refine_from_backtest as jepa_refine_from_backtest,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase,
@@ -116,6 +134,10 @@ pub use optimizer::{
     normalize_strategy_interval, resolve_interval_bars, run_interval_sweep,
     run_interval_sweep_with_hourly, strategy_timeframe,
 };
+pub use paper_execution::{
+    ExecutionVenue, GeneratedPaperCandidate, PaperExecutionGateway, PaperExecutionResult,
+    execute_generated_paper_candidate,
+};
 pub use parity::{
     DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest,
     build_replay_manifest, compare_backtest_paper_results, compare_execution_ledgers,
@@ -129,6 +151,11 @@ pub use randomized_research::{
     sample_randomized_exit_candidates,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
+pub use runtime_health::{
+    MAX_DATA_AGE_SECS, MAX_RESEARCH_AGE_SECS, MAX_WORKER_RUNTIME_SECS, RuntimeFault,
+    RuntimeHealthInput, RuntimeRepair, health_faults, remediation_for_repair, repair_for,
+    repair_plan,
+};
 pub use signals::{
     evaluate_router_signals, evaluate_signals, get_market_session_phase,
     hypothesis_entry_router_direction, hypothesis_router_entry_direction, strategy_signal_latest,
@@ -369,12 +396,14 @@ mod tests {
             sharpe: 1.2,
             ending_equity: 101.5,
             funding_pnl: 0.0,
+            opportunity_count: 0,
         };
 
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Four completed campaigns are required by the hard promotion rule.
+        // Campaign count is evidence, not a hard gate; safe sparse evidence
+        // remains eligible in low-opportunity markets.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(gate.allowed);
 
@@ -385,12 +414,13 @@ mod tests {
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
         assert!(!gate_low_trades.allowed);
 
-        // A one-trade result cannot qualify under the hard campaign rule.
+        // A single safe campaign can qualify when the market offers little
+        // opportunity; the evidence remains marked as weak downstream.
         let mut one_trade = candidate.clone();
         one_trade.total_trades = 1;
         one_trade.trades.truncate(1);
         let gate_one = evaluate_promotion_gate(&one_trade, &base, 1);
-        assert!(!gate_one.allowed);
+        assert!(gate_one.allowed);
     }
 
     #[test]

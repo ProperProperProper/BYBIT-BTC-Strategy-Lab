@@ -889,8 +889,12 @@ mod tests {
             Some("Easter Monday")
         );
         // Easter 2027: Mar 28 -> Good Friday Mar 26, Easter Monday Mar 29
-        assert!(is_session_holiday(NaiveDate::from_ymd_opt(2027, 3, 26).unwrap()));
-        assert!(is_session_holiday(NaiveDate::from_ymd_opt(2027, 3, 29).unwrap()));
+        assert!(is_session_holiday(
+            NaiveDate::from_ymd_opt(2027, 3, 26).unwrap()
+        ));
+        assert!(is_session_holiday(
+            NaiveDate::from_ymd_opt(2027, 3, 29).unwrap()
+        ));
         // Australia Day 2019: Jan 26 was Saturday -> observed Monday Jan 28
         assert_eq!(
             session_holiday_name(NaiveDate::from_ymd_opt(2019, 1, 28).unwrap()),
