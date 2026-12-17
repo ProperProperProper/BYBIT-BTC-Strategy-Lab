@@ -32,7 +32,7 @@ pub const MAX_RISK_REFINEMENT_OFFSPRING: usize =
     MAX_RISK_REFINEMENT_PARENTS * MAX_RISK_REFINEMENT_OFFSPRING_PER_PARENT;
 // Risk refinement and promotion both use the shared hard drawdown ceiling.
 /// Fresh, auditable seed for each persisted research cycle. A given cycle is
-/// reproducible after restart; the next hourly cycle explores a new population.
+/// reproducible after restart; the next rolling-24h cycle explores a new population.
 pub fn cycle_seed(cycle: u64) -> u64 {
     let mut value = 0x5EED_4C7B_2026_0004_u64 ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     value ^= value >> 30;
@@ -258,7 +258,7 @@ pub fn run_staged_research_with_seed_winner(
     let window = exact_trailing_five_day_35m(candles)?;
     if window.len() != RESEARCH_WINDOW_35M_CANDLE_COUNT {
         return Err(format!(
-            "staged research requires exactly {RESEARCH_WINDOW_35M_CANDLE_COUNT} candles (256 warm-up + 1,800 scored)"
+            "staged research requires exactly {RESEARCH_WINDOW_35M_CANDLE_COUNT} candles (256 warm-up + five calendar days scored)"
         ));
     }
     let stage_bounds = bounds;

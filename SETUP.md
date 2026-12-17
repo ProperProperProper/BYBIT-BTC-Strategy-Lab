@@ -70,7 +70,7 @@ cargo run -p tr-strategy --bin paper_bot
 Once running:
 - Open the live web dashboard at: **`http://127.0.0.1:8787`**
 - Use the **Start / Stop Bot** button on the dashboard to control execution.
-- Staged research runs every **15 minutes (`900s`)** after the previous cycle completes.
+- Staged research refreshes at most once per rolling **24 hours** after the previous cycle completes; use the dashboard’s manual trigger for an immediate guarded run.
 
 ### Useful CLI Flags
 - `--once` — Run a single tick and print the snapshot.

@@ -523,8 +523,8 @@ mod tests {
     #[test]
     fn research_window_contract_is_exactly_five_days_of_35m_data() {
         assert_eq!(WARMUP_THIRTY_FIVE_MINUTE_BARS, 256);
-        assert_eq!(CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, 1_800);
-        assert_eq!(REQUIRED_CANDLES, 2_056);
+        assert_eq!(CAMPAIGN_THIRTY_FIVE_MINUTE_BARS, 205);
+        assert_eq!(REQUIRED_CANDLES, 461);
         assert_eq!(INTERVAL_MINUTES, 35);
     }
 

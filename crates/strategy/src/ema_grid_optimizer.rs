@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tr_core::Bar;
 
-/// Canonical 1,800-bar 35-minute campaign window (~43.75 days; historically
-/// named `FIVE_DAY_35M_CANDLE_COUNT` from `5 * 24 * 15`).
-pub const FIVE_DAY_35M_CANDLE_COUNT: usize = 5 * 24 * 15;
+/// Canonical five-calendar-day 35-minute campaign window. Only completed
+/// buckets are scored; the incomplete remainder is not fabricated or padded.
+pub const FIVE_DAY_35M_CANDLE_COUNT: usize = crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
 /// The canonical research input: indicator warm-up followed by five full
 /// scored days.  Keeping this distinct from the scored-day count prevents a
 /// caller from silently scoring only 1,544 candles after consuming warm-up.
@@ -167,7 +167,7 @@ impl FullWindowPlan {
     fn validate(&self, candle_count: usize) -> Result<(), String> {
         if candle_count != RESEARCH_WINDOW_35M_CANDLE_COUNT {
             return Err(format!(
-                "EMA/grid research requires exactly {RESEARCH_WINDOW_35M_CANDLE_COUNT} candles (256 warm-up + 1,800 scored), got {candle_count}"
+                "EMA/grid research requires exactly {RESEARCH_WINDOW_35M_CANDLE_COUNT} candles (256 warm-up + {FIVE_DAY_35M_CANDLE_COUNT} scored five-day candles), got {candle_count}"
             ));
         }
         if self.score_start < 1
@@ -199,7 +199,7 @@ pub struct EmaGridOptimizationResult {
 pub fn exact_trailing_five_day_35m(candles: &[Bar]) -> Result<Vec<Bar>, String> {
     if candles.len() < RESEARCH_WINDOW_35M_CANDLE_COUNT {
         return Err(format!(
-            "need at least {RESEARCH_WINDOW_35M_CANDLE_COUNT} completed 35m candles (256 warm-up + 1,800 scored), got {}",
+            "need at least {RESEARCH_WINDOW_35M_CANDLE_COUNT} completed 35m candles (256 warm-up + {FIVE_DAY_35M_CANDLE_COUNT} scored five-day candles), got {}",
             candles.len()
         ));
     }
@@ -248,7 +248,7 @@ pub fn exact_trailing_five_day_35m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, 
         + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
     if completed_35m.len() < required {
         return Err(format!(
-            "staged research requires {required} completed 35m candles (256 warm-up + 1,800 scored), got {}",
+            "staged research requires {required} completed 35m candles (256 warm-up + five calendar days scored), got {}",
             completed_35m.len()
         ));
     }
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn replay_does_not_read_future_candles() {
-        let mut original = bars(FIVE_DAY_35M_CANDLE_COUNT);
+        let mut original = bars(RESEARCH_WINDOW_35M_CANDLE_COUNT);
         let mut mutated = original.clone();
         let params = EmaGridParams {
             ema_fast: 2,
@@ -755,25 +755,25 @@ mod tests {
             stop_loss_pct: 0.01,
             cross_down_take_profit_pct: 0.0,
         };
-        let end = 900;
+        let end = RESEARCH_WINDOW_35M_CANDLE_COUNT;
         for candle in mutated.iter_mut().skip(end) {
             candle.open = 1_000_000.0;
             candle.high = 1_000_100.0;
             candle.low = 999_900.0;
             candle.close = 1_000_050.0;
         }
-        let a = run_ema_grid_backtest(&original, &params, 1_000.0, 600, end).unwrap();
-        let b = run_ema_grid_backtest(&mutated, &params, 1_000.0, 600, end).unwrap();
+        let a = run_ema_grid_backtest(&original, &params, 1_000.0, 256, end).unwrap();
+        let b = run_ema_grid_backtest(&mutated, &params, 1_000.0, 256, end).unwrap();
         assert_eq!(a.total_return_pct.to_bits(), b.total_return_pct.to_bits());
         assert_eq!(a.trades.len(), b.trades.len());
         original.truncate(end);
-        let c = run_ema_grid_backtest(&original, &params, 1_000.0, 600, end).unwrap();
+        let c = run_ema_grid_backtest(&original, &params, 1_000.0, 256, end).unwrap();
         assert_eq!(a.ending_equity.to_bits(), c.ending_equity.to_bits());
     }
 
     #[test]
     fn entry_is_next_candle_after_cross_signal() {
-        let source = bars(FIVE_DAY_35M_CANDLE_COUNT);
+        let source = bars(RESEARCH_WINDOW_35M_CANDLE_COUNT);
         let params = EmaGridParams {
             ema_fast: 2,
             ema_slow: 8,
@@ -783,7 +783,14 @@ mod tests {
             stop_loss_pct: 0.01,
             cross_down_take_profit_pct: 0.0,
         };
-        let result = run_ema_grid_backtest(&source, &params, 1_000.0, 600, 900).unwrap();
+        let result = run_ema_grid_backtest(
+            &source,
+            &params,
+            1_000.0,
+            256,
+            RESEARCH_WINDOW_35M_CANDLE_COUNT,
+        )
+        .unwrap();
         let closes: Vec<f64> = source.iter().map(|bar| bar.close).collect();
         let fast = ema_series(&closes, params.ema_fast);
         let slow = ema_series(&closes, params.ema_slow);

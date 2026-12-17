@@ -4,7 +4,8 @@
 //! bounded [`EquationSearchSpace`], but only this lifecycle may rank a replay,
 //! compare it with the active baseline, and persist a promotion.  The input
 //! candles supplied to the optimizer are the canonical full-window replay:
-//! 256 warm-up candles followed by exactly 1,800 scored F35-minute candles.
+//! 256 warm-up candles followed by exactly five calendar days of scored
+//! completed 35-minute candles.
 
 use crate::agents::EquationRewrite;
 use crate::equation_backtest::{
@@ -233,7 +234,7 @@ fn validate_full_window_35m_candles(full_window_candles: &[Bar]) -> Result<(), S
         + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
     if full_window_candles.len() != expected {
         return Err(format!(
-            "equation optimizer requires {expected} completed 35m candles (256 warm-up + 1,800 scored), got {}",
+            "equation optimizer requires {expected} completed 35m candles (256 warm-up + five calendar days scored), got {}",
             full_window_candles.len()
         ));
     }

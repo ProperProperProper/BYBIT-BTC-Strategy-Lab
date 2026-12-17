@@ -517,21 +517,21 @@ impl PaperTradingRunner {
 
     /// Sends a command to start the unattended bot.
     pub fn start(&self) {
-        if self.cmd_tx.send(BotCommand::Start).is_ok() {
-            if let Ok(mut snapshot) = self.snapshot.write() {
-                snapshot.running = true;
-                snapshot.status_message = format!("Bot running on {}", snapshot.active_symbol);
-            }
+        if self.cmd_tx.send(BotCommand::Start).is_ok()
+            && let Ok(mut snapshot) = self.snapshot.write()
+        {
+            snapshot.running = true;
+            snapshot.status_message = format!("Bot running on {}", snapshot.active_symbol);
         }
     }
 
     /// Sends a command to pause/stop the bot.
     pub fn stop(&self) {
-        if self.cmd_tx.send(BotCommand::Stop).is_ok() {
-            if let Ok(mut snapshot) = self.snapshot.write() {
-                snapshot.running = false;
-                snapshot.status_message = "Bot stopped".to_string();
-            }
+        if self.cmd_tx.send(BotCommand::Stop).is_ok()
+            && let Ok(mut snapshot) = self.snapshot.write()
+        {
+            snapshot.running = false;
+            snapshot.status_message = "Bot stopped".to_string();
         }
     }
 

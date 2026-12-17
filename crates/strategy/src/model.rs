@@ -302,12 +302,16 @@ mod tests {
 
     #[test]
     fn execution_validation_rejects_nonfinite_and_out_of_bounds_persisted_params() {
-        let mut nonfinite = StrategyParams::default();
-        nonfinite.take_profit_pct = f64::NAN;
+        let nonfinite = StrategyParams {
+            take_profit_pct: f64::NAN,
+            ..StrategyParams::default()
+        };
         assert!(nonfinite.validate_for_execution().is_err());
 
-        let mut out_of_bounds = StrategyParams::default();
-        out_of_bounds.entry_ema_fast = 1;
+        let out_of_bounds = StrategyParams {
+            entry_ema_fast: 1,
+            ..StrategyParams::default()
+        };
         assert!(out_of_bounds.validate_for_execution().is_err());
     }
 

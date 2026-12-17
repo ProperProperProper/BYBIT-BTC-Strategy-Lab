@@ -837,7 +837,7 @@ fn run_backtest_range_internal(
         sharpe: 0.0,
         ending_equity: 0.0,
         funding_pnl: 0.0,
-        opportunity_count: opportunity_count,
+        opportunity_count,
     };
     let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
 

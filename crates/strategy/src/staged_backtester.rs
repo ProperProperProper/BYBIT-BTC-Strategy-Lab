@@ -279,7 +279,8 @@ pub struct StagedBacktestReport {
     pub cost_robustness: FullWindowResult,
 }
 
-/// Runs the complete staged pipeline on exactly 2,056 completed 35m candles (256 warm-up + 1,800 scored).
+/// Runs the complete staged pipeline on the exact five-day completed 35m
+/// window plus 256 warm-up candles.
 ///
 /// Every candidate is scored on the complete five-day window. The stages remain
 /// independent: entry search fixes exits, exit/ratchet search fixes entry, and
@@ -1059,7 +1060,7 @@ fn params_key(params: &AlternativeGridParams) -> String {
 fn validate_exact_window(candles: &[Bar]) -> Result<(), String> {
     if candles.len() != STAGED_REQUIRED_CANDLE_COUNT {
         return Err(format!(
-            "staged backtest requires exactly {STAGED_REQUIRED_CANDLE_COUNT} completed 35m candles (256 warm-up + 1,800 scored), got {}",
+            "staged backtest requires exactly {STAGED_REQUIRED_CANDLE_COUNT} completed 35m candles (256 warm-up + five calendar days scored), got {}",
             candles.len()
         ));
     }
@@ -1181,7 +1182,7 @@ mod tests {
         source.pop();
         assert!(run_staged_backtest("BTCUSDT", &source, &config()).is_err());
         let mut source = bars();
-        source[900].ts += 60;
+        source[STAGED_REQUIRED_CANDLE_COUNT / 2].ts += 60;
         assert!(run_staged_backtest("BTCUSDT", &source, &config()).is_err());
     }
 
@@ -1288,7 +1289,7 @@ mod tests {
         assert_eq!(report.selection_candle_count, STAGED_SELECTION_CANDLE_COUNT);
         assert_eq!(report.scored_candle_count, STAGED_SELECTION_CANDLE_COUNT);
         assert!(report.paper_parity.is_none());
-        assert!(STAGED_WARMUP_CANDLE_COUNT < report.selection_candle_count);
+        assert!(STAGED_WARMUP_CANDLE_COUNT < report.candle_count);
         assert!(
             report
                 .entry_search

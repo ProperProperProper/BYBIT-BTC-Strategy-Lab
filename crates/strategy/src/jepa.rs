@@ -105,14 +105,12 @@ impl JepaRiskTelemetry {
     fn causal(self, completed_bar_ts: i64) -> bool {
         self.completed_bar_ts == completed_bar_ts
             && self.mark_ts <= completed_bar_ts
-            && self.mark_price.map_or(true, |v| v.is_finite() && v > 0.0)
-            && self
-                .margin_ratio
-                .map_or(true, |v| v.is_finite() && v >= 0.0)
-            && self.unrealized_pnl.map_or(true, |v| v.is_finite())
+            && self.mark_price.is_none_or(|v| v.is_finite() && v > 0.0)
+            && self.margin_ratio.is_none_or(|v| v.is_finite() && v >= 0.0)
+            && self.unrealized_pnl.is_none_or(|v| v.is_finite())
             && self
                 .liquidation_distance
-                .map_or(true, |v| v.is_finite() && v >= 0.0)
+                .is_none_or(|v| v.is_finite() && v >= 0.0)
     }
 }
 

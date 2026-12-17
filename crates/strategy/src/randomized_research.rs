@@ -1358,7 +1358,8 @@ mod tests {
                 .pop()
                 .unwrap();
         let mut changed = source.clone();
-        for bar in &mut changed[1_200..] {
+        let mutation_start = RANDOMIZED_RESEARCH_CANDLES / 2;
+        for bar in &mut changed[mutation_start..] {
             bar.open *= 4.0;
             bar.high *= 4.0;
             bar.low *= 4.0;
@@ -1379,7 +1380,7 @@ mod tests {
             "BTCUSDT", 35, &changed, candidate, 10_000.0, 0.5, 2.0, 0.00055,
         )
         .unwrap();
-        let cutoff = source[1_199].ts.to_string();
+        let cutoff = source[mutation_start - 1].ts.to_string();
         let before_prefix: Vec<_> = before
             .trades
             .iter()

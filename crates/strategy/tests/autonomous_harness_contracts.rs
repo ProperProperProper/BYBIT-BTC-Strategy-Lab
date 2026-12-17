@@ -193,11 +193,13 @@ fn harness_retains_soft_failures_but_marks_safety_failures_distinctly() {
 
 #[test]
 fn candidate_composition_preserves_executable_strategy_context() {
-    let mut entry = StrategyParams::default();
-    entry.donchian_lookback = 7;
-    entry.entry_ema_fast = 3;
-    entry.entry_ema_slow = 13;
-    entry.min_rel_volume = 0.12;
+    let entry = StrategyParams {
+        donchian_lookback: 7,
+        entry_ema_fast: 3,
+        entry_ema_slow: 13,
+        min_rel_volume: 0.12,
+        ..StrategyParams::default()
+    };
     let mut composed = entry.clone();
     composed.exit_model = entry.exit_model;
 

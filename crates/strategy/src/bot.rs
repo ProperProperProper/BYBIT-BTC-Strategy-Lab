@@ -536,18 +536,17 @@ fn validate_persisted_state(state: &PersistedPaperState) -> Result<()> {
     if state.research_retry_count > crate::evaluation_harness::MAX_REMEDIATION_ATTEMPTS {
         bail!("persisted research retry count exceeds remediation bound");
     }
-    if let Some(report) = &state.last_remediation_report {
-        if report.attempts > crate::evaluation_harness::MAX_REMEDIATION_ATTEMPTS
+    if let Some(report) = &state.last_remediation_report
+        && (report.attempts > crate::evaluation_harness::MAX_REMEDIATION_ATTEMPTS
             || report.results.len()
                 > usize::from(crate::evaluation_harness::MAX_REMEDIATION_ATTEMPTS) * 32
             || report.results.iter().any(|result| {
                 result.attempt == 0
                     || result.attempt > crate::evaluation_harness::MAX_REMEDIATION_ATTEMPTS
                     || result.detail.is_empty()
-            })
-        {
-            bail!("persisted remediation report failed validation");
-        }
+            }))
+    {
+        bail!("persisted remediation report failed validation");
     }
     if state.active_interval == 0 {
         bail!("persisted strategy interval is invalid");
@@ -723,7 +722,7 @@ pub struct PaperTradingBot {
     optimization_runtime: Arc<OptimizationRuntime>,
     last_seen_optimization: u64,
     /// Unix timestamp (seconds) when the last backtest/optimization completed
-    /// (normally re-runs every 15 minutes after completion).
+    /// (normally refreshes every 24 hours after completion).
     pub last_backtest_completed_ts: Option<i64>,
     /// Monotonic persisted JEPA cycle number used to derive fresh seeds.
     pub research_cycle: u64,
@@ -1402,7 +1401,7 @@ impl PaperTradingBot {
             }
             RemediationAction::ReplayAndReconcileParity | RemediationAction::RetryParity => {
                 self.pending_full_universe_test = true;
-                format!("canonical replay/parity reconciliation scheduled")
+                "canonical replay/parity reconciliation scheduled".to_string()
             }
             RemediationAction::RebuildJepaFromCompletedCandles
             | RemediationAction::RebuildJepaAndRetry => {
@@ -2593,7 +2592,7 @@ impl PaperTradingBot {
         let candidates_per_stage = if cfg!(test) { 8 } else { 128 };
         let finalists_per_stage = if cfg!(test) { 2 } else { 8 };
         // Keep scheduler tests reproducible while retaining fresh populations
-        // for the production hourly worker.
+        // for the production rolling-24h worker.
         let fresh_run_seed = if cfg!(test) {
             0x5EED_5AFE_D15C_A11Du64
         } else {
@@ -2602,7 +2601,7 @@ impl PaperTradingBot {
         };
         // Every attempt gets a fresh auditable population. The shared hard
         // drawdown cap is enforced by the promotion gate; the bounded retry
-        // budget keeps the hourly worker finite and makes exhaustion explicit.
+        // budget keeps the rolling-24h worker finite and makes exhaustion explicit.
         let research_dir = runtime_dir(&self.config_root).join("research");
         std::fs::create_dir_all(&research_dir)?;
         let mut last_error = String::from("no qualifying full-window replay");
@@ -4541,7 +4540,7 @@ impl PaperTradingBot {
         let _ = crate::storage::clear_backtest_stats(&self.config_root, tr_data::BYBIT_SYMBOL);
 
         // Allocate the cycle before cloning the worker. Persisting it makes
-        // each hourly run fresh while keeping a retry of this worker exact.
+        // each rolling-24h run fresh while keeping a retry of this worker exact.
         self.research_cycle = self.research_cycle.saturating_add(1);
         self.research_retry_count = self.research_retry_count.saturating_add(1);
         self.next_research_retry_ts = None;
@@ -4818,18 +4817,17 @@ impl PaperTradingBot {
         {
             self.backtest_cycle_status = status.clone();
             let status_lower = status.to_ascii_lowercase();
-            if status_lower.contains("failed")
+            if (status_lower.contains("failed")
                 || status_lower.contains("error")
-                || status_lower.contains("paused after")
+                || status_lower.contains("paused after"))
+                && let Err(error) = self.remediate_research_failure(status.as_str())
             {
-                if let Err(error) = self.remediate_research_failure(status.as_str()) {
-                    self.last_research_error = Some(format!("recovery failed: {error:#}"));
-                    self.status_message =
-                        "PAPER PAUSED: automatic research recovery failed".to_string();
-                    self.running = false;
-                    tracing::error!(%error, "automatic research remediation failed; paper bot paused");
-                    let _ = self.persist_state();
-                }
+                self.last_research_error = Some(format!("recovery failed: {error:#}"));
+                self.status_message =
+                    "PAPER PAUSED: automatic research recovery failed".to_string();
+                self.running = false;
+                tracing::error!(%error, "automatic research remediation failed; paper bot paused");
+                let _ = self.persist_state();
             }
         }
         if let Ok(staged) = self.optimization_runtime.staged_research.lock() {
@@ -5051,8 +5049,27 @@ impl PaperTradingBot {
             let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars, false).await;
             if bars_1m.is_empty() && sym == active_norm {
                 self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
-                self.status_message =
-                    "PAPER PAUSED: candle recovery failed; retrying in 60 seconds".to_string();
+                // The ingestion scheduler may already be making bounded,
+                // persisted progress toward the frozen research source. Do
+                // not overwrite that truthful progress with the legacy
+                // generic failure label; distinguish an active repair from a
+                // genuine failed/no-progress recovery.
+                let repairing = self
+                    .candle_ingestion_progress
+                    .to_ascii_lowercase()
+                    .contains("backfill")
+                    || self
+                        .candle_ingestion_progress
+                        .to_ascii_lowercase()
+                        .contains("repair");
+                self.status_message = if repairing {
+                    format!(
+                        "PAPER PAUSED: {}; retrying in 60 seconds",
+                        self.candle_ingestion_progress
+                    )
+                } else {
+                    "PAPER PAUSED: candle recovery failed; retrying in 60 seconds".to_string()
+                };
                 tracing::warn!(symbol = %sym, retry_after = now_ts + PAPER_DATA_RETRY_SECS, "paper trading paused after candle recovery failure");
                 continue;
             }
@@ -5154,14 +5171,14 @@ impl PaperTradingBot {
             // cannot discard the latest causal sample. Only write when the
             // observation advanced; the final tick checkpoint remains the
             // atomic account/ledger commit.
-            if self.jepa_state.samples != samples_before_observation {
-                if let Err(error) = self.persist_state() {
-                    self.running = false;
-                    self.status_message =
-                        format!("FAIL-CLOSED: JEPA checkpoint persistence failed: {error:#}");
-                    tracing::error!(%error, "JEPA observation checkpoint failed; paper trading stopped");
-                    return Err(error);
-                }
+            if self.jepa_state.samples != samples_before_observation
+                && let Err(error) = self.persist_state()
+            {
+                self.running = false;
+                self.status_message =
+                    format!("FAIL-CLOSED: JEPA checkpoint persistence failed: {error:#}");
+                tracing::error!(%error, "JEPA observation checkpoint failed; paper trading stopped");
+                return Err(error);
             }
             let rolling_signal_bars: Vec<Bar> = signal_bars
                 .last()
@@ -6667,8 +6684,8 @@ mod tests {
                     crate::staged_telemetry::StagedResearchPhase::Failed
                 )
         );
-        assert!(tr_data::PAPER_ONLY);
-        assert!(!tr_data::LIVE_MIRROR_ENABLED);
+        const { assert!(tr_data::PAPER_ONLY) };
+        const { assert!(!tr_data::LIVE_MIRROR_ENABLED) };
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6691,8 +6708,8 @@ mod tests {
             crate::staged_telemetry::StagedResearchPhase::Completed
                 | crate::staged_telemetry::StagedResearchPhase::Failed
         ));
-        assert!(tr_data::PAPER_ONLY);
-        assert!(!tr_data::LIVE_MIRROR_ENABLED);
+        const _: () = assert!(tr_data::PAPER_ONLY);
+        const _: () = assert!(!tr_data::LIVE_MIRROR_ENABLED);
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6806,8 +6823,10 @@ mod tests {
             "unified_long_short_winner",
         )
         .unwrap();
-        let mut paper_params = StrategyParams::default();
-        paper_params.entry_ema_fast = 7;
+        let paper_params = StrategyParams {
+            entry_ema_fast: 7,
+            ..StrategyParams::default()
+        };
         save_symbol_strategy(
             &root,
             &SymbolPaperConfig {
@@ -6839,8 +6858,10 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
 
-        let mut winning_params = StrategyParams::default();
-        winning_params.entry_ema_fast = 6;
+        let winning_params = StrategyParams {
+            entry_ema_fast: 6,
+            ..StrategyParams::default()
+        };
         save_symbol_strategy(
             &root,
             &SymbolPaperConfig {

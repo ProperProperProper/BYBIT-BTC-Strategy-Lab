@@ -35,10 +35,9 @@ where $\Theta$ is the combinatorial strategy space, $\mathcal{C}_{\text{causal}}
 ## 2. Data & Causal Replay Methodology
 
 ### 2.1 Market Data & Evaluation Window
-The primary research and execution instrument is `BTCUSDT` linear perpetual futures sampled at **35-minute** (`35m`) candle resolution. Each evaluation episode operates on a fixed-length window of $W = 2,056$ completed bars:
-$$W = W_{\text{warm-up}} + W_{\text{scored}} = 256 + 1,800 = 2,056 \text{ bars}.$$
-At $35$ minutes per bar, the $1,800$-bar scored horizon corresponds to:
-$$T_{\text{scored}} = 1,800 \times 35 \text{ min} = 63,000 \text{ min} = 1,050 \text{ hours} = 43.75 \text{ days}.$$
+The primary research and execution instrument is `BTCUSDT` linear perpetual futures sampled at **35-minute** (`35m`) candle resolution. Each evaluation episode operates on a fixed-length window of $W = 461$ completed bars:
+$$W = W_{\text{warm-up}} + W_{\text{scored}} = 256 + 205 = 461 \text{ bars}.$$
+At $35$ minutes per bar, the 205-bar scored horizon covers five calendar days; the final partial bucket is excluded.
 The initial $256$ bars ($5.97$ days) serve strictly as a causal warm-up prefix to stabilize moving averages, volatility estimators, and JEPA latent state before any scored trade is permitted.
 
 ### 2.2 Causal Execution & Microstructure Constraints
@@ -111,7 +110,7 @@ To balance exploration breadth against causal execution fidelity, `staged_resear
 1. **Stage 1 — `EntryFinalists`**: Evaluates candidate entry stacks drawn from the 20 active entry families (`ALT_GRID_ENTRY_STACK_BOUNDS = (3, 6)`) paired with baseline exit configurations, retaining the top-performing entry finalists.
 2. **Stage 2 — `ExitRatchetFinalists`**: Pairs the Stage 1 entry finalists with candidate exit/ratchet configurations across the 11 exit families to identify complementary trade-management and profit-locking dynamics.
 3. **Stage 3 — `Combination` + `RiskRefinement`**: Crosses the surviving entry and exit finalists and applies targeted risk-parameter refinement (trailing-stop, take-profit, and sizing bounds; no `STOP_LOSS`) to form candidate strategies.
-4. **Stage 4 — `FullWindowSelection`**: Evaluates all surviving candidates over the full **2,056-bar** 35m window (`256` warm-up + `1,800` scored bars) using exact causal next-candle replay.
+4. **Stage 4 — `FullWindowSelection`**: Evaluates all surviving candidates over the full **461-bar** 35m window (`256` warm-up + `205` scored bars) using exact causal next-candle replay.
 
 ### Scoring & Evidence Thresholds
 
@@ -124,7 +123,7 @@ To balance exploration breadth against causal execution fidelity, `staged_resear
 
 The live/paper runtime (`bybit-btc-strategy-lab`) couples continuous background research with strict execution and promotion safety:
 
-- **15m Research Cadence (`900s`)**: Every 15 minutes (`900s`), the research loop pulls the latest completed 35m candles from `tr-data`, runs the four-stage JEPA research pipeline, and produces ranked candidate parameter sets.
+- **24h Research Refresh**: At most once per rolling 24 hours, or on an explicit manual trigger, the research loop pulls the frozen completed 35m snapshot from `tr-data`, runs the four-stage JEPA research pipeline, and produces ranked candidate parameter sets.
 - **Promotion Guards (`bot.rs`)**: Newly discovered winning parameters are **never** hot-swapped mid-trade or prematurely. `bot.rs` enforces two hard guards before promotion:
   1. **2-Candle Minimum Parameter Run**: The currently active parameter set must have been active for at least 2 completed 35m candles.
   2. **Flat-Position Guard**: The active position must be completely flat (no open position) at the promotion boundary.
@@ -149,7 +148,7 @@ The workspace is verified by an automated test suite spanning all crates:
 
 ### Reproducibility
 
-- **Deterministic Seeds**: Evolutionary sampling and staged search use deterministic seeds so that identical 2,056-bar SQLite snapshots produce reproducible candidate rankings.
+- **Deterministic Seeds**: Evolutionary sampling and staged search use deterministic seeds so that identical 461-bar SQLite snapshots produce reproducible candidate rankings.
 - **Provenance Metadata**: Research reports record the source database hash, bar-range metadata, and build commit.
 
 ### Limitations & Future Work
@@ -175,5 +174,5 @@ The workspace is verified by an automated test suite spanning all crates:
 | Shared causal backtester, fees, slippage, accounting | `tr-core` | `tr-core` |
 | Local SQLite cache & 35m candle aggregation | `tr-data` | `tr-data` |
 | Protocol & serialization types | `tr-proto` | `tr-proto` |
-| 15m (`900s`) cadence, 2-candle & flat-position promotion guards | `bybit-btc-strategy-lab` | `bot.rs` |
+| Rolling 24h research refresh, 2-candle & flat-position promotion guards | `bybit-btc-strategy-lab` | `bot.rs` |
 | Dual **15m Adaptive** & **24h Daily Paper Trader** + web dashboard (`:8787`) | `bybit-btc-strategy-lab` | `paper_bot.rs` |

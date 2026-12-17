@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tr_core::Bar;
 
-pub const SOURCE_ONE_MINUTE_BARS: usize =
-    (WARMUP_THIRTY_FIVE_MINUTE_BARS + CAMPAIGN_THIRTY_FIVE_MINUTE_BARS) * 35;
+pub const SOURCE_ONE_MINUTE_BARS: usize = WARMUP_THIRTY_FIVE_MINUTE_BARS * 35 + 5 * 24 * 60;
 /// Extra source bars retained by live ingestion so the newest source bucket
 /// may still be forming while the replay window contains 2,056 completed 35m
 /// candles. Without this margin, an exact-length cache produces only 2,055
@@ -20,7 +19,9 @@ pub const SOURCE_ONE_MINUTE_BARS: usize =
 // can straddle both the current forming bucket and the oldest partial bucket.
 pub const SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN: usize = SOURCE_ONE_MINUTE_BARS + 70;
 pub const WARMUP_THIRTY_FIVE_MINUTE_BARS: usize = 256;
-pub const CAMPAIGN_THIRTY_FIVE_MINUTE_BARS: usize = 1_800;
+/// Five calendar days expressed as complete 35-minute candles. The final
+/// partial 35-minute bucket is deliberately excluded.
+pub const CAMPAIGN_THIRTY_FIVE_MINUTE_BARS: usize = (5 * 24 * 60) / 35;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StrategySpec {

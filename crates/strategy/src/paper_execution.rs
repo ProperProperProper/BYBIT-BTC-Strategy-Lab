@@ -73,6 +73,10 @@ impl PaperExecutionGateway {
 /// Executes generated candidate data against the same causal model used for
 /// research. The result remains paper/replay state until the caller submits
 /// local protective orders through [`PaperExecutionGateway`].
+// This is the explicit paper-execution boundary: keeping the replay inputs,
+// market window, venue, and cost model together makes accidental omission of
+// a safety input harder at call sites.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_generated_paper_candidate(
     candidate: &GeneratedPaperCandidate,
     symbol: &str,

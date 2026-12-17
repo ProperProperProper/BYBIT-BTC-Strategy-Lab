@@ -64,9 +64,10 @@ pub const TESTING_WINDOW_SECONDS: i64 = 5 * 24 * 3_600;
 pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
 /// Real preceding candles retained only to warm indicators/TECHNICAL before the
 /// scored five-day window. Warmup candles are never counted as test results.
-// A complete 35m campaign is 256 warm-up + 1,800 scored candles. Retain the
-// equivalent 1m source window so local aggregation can reproduce it exactly.
-pub const WARMUP_ONE_MINUTE_BARS: usize = 64_760;
+// Retain 256 warm-up 35m buckets plus exactly five calendar days of 1m data.
+// Aggregation therefore scores only complete 35m buckets and never fabricates
+// the trailing partial bucket.
+pub const WARMUP_ONE_MINUTE_BARS: usize = 256 * 35;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
@@ -1819,9 +1820,13 @@ async fn connect_bybit_websocket(
             .context("invalid Bybit websocket request")?;
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .context("invalid rustls protocol configuration")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let connector = Connector::Rustls(std::sync::Arc::new(tls));
         match tokio::time::timeout(
             NETWORK_CONNECT_TIMEOUT,
@@ -1995,8 +2000,8 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
-        assert!(PAPER_ONLY);
-        assert!(!LIVE_MIRROR_ENABLED);
+        const { assert!(PAPER_ONLY) };
+        const { assert!(!LIVE_MIRROR_ENABLED) };
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 11);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);
@@ -2690,8 +2695,8 @@ mod tests {
 
     #[test]
     fn native_websocket_network_policy_is_bounded_and_paper_only() {
-        assert_eq!(PAPER_ONLY, true);
-        assert_eq!(LIVE_MIRROR_ENABLED, false);
+        const _: () = assert!(PAPER_ONLY);
+        const _: () = assert!(!LIVE_MIRROR_ENABLED);
         assert!(NETWORK_CONNECT_TIMEOUT <= Duration::from_secs(10));
         assert_eq!(dns::telemetry(), ("1.1.1.1", "8.8.8.8"));
     }

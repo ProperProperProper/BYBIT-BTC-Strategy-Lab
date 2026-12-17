@@ -565,33 +565,6 @@ fn load_active_and_top_candidates(
     (active_strategy, top_candidates)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_dashboard_candidate;
-    use serde_json::json;
-
-    #[test]
-    fn dashboard_excludes_zero_trade_no_op_rows_but_keeps_sparse_evidence() {
-        assert!(!is_dashboard_candidate(&json!({
-            "campaign_count": 0,
-            "trade_count": 0
-        })));
-        assert!(!is_dashboard_candidate(&json!({
-            "campaign_count": 1,
-            "trade_count": 0
-        })));
-        assert!(is_dashboard_candidate(&json!({
-            "campaign_count": 1,
-            "trade_count": 1,
-            "weak_evidence": true
-        })));
-        assert!(is_dashboard_candidate(&json!({
-            "campaign_count": 2,
-            "trade_count": 3
-        })));
-    }
-}
-
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -928,4 +901,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dashboard_candidate;
+    use serde_json::json;
+
+    #[test]
+    fn dashboard_excludes_zero_trade_no_op_rows_but_keeps_sparse_evidence() {
+        assert!(!is_dashboard_candidate(&json!({
+            "campaign_count": 0,
+            "trade_count": 0
+        })));
+        assert!(!is_dashboard_candidate(&json!({
+            "campaign_count": 1,
+            "trade_count": 0
+        })));
+        assert!(is_dashboard_candidate(&json!({
+            "campaign_count": 1,
+            "trade_count": 1,
+            "weak_evidence": true
+        })));
+        assert!(is_dashboard_candidate(&json!({
+            "campaign_count": 2,
+            "trade_count": 3
+        })));
+    }
 }

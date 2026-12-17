@@ -972,7 +972,10 @@ fn exact_trailing_five_day_35m_from_1m_resolves_before_trimming_straddling_windo
         })
         .collect::<Vec<_>>();
     let resolved = tr_strategy::exact_trailing_five_day_35m_from_1m(&bars_1m)
-        .expect("completion-margin 1m slice must yield 2056 completed 35m bars");
-    assert_eq!(resolved.len(), 2056);
+        .expect("completion-margin 1m slice must yield the canonical five-day window");
+    assert_eq!(
+        resolved.len(),
+        tr_strategy::WARMUP_THIRTY_FIVE_MINUTE_BARS + tr_strategy::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS
+    );
     assert!(resolved.windows(2).all(|w| w[1].ts - w[0].ts == 35 * 60));
 }
