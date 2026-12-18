@@ -285,11 +285,13 @@ async function refresh() {
     t15Badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
     t15Badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
     const ingestion = s.candle_ingestion_progress || '';
+    const quality = s.research_data_quality || 'unknown';
+    const qualityLabel = quality === 'exact' ? 'EXACT DATA' : quality === 'degraded_incomplete_90pct_plus' ? 'DEGRADED DATA · PROMOTION BLOCKED' : quality === 'repair_only_below_90pct_or_gap' ? 'REPAIR ONLY' : quality.toUpperCase();
     const recovering = /backfill|repair|incomplete/i.test(ingestion) || /complete research snapshot/i.test(s.backtest_cycle_status || '');
     const liveStatus = recovering
       ? `PAPER PAUSED · ${ingestion || s.backtest_cycle_status || 'repairing candle snapshot'}`
       : s.status_message;
-    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus}`;
+    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus} · ${qualityLabel}`;
     document.getElementById('balance').textContent = `$${s.paper_balance.toFixed(2)}`;
     document.getElementById('tick-info').textContent = `tick ${s.tick_count}`;
 
@@ -408,6 +410,11 @@ fn is_dashboard_candidate(metrics: &serde_json::Value) -> bool {
     let trades = metrics
         .get("trade_count")
         .and_then(serde_json::Value::as_u64)
+        .or_else(|| {
+            metrics
+                .get("fill_count")
+                .and_then(serde_json::Value::as_u64)
+        })
         .unwrap_or(0);
     campaigns > 0 && trades > 0
 }
@@ -480,7 +487,11 @@ fn load_active_and_top_candidates(
                             let pf = m.get("profit_factor")?.as_f64()?;
                             let wr = m.get("win_rate_pct")?.as_f64()?;
                             let camp = m.get("campaign_count")?.as_u64()?;
-                            let trades = m.get("trade_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let trades = m
+                                .get("trade_count")
+                                .and_then(|v| v.as_u64())
+                                .or_else(|| m.get("fill_count").and_then(|v| v.as_u64()))
+                                .unwrap_or(0);
                             // Preserve weak evidence for diagnosis, but never
                             // put a no-op/zero-trade row in the Top Candidates
                             // API. Those rows remain available in the staged
@@ -926,6 +937,11 @@ mod tests {
         assert!(is_dashboard_candidate(&json!({
             "campaign_count": 2,
             "trade_count": 3
+        })));
+        assert!(is_dashboard_candidate(&json!({
+            "campaign_count": 1,
+            "fill_count": 1,
+            "weak_evidence": true
         })));
     }
 }

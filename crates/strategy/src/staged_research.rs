@@ -181,6 +181,8 @@ pub struct ResearchStageReport {
     #[serde(default)]
     pub candidates_generated: usize,
     pub candidates_evaluated: usize,
+    #[serde(skip)]
+    pub elapsed_ms: u128,
     /// Number of distinct serialized strategy specifications evaluated.
     #[serde(default)]
     pub unique_candidates: usize,
@@ -312,6 +314,7 @@ pub fn run_staged_research_with_seed_winner(
                 .map(|params| (params, vec![parent.candidate_id.clone()])),
         );
     }
+    let stage2_pool = bounded_stage_pool(stage2_pool, config.candidates_per_stage);
     let stage2 = evaluate_stage_with_parents(
         symbol,
         &window,
@@ -965,6 +968,7 @@ fn evaluate_stage_with_parents(
     select_finalists: bool,
     affinity: Option<&crate::jepa::RegimeStrategyAffinity>,
 ) -> Result<ResearchStageReport, String> {
+    let stage_started = std::time::Instant::now();
     // Staged research is intentionally background work.  On macOS this QoS
     // class lets the scheduler prefer efficiency cores and prevents a long
     // research test from competing with the interactive/paper-trading paths.
@@ -1069,6 +1073,13 @@ fn evaluate_stage_with_parents(
     } else {
         Vec::new()
     };
+    let elapsed_ms = stage_started.elapsed().as_millis();
+    tracing::info!(
+        stage = stage.label(),
+        candidates = evaluated.len(),
+        elapsed_ms,
+        "staged research stage complete"
+    );
     Ok(ResearchStageReport {
         stage_id,
         stage,
@@ -1079,6 +1090,7 @@ fn evaluate_stage_with_parents(
         candidates_requested: requested,
         candidates_generated: requested,
         candidates_evaluated: evaluated.len(),
+        elapsed_ms,
         unique_candidates: evaluated
             .iter()
             .map(|candidate| {
@@ -1095,6 +1107,15 @@ fn evaluate_stage_with_parents(
         bounds,
         candidates: evaluated,
     })
+}
+
+/// Keep every stage within its declared replay budget. Some stages fan out
+/// from finalists (for example, exit candidates per entry finalist); allowing
+/// that fan-out to bypass `candidates_per_stage` can make a research cycle
+/// unexpectedly unbounded.
+fn bounded_stage_pool<T>(mut candidates: Vec<T>, budget: usize) -> Vec<T> {
+    candidates.truncate(budget);
+    candidates
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -2029,6 +2050,14 @@ mod tests {
             commission: 0.00055,
             warmup_start: 256,
         }
+    }
+
+    #[test]
+    fn fanout_is_hard_bounded_to_stage_budget() {
+        let pool = bounded_stage_pool((0..1_024).collect::<Vec<_>>(), 128);
+        assert_eq!(pool.len(), 128);
+        assert_eq!(pool[0], 0);
+        assert_eq!(pool[127], 127);
     }
 
     #[test]

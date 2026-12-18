@@ -40,6 +40,11 @@ use std::time::Duration;
 use tr_core::{Bar, Timeframe};
 
 const RESEARCH_REFRESH_SECS: i64 = 86_400;
+// Synchronous staged replay is bounded by the per-stage candidate budget, but
+// it still needs more than the old 45-second watchdog on slower/thermally
+// constrained machines. This is a terminal wall-clock guard, not a strategy
+// or safety bypass; the worker remains quarantined if it exceeds it.
+const RESEARCH_WORKER_TIMEOUT_SECS: u64 = 180;
 
 fn research_refresh_due(last_attempted_ts: i64, now_ts: i64) -> bool {
     last_attempted_ts <= 0 || now_ts.saturating_sub(last_attempted_ts) >= RESEARCH_REFRESH_SECS
@@ -57,6 +62,10 @@ struct OptimizationRuntime {
     /// because synchronous research cannot be force-killed; its result must not
     /// overwrite the terminal failure or be treated as promotion evidence.
     timed_out: AtomicBool,
+    /// Monotonic ownership token for the current worker. Incrementing this
+    /// quarantines an old worker: it may unwind, but it can no longer publish
+    /// telemetry, evidence, or promotion state for a newer cycle.
+    generation: AtomicU64,
     completed: AtomicU64,
     /// Unix timestamp of the last completed cycle, shared with the worker clone.
     completed_at_ts: AtomicU64,
@@ -741,6 +750,7 @@ pub struct PaperTradingBot {
     pub fetch_status: String,
     pub active_universe_count: usize,
     pub candle_ingestion_progress: String,
+    pub research_data_quality: String,
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
@@ -795,6 +805,10 @@ impl PaperTradingBot {
     fn complete_research_source(bars: &[Bar]) -> bool {
         bars.len() >= tr_data::REQUIRED_ONE_MINUTE_BARS
             && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 60)
+    }
+
+    fn near_complete_research_source(bars: &[Bar]) -> bool {
+        tr_data::has_near_complete_contiguous_source(bars)
     }
 
     fn complete_research_source_at(bars: &[Bar], now_ts: i64) -> bool {
@@ -899,6 +913,7 @@ impl PaperTradingBot {
             fetch_status: "Idle".to_string(),
             active_universe_count: 0,
             candle_ingestion_progress: "Idle".to_string(),
+            research_data_quality: "unknown".to_string(),
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
@@ -3948,7 +3963,22 @@ impl PaperTradingBot {
                 .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
                 .unwrap_or_default();
         let source_complete_before = Self::complete_research_source_at(&cached_before, now_ts);
+        if source_complete_before {
+            self.research_data_quality = "exact".to_string();
+        }
         if !source_complete_before {
+            if Self::near_complete_research_source(&cached_before) {
+                self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                self.candle_ingestion_progress = format!(
+                    "Degraded research source {}/{} contiguous 1m bars; repair continues",
+                    cached_before.len(),
+                    tr_data::REQUIRED_ONE_MINUTE_BARS
+                );
+                // Paper execution may continue on validated contiguous data;
+                // exact staged research/promotion remains blocked until repair.
+                return Ok(());
+            }
+            self.research_data_quality = "repair_only_below_90pct_or_gap".to_string();
             self.candle_ingestion_progress = format!(
                 "Backfilling {}/{} ({}, {}/{})",
                 idx + 1,
@@ -4197,6 +4227,23 @@ impl PaperTradingBot {
                     self.staged_research.fail(error.to_string());
                     self.backtest_cycle_status = format!("Pending staged BTC research: {error}");
                     bail!("BTC staged research cycle pending: {error}");
+                }
+                if Self::near_complete_research_source(&bars_1m) {
+                    // Degraded mode is intentionally exploratory only.  Use
+                    // the available validated contiguous tail to exercise the
+                    // search machinery, but discard its result: no candidate,
+                    // evidence record, or promotion may cross the exact
+                    // five-day source boundary.
+                    self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                    self.backtest_cycle_status = format!(
+                        "Exploratory research on degraded data ({}/{} bars); promotion blocked",
+                        bars_1m.len(),
+                        tr_data::REQUIRED_ONE_MINUTE_BARS
+                    );
+                    let _ =
+                        self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 2_000 });
+                    self.top_six_candidates.clear();
+                    continue;
                 }
                 match self.run_staged_optimization_for_symbol(sym, &bars_1m) {
                     Ok(staged_result) => {
@@ -4512,6 +4559,9 @@ impl PaperTradingBot {
             self.research_trigger_reason = "skipped: research worker already inflight".into();
             return;
         }
+        // A timed-out synchronous worker cannot be force-killed safely. Keep
+        // the scheduler closed to a second worker until the old thread has
+        // unwound, so research cycles never overlap.
         if self
             .optimization_runtime
             .worker_active
@@ -4560,6 +4610,7 @@ impl PaperTradingBot {
             research_bot.pending_full_universe_test = true;
         }
         let runtime = Arc::clone(&self.optimization_runtime);
+        let generation = runtime.generation.fetch_add(1, Ordering::AcqRel) + 1;
         runtime.worker_active.store(true, Ordering::Release);
         runtime
             .attempted_at_ts
@@ -4585,23 +4636,35 @@ impl PaperTradingBot {
         // independent and protected by the existing safety gates.
         let watchdog_runtime = Arc::clone(&runtime);
         let watchdog_attempted_ts = now_ts;
+        let watchdog_generation = generation;
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(45));
+            std::thread::sleep(Duration::from_secs(RESEARCH_WORKER_TIMEOUT_SECS));
             if watchdog_runtime.inflight.load(Ordering::Acquire)
                 && watchdog_runtime.attempted_at_ts.load(Ordering::Acquire)
                     == watchdog_attempted_ts as u64
+                && watchdog_runtime.generation.load(Ordering::Acquire) == watchdog_generation
             {
                 watchdog_runtime.timed_out.store(true, Ordering::Release);
                 watchdog_runtime.inflight.store(false, Ordering::Release);
+                watchdog_runtime
+                    .worker_active
+                    .store(false, Ordering::Release);
+                // Advance ownership before releasing the scheduler. Any late
+                // result from the old thread is now quarantined.
+                watchdog_runtime.generation.fetch_add(1, Ordering::AcqRel);
                 watchdog_runtime.retry_after_ts.store(
                     (chrono::Utc::now().timestamp() + 60) as u64,
                     Ordering::Release,
                 );
                 if let Ok(mut status) = watchdog_runtime.status.lock() {
-                    *status = "Research failed: research worker timed out after 45 seconds".into();
+                    *status = format!(
+                        "Research failed: research worker timed out after {RESEARCH_WORKER_TIMEOUT_SECS} seconds"
+                    );
                 }
                 if let Ok(mut staged) = watchdog_runtime.staged_research.lock() {
-                    staged.fail("research worker timed out after 45 seconds");
+                    staged.fail(format!(
+                        "research worker timed out after {RESEARCH_WORKER_TIMEOUT_SECS} seconds"
+                    ));
                 }
             }
         });
@@ -4626,7 +4689,7 @@ impl PaperTradingBot {
                     };
                     let cycle_succeeded = match rt.block_on(async {
                         tokio::time::timeout(
-                            Duration::from_secs(45),
+                            Duration::from_secs(RESEARCH_WORKER_TIMEOUT_SECS),
                             research_bot.run_backtest_scheduler(force),
                         )
                         .await
@@ -4638,30 +4701,39 @@ impl PaperTradingBot {
                             false
                         }
                         Err(_) => {
-                            let error = "research worker timed out after 45 seconds".to_string();
+                            let error = format!(
+                                "research worker timed out after {RESEARCH_WORKER_TIMEOUT_SECS} seconds"
+                            );
                             tracing::warn!("{error}");
                             research_bot.record_research_failure(error);
                             false
                         }
                     };
-                    if let Ok(mut staged) = runtime.staged_research.lock() {
-                        *staged = research_bot.staged_research.clone();
-                    }
-                    if cycle_succeeded {
-                        runtime
-                            .completed_at_ts
-                            .store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
-                        runtime.retry_after_ts.store(0, Ordering::Release);
-                        runtime.completed.fetch_add(1, Ordering::AcqRel);
-                    } else {
-                        const RESEARCH_FAILURE_RETRY_SECS: i64 = 60;
-                        runtime.retry_after_ts.store(
-                            (chrono::Utc::now().timestamp() + RESEARCH_FAILURE_RETRY_SECS) as u64,
-                            Ordering::Release,
-                        );
-                    }
-                    if let Ok(mut status) = runtime.status.lock() {
-                        *status = research_bot.backtest_cycle_status.clone();
+                    // A timed-out/replaced worker is quarantined. It must not
+                    // overwrite telemetry or retry state belonging to the
+                    // fresh cycle that owns the runtime now.
+                    if runtime.generation.load(Ordering::Acquire) == generation {
+                        if let Ok(mut staged) = runtime.staged_research.lock() {
+                            *staged = research_bot.staged_research.clone();
+                        }
+                        if cycle_succeeded {
+                            runtime.completed_at_ts.store(
+                                chrono::Utc::now().timestamp() as u64,
+                                Ordering::Release,
+                            );
+                            runtime.retry_after_ts.store(0, Ordering::Release);
+                            runtime.completed.fetch_add(1, Ordering::AcqRel);
+                        } else {
+                            const RESEARCH_FAILURE_RETRY_SECS: i64 = 60;
+                            runtime.retry_after_ts.store(
+                                (chrono::Utc::now().timestamp() + RESEARCH_FAILURE_RETRY_SECS)
+                                    as u64,
+                                Ordering::Release,
+                            );
+                        }
+                        if let Ok(mut status) = runtime.status.lock() {
+                            *status = research_bot.backtest_cycle_status.clone();
+                        }
                     }
                 }));
                 if worker_result.is_err() {
@@ -4679,6 +4751,8 @@ impl PaperTradingBot {
                 // not blocked by stale lifecycle state.
                 let worker_is_current =
                     runtime.attempted_at_ts.load(Ordering::Acquire) == now_ts as u64;
+                let worker_is_current = worker_is_current
+                    && runtime.generation.load(Ordering::Acquire) == generation;
                 if worker_is_current
                     && !runtime.timed_out.load(Ordering::Acquire)
                     && let Ok(mut staged) = runtime.staged_research.lock()
@@ -4701,13 +4775,21 @@ impl PaperTradingBot {
                     let terminal = research_bot
                         .last_research_error
                         .clone()
-                        .unwrap_or_else(|| "research worker failed".into());
+                        .or_else(|| {
+                            let status = research_bot.backtest_cycle_status.clone();
+                            (!status.is_empty()).then_some(status)
+                        })
+                        .unwrap_or_else(|| "research worker failed without a diagnostic".into());
                     if worker_result.is_err()
                         || terminal.to_ascii_lowercase().contains("failed")
                         || terminal.to_ascii_lowercase().contains("timed out")
                         || terminal.to_ascii_lowercase().contains("panicked")
                     {
-                        *status = format!("Research failed: {terminal}");
+                        *status = if terminal.starts_with("Research") {
+                            terminal
+                        } else {
+                            format!("Research failed: {terminal}")
+                        };
                     }
                 }
                 // Always reset inflight, even if the body panicked.
@@ -6185,6 +6267,32 @@ mod tests {
     }
 
     #[test]
+    fn exactly_ninety_percent_allows_degraded_execution_but_not_exact_research() {
+        let bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS)
+            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+        assert!(tr_data::has_near_complete_contiguous_source(&bars));
+        assert!(!PaperTradingBot::complete_research_source(&bars));
+    }
+
+    #[test]
+    fn below_ninety_percent_remains_repair_only() {
+        let bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS.saturating_sub(1))
+            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+        assert!(!tr_data::has_near_complete_contiguous_source(&bars));
+    }
+
+    #[test]
+    fn near_complete_count_with_internal_gap_remains_repair_only() {
+        let mut bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS)
+            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+        bars[3_001].ts += 60;
+        assert!(!tr_data::has_near_complete_contiguous_source(&bars));
+    }
+
+    #[test]
     fn remediation_executor_schedules_real_paper_research_and_persists_diagnostic() {
         let root = std::env::temp_dir().join(format!(
             "paper_remediation_integration_{}",
@@ -6469,7 +6577,7 @@ mod tests {
         while bot.optimization_runtime.inflight.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(root);
     }
 
     #[test]
@@ -6492,7 +6600,7 @@ mod tests {
         bot.optimization_runtime
             .inflight
             .store(false, Ordering::Release);
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(root);
     }
 
     #[test]

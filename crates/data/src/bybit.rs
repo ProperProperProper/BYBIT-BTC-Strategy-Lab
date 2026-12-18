@@ -69,6 +69,17 @@ pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
 // the trailing partial bucket.
 pub const WARMUP_ONE_MINUTE_BARS: usize = 256 * 35;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
+/// Near-complete data may support paper execution and exploratory analysis,
+/// but it is never sufficient for promotion.
+pub const NEAR_COMPLETE_MIN_PERCENT: usize = 90;
+pub const NEAR_COMPLETE_MIN_BARS: usize =
+    (REQUIRED_ONE_MINUTE_BARS * NEAR_COMPLETE_MIN_PERCENT).div_ceil(100);
+
+pub fn has_near_complete_contiguous_source(bars: &[Bar]) -> bool {
+    bars.len() >= NEAR_COMPLETE_MIN_BARS
+        && bars.len() < REQUIRED_ONE_MINUTE_BARS
+        && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 60)
+}
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
 /// future change cannot accidentally request an oversized page.
