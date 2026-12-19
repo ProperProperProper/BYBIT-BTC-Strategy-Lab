@@ -61,13 +61,13 @@ pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
 /// Hard research window: the most recent five days of real Bybit BTCUSDT data.
 pub const TESTING_WINDOW_SECONDS: i64 = 5 * 24 * 3_600;
-pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 12;
 /// Real preceding candles retained only to warm indicators/TECHNICAL before the
 /// scored five-day window. Warmup candles are never counted as test results.
 // Retain 256 warm-up 35m buckets plus exactly five calendar days of 1m data.
 // Aggregation therefore scores only complete 35m buckets and never fabricates
 // the trailing partial bucket.
-pub const WARMUP_ONE_MINUTE_BARS: usize = 256 * 35;
+pub const WARMUP_ONE_MINUTE_BARS: usize = 256 * 7;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 /// Near-complete data may support paper execution and exploratory analysis,
 /// but it is never sufficient for promotion.
@@ -78,7 +78,7 @@ pub const NEAR_COMPLETE_MIN_BARS: usize =
 pub fn has_near_complete_contiguous_source(bars: &[Bar]) -> bool {
     bars.len() >= NEAR_COMPLETE_MIN_BARS
         && bars.len() < REQUIRED_ONE_MINUTE_BARS
-        && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 60)
+        && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 300)
 }
 
 /// Allows exactly one missing 1m candle for live paper continuity. The gap is
@@ -90,12 +90,12 @@ pub fn has_near_complete_single_gap_source(bars: &[Bar]) -> bool {
     }
     let gaps = bars
         .windows(2)
-        .filter(|pair| pair[1].ts - pair[0].ts == 120)
+        .filter(|pair| pair[1].ts - pair[0].ts == 600)
         .count();
     gaps == 1
         && bars
             .windows(2)
-            .all(|pair| pair[1].ts - pair[0].ts == 60 || pair[1].ts - pair[0].ts == 120)
+            .all(|pair| pair[1].ts - pair[0].ts == 300 || pair[1].ts - pair[0].ts == 600)
 }
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
@@ -134,8 +134,8 @@ pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
 fn ensure_contiguous_1m(bars: &[Bar]) -> Result<()> {
     for pair in bars.windows(2) {
         ensure!(
-            pair[1].ts - pair[0].ts == 60,
-            "Bybit 1m candle gap: {} to {}",
+            pair[1].ts - pair[0].ts == 300,
+            "Bybit 5m candle gap: {} to {}",
             pair[0].ts,
             pair[1].ts
         );
@@ -1220,7 +1220,7 @@ impl BybitClient {
             .query(&[
                 ("category", BYBIT_CATEGORY),
                 ("symbol", BYBIT_SYMBOL),
-                ("interval", "1"),
+                ("interval", "5"),
                 ("start", &start_ms.to_string()),
                 ("end", &end_ms.to_string()),
                 ("limit", &limit.to_string()),
@@ -1277,7 +1277,7 @@ impl BybitClient {
             let close = values[4].parse::<f64>().context("invalid close")?;
             let volume = values[5].parse::<f64>().context("invalid volume")?;
             ensure!(ts_ms > 0, "invalid Bybit kline timestamp");
-            ensure!(ts_ms % 60_000 == 0, "unaligned Bybit 1m kline timestamp");
+            ensure!(ts_ms % 300_000 == 0, "unaligned Bybit 5m kline timestamp");
             ensure!(
                 [open, high, low, close, volume]
                     .iter()
@@ -1323,13 +1323,13 @@ impl BybitClient {
         // Leave a boundary margin so the 35m aggregation cannot lose the
         // oldest or newest partial bucket and leave the JEPA window short.
         let requested = requested.saturating_add(800).clamp(1, 100_000);
-        let start = end - requested as i64 * 60;
+        let start = end - requested as i64 * 300;
         let mut cursor = start;
         let mut all: Vec<Bar> = Vec::with_capacity(requested);
         while cursor < end {
-            let remaining = ((end - cursor) / 60 + 1).max(1) as usize;
+            let remaining = ((end - cursor) / 300 + 1).max(1) as usize;
             let page_limit = remaining.min(BYBIT_KLINE_MAX_LIMIT);
-            let page_end = (cursor + page_limit as i64 * 60 - 60).min(end);
+            let page_end = (cursor + page_limit as i64 * 300 - 300).min(end);
             let mut page = None;
             let mut last_err = None;
             for attempt in 0..3 {
@@ -1372,7 +1372,7 @@ impl BybitClient {
             let previous_cursor = cursor;
             let page_first = page.first().map(|b| b.ts).unwrap_or(previous_cursor);
             let page_last = page.last().map(|b| b.ts).unwrap_or(previous_cursor);
-            if page_last < previous_cursor || page_last + 60 <= previous_cursor {
+            if page_last < previous_cursor || page_last + 300 <= previous_cursor {
                 bail!(
                     "Bybit kline page made no forward progress: cursor={previous_cursor}, first={page_first}, last={page_last}"
                 );
@@ -1386,14 +1386,14 @@ impl BybitClient {
                 self.kline_telemetry.write().await.duplicate_bars += duplicates as u64;
                 self.kline_telemetry.write().await.overlapping_bars += duplicates as u64;
             }
-            cursor = page_last + 60;
+            cursor = page_last + 300;
             all.extend(page);
         }
         all.sort_by_key(|b| b.ts);
         all.dedup_by_key(|b| b.ts);
         // Bybit may include the current, still-forming 1m bucket. Do not let
         // a partial source bar reach the 35m resampler or the research cache.
-        all.retain(|b| b.ts >= start && b.ts + 60 <= end);
+        all.retain(|b| b.ts >= start && b.ts + 300 <= end);
         ensure_contiguous_1m(&all)?;
         let latest_ts = all
             .last()
@@ -1879,7 +1879,7 @@ fn persist_ws_event(cache: &mut BarCache, event: &BybitWsEvent) -> Result<()> {
         BybitWsEvent::Kline { bar, confirm } => {
             if *confirm {
                 cache
-                    .store_bybit_btc_1m(&[*bar])
+                    .store_bybit_btc_5m(&[*bar])
                     .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
                     .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload))
             } else {

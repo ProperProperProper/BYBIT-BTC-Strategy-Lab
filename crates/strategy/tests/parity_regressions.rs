@@ -963,12 +963,19 @@ fn execution_ledger_uses_exit_time_for_exits_and_excludes_entry_from_campaign_to
 
 #[test]
 fn exact_trailing_five_day_35m_from_1m_resolves_before_trimming_straddling_window() {
-    let start_ts = 1_796_000_000_i64 - (1_796_000_000_i64 % 2100) + 600;
+    let start_ts = 1_796_000_000_i64 - (1_796_000_000_i64 % 2100) + 300;
     let count = tr_strategy::SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN;
     let bars_1m = (0..count)
         .map(|i| {
             let px = 100.0 + i as f64 * 0.001;
-            Bar::new(start_ts + (i as i64) * 60, px, px + 0.5, px - 0.5, px, 10.0)
+            Bar::new(
+                start_ts + (i as i64) * 300,
+                px,
+                px + 0.5,
+                px - 0.5,
+                px,
+                10.0,
+            )
         })
         .collect::<Vec<_>>();
     let resolved = tr_strategy::exact_trailing_five_day_35m_from_1m(&bars_1m)

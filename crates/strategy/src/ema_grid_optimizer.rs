@@ -240,10 +240,17 @@ pub fn exact_trailing_five_day_35m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, 
             bars_1m.len()
         ));
     }
-    // Resolve completed 35m candles across the supplied 1m slice before
+    if bars_1m
+        .windows(2)
+        .any(|pair| pair[1].ts - pair[0].ts != 300)
+        || bars_1m.iter().any(|bar| bar.ts % 300 != 0)
+    {
+        return Err("research source must be contiguous, aligned 5m candles".into());
+    }
+    // Resolve completed 35m candles across the supplied 5m slice before
     // trimming to the trailing 2,056 completed 35m candles so a leading partial
     // bucket or trailing forming bucket does not shrink the window to 2,055.
-    let completed_35m = crate::optimizer::resolve_interval_bars(bars_1m, None, 35);
+    let completed_35m = crate::optimizer::aggregate_bars(bars_1m, 35);
     let required = crate::canonical::WARMUP_THIRTY_FIVE_MINUTE_BARS
         + crate::canonical::CAMPAIGN_THIRTY_FIVE_MINUTE_BARS;
     if completed_35m.len() < required {

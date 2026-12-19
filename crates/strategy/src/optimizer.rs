@@ -173,7 +173,7 @@ pub fn strategy_timeframe(interval: usize) -> Timeframe {
         .iter()
         .copied()
         .find(|tf| tf.minutes() as usize == normalized)
-        .unwrap_or(Timeframe::M1)
+        .unwrap_or(Timeframe::M5)
 }
 
 /// Merges two OHLCV bar series chronologically by timestamp, letting `overlay` overwrite matching bars.

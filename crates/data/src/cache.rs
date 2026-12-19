@@ -18,14 +18,14 @@ pub struct FundingEvent {
     pub rate: f64,
 }
 
-/// The only market-data cache accepted by the Bybit BTC bot: real BTCUSDT linear 1m bars
-/// within the rolling five-day testing window plus real indicator warmup. The database is authoritative; callers should not
+/// The only market-data cache accepted by the Bybit BTC bot: real BTCUSDT linear 5m source
+/// bars and derived 35m strategy bars. The database is authoritative; callers should not
 /// make a strategy decision until this succeeds.
 #[cfg(not(target_arch = "wasm32"))]
 impl BarCache {
     fn validate_btc_bar(tf: Timeframe, bar: &Bar) -> Result<()> {
-        if !matches!(tf, Timeframe::M1 | Timeframe::M35) {
-            anyhow::bail!("BTCUSDT cache only accepts canonical 1m source or 35m strategy bars");
+        if !matches!(tf, Timeframe::M5 | Timeframe::M35) {
+            anyhow::bail!("BTCUSDT cache only accepts canonical 5m source or 35m strategy bars");
         }
         if bar.ts <= 0 || bar.ts % tf.seconds() != 0 {
             anyhow::bail!("invalid BTCUSDT {tf} bar alignment at {}", bar.ts);
@@ -51,32 +51,42 @@ impl BarCache {
         Ok(())
     }
 
-    pub fn store_bybit_btc_1m(&mut self, bars: &[Bar]) -> Result<()> {
+    pub fn purge_legacy_btc_1m_rows(&mut self) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m'",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn store_bybit_btc_5m(&mut self, bars: &[Bar]) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
         let cutoff =
             now - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60;
         let valid: Vec<Bar> = bars
             .iter()
             .copied()
-            .filter(|b| b.ts >= cutoff && b.ts + 60 <= now && b.ts % 60 == 0)
+            .filter(|b| b.ts >= cutoff && b.ts + 300 <= now && b.ts % 300 == 0)
             .collect();
         if valid.len() != bars.len() {
             tracing::warn!(
                 received = bars.len(),
                 accepted = valid.len(),
-                "discarded Bybit bars outside the five-day BTCUSDT testing window plus warmup"
+                "discarded Bybit 5m bars outside the five-day BTCUSDT testing window plus warmup"
             );
         }
         // Insert and prune in one transaction so a failed refresh cannot leave
         // an unbounded old tail or a partially updated research snapshot.
         for bar in &valid {
-            Self::validate_btc_bar(Timeframe::M1, bar)?;
+            Self::validate_btc_bar(Timeframe::M5, bar)?;
         }
         let tx = self.conn.transaction()?;
         {
             let mut statement = tx.prepare_cached(
                 "INSERT INTO bars (symbol, tf, ts, o, h, l, c, v)
-                 VALUES ('BTCUSDT', '1m', ?1, ?2, ?3, ?4, ?5, ?6)
+                 VALUES ('BTCUSDT', '5m', ?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (symbol, tf, ts) DO UPDATE SET
                    o = excluded.o, h = excluded.h, l = excluded.l,
                    c = excluded.c, v = excluded.v",
@@ -88,8 +98,12 @@ impl BarCache {
             }
         }
         tx.execute(
-            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m' AND ts < ?1",
+            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '5m' AND ts < ?1",
             params![cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m'",
+            [],
         )?;
         tx.commit()?;
         Ok(())
@@ -166,14 +180,22 @@ impl BarCache {
                 payload TEXT NOT NULL, PRIMARY KEY (symbol, kind, ts)
             ) WITHOUT ROWID;",
         )?;
-        // BTCUSDT production has one source interval (1m) and one derived
-        // strategy interval (35m). Older builds persisted exploratory 4m/7m
+        // BTCUSDT production has one source interval (5m) and one derived
+        // strategy interval (35m). Older builds persisted exploratory 1m/4m/7m
         // rows into this shared cache; leaving them around allows a stale
         // generic cache read to resurrect a non-production series.
         conn.execute(
-            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf NOT IN ('1m', '35m')",
+            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf NOT IN ('5m', '35m')",
             [],
         )?;
+        // Transactionally purge the old canonical source on every open. This
+        // covers both research bars.sqlite3 and paper_bars.sqlite3 at startup.
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m'",
+            [],
+        )?;
+        tx.commit()?;
         Ok(Self { conn })
     }
 
@@ -240,11 +262,11 @@ impl BarCache {
         if !symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {
             anyhow::bail!("only BTCUSDT market data may be persisted");
         }
-        if !matches!(tf, Timeframe::M1 | Timeframe::M35) {
-            anyhow::bail!("BTCUSDT cache only accepts canonical 1m source or 35m strategy bars");
+        if !matches!(tf, Timeframe::M5 | Timeframe::M35) {
+            anyhow::bail!("BTCUSDT cache only accepts canonical 5m source or 35m strategy bars");
         }
-        if tf == Timeframe::M1 && bars.iter().any(|bar| bar.ts % Timeframe::M1.seconds() != 0) {
-            anyhow::bail!("rejecting unaligned BTCUSDT 1m bar");
+        if tf == Timeframe::M5 && bars.iter().any(|bar| bar.ts % Timeframe::M5.seconds() != 0) {
+            anyhow::bail!("rejecting unaligned BTCUSDT 5m bar");
         }
         if tf == Timeframe::M35
             && bars
@@ -269,7 +291,7 @@ impl BarCache {
                 "INSERT INTO bars (symbol, tf, ts, o, h, l, c, v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (symbol, tf, ts) DO UPDATE SET o = excluded.o, h = excluded.h, l = excluded.l,
                    c = excluded.c, v = excluded.v
-                 WHERE bars.ts >= (strftime('%s', 'now') - 120) OR excluded.tf != '1m'",
+                 WHERE bars.ts >= (strftime('%s', 'now') - 600) OR excluded.tf != '5m'",
             )?;
             for b in bars {
                 st.execute(params![
@@ -327,9 +349,9 @@ impl BarCache {
     /// The most recent `limit` cached bars, ascending.
     pub fn load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Bar>> {
         if symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL)
-            && !matches!(tf, Timeframe::M1 | Timeframe::M35)
+            && !matches!(tf, Timeframe::M5 | Timeframe::M35)
         {
-            anyhow::bail!("BTCUSDT cache only accepts canonical 1m source or 35m strategy bars");
+            anyhow::bail!("BTCUSDT cache only accepts canonical 5m source or 35m strategy bars");
         }
         let mut st = self.conn.prepare_cached(
             "SELECT ts, o, h, l, c, v FROM bars WHERE symbol = ?1 AND tf = ?2 ORDER BY ts DESC LIMIT ?3",
@@ -414,24 +436,24 @@ mod universe_tests {
     #[test]
     fn latest_bar_ts_returns_max_ts_without_duplicates() {
         let mut cache = BarCache::open_in_memory().unwrap();
-        let b1 = Bar::new(1_700_000_040, 100.0, 101.0, 99.0, 100.5, 10.0);
-        let b2 = Bar::new(1_700_000_100, 100.5, 102.0, 100.0, 101.5, 12.0);
-        cache.store("BTCUSDT", Timeframe::M1, &[b1, b2]).unwrap();
+        let b1 = Bar::new(1_700_000_100, 100.0, 101.0, 99.0, 100.5, 10.0);
+        let b2 = Bar::new(1_700_000_400, 100.5, 102.0, 100.0, 101.5, 12.0);
+        cache.store("BTCUSDT", Timeframe::M5, &[b1, b2]).unwrap();
         // Upserting the same timestamp updates in-place with zero duplicates.
-        let b2_upd = Bar::new(1_700_000_100, 100.5, 102.5, 100.0, 102.0, 15.0);
-        cache.store("BTCUSDT", Timeframe::M1, &[b2_upd]).unwrap();
+        let b2_upd = Bar::new(1_700_000_400, 100.5, 102.5, 100.0, 102.0, 15.0);
+        cache.store("BTCUSDT", Timeframe::M5, &[b2_upd]).unwrap();
         assert_eq!(
-            cache.latest_bar_ts("BTCUSDT", Timeframe::M1),
-            Some(1_700_000_100)
+            cache.latest_bar_ts("BTCUSDT", Timeframe::M5),
+            Some(1_700_000_400)
         );
-        assert_eq!(cache.load("BTCUSDT", Timeframe::M1, 10).unwrap().len(), 2);
+        assert_eq!(cache.load("BTCUSDT", Timeframe::M5, 10).unwrap().len(), 2);
     }
 
     #[test]
-    fn rejects_unaligned_one_minute_btc_bars() {
+    fn rejects_unaligned_five_minute_btc_bars() {
         let mut cache = BarCache::open_in_memory().unwrap();
         let bar = Bar::new(1_700_000_001, 100.0, 101.0, 99.0, 100.5, 10.0);
-        let error = cache.store("BTCUSDT", Timeframe::M1, &[bar]).unwrap_err();
+        let error = cache.store("BTCUSDT", Timeframe::M5, &[bar]).unwrap_err();
         assert!(error.to_string().contains("unaligned"));
     }
 
@@ -484,7 +506,7 @@ mod universe_tests {
     fn invalid_bar_is_rejected_before_persistence() {
         let mut cache = BarCache::open_in_memory().unwrap();
         let invalid = Bar::new(1_700_000_000, 100.0, 99.0, 98.0, 100.0, 1.0);
-        assert!(cache.store("BTCUSDT", Timeframe::M1, &[invalid]).is_err());
+        assert!(cache.store("BTCUSDT", Timeframe::M5, &[invalid]).is_err());
         assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M1), 0);
     }
 
@@ -497,9 +519,9 @@ mod universe_tests {
         ));
         {
             let mut cache = BarCache::open(&path).unwrap();
-            let bar_ts = (chrono::Utc::now().timestamp() - 3_600).div_euclid(60) * 60;
+            let bar_ts = (chrono::Utc::now().timestamp() - 3_600).div_euclid(300) * 300;
             let bar = Bar::new(bar_ts, 100.0, 101.0, 99.0, 100.5, 1.0);
-            cache.store("BTCUSDT", Timeframe::M1, &[bar]).unwrap();
+            cache.store("BTCUSDT", Timeframe::M5, &[bar]).unwrap();
             cache
                 .conn
                 .execute(
@@ -516,14 +538,14 @@ mod universe_tests {
                 .unwrap();
         }
         let cache = BarCache::open(&path).unwrap();
-        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M1), 1);
+        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M5), 1);
         assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M4), 0);
         assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M7), 0);
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn bybit_one_minute_store_atomically_prunes_old_source_bars() {
+    fn bybit_five_minute_store_atomically_prunes_old_source_bars() {
         let mut cache = BarCache::open_in_memory().unwrap();
         let now = chrono::Utc::now().timestamp();
         let old_ts =
@@ -537,13 +559,14 @@ mod universe_tests {
                 params![old_ts],
             )
             .unwrap();
-        let current_ts = (now - 120).div_euclid(60) * 60;
+        let current_ts = (now - 600).div_euclid(300) * 300;
         cache
-            .store_bybit_btc_1m(&[Bar::new(current_ts, 100.0, 101.0, 99.0, 100.0, 1.0)])
+            .store_bybit_btc_5m(&[Bar::new(current_ts, 100.0, 101.0, 99.0, 100.0, 1.0)])
             .unwrap();
-        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M1), 1);
+        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M1), 0);
+        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M5), 1);
         assert_eq!(
-            cache.earliest_bar_ts("BTCUSDT", Timeframe::M1),
+            cache.earliest_bar_ts("BTCUSDT", Timeframe::M5),
             Some(current_ts)
         );
     }
@@ -578,9 +601,9 @@ mod universe_tests {
     fn store_rejects_incomplete_one_minute_bar() {
         let mut cache = BarCache::open_in_memory().unwrap();
         let now = chrono::Utc::now().timestamp();
-        let current_minute = now - now.rem_euclid(Timeframe::M1.seconds());
+        let current_minute = now - now.rem_euclid(Timeframe::M5.seconds());
         let current = Bar::new(current_minute, 1.0, 1.0, 1.0, 1.0, 1.0);
-        assert!(cache.store("BTCUSDT", Timeframe::M1, &[current]).is_err());
+        assert!(cache.store("BTCUSDT", Timeframe::M5, &[current]).is_err());
     }
 
     #[test]
@@ -599,12 +622,12 @@ mod universe_tests {
     #[test]
     fn btc_load_rejects_corrupt_rows_inserted_outside_api() {
         let cache = BarCache::open_in_memory().unwrap();
-        let ts = (chrono::Utc::now().timestamp() - 600).div_euclid(60) * 60;
+        let ts = (chrono::Utc::now().timestamp() - 600).div_euclid(300) * 300;
         cache
             .conn
-            .execute("INSERT INTO bars(symbol,tf,ts,o,h,l,c,v) VALUES ('BTCUSDT','1m',?1,100,99,98,100,1)", params![ts])
+            .execute("INSERT INTO bars(symbol,tf,ts,o,h,l,c,v) VALUES ('BTCUSDT','5m',?1,100,99,98,100,1)", params![ts])
             .unwrap();
-        let error = cache.load("BTCUSDT", Timeframe::M1, 10).unwrap_err();
+        let error = cache.load("BTCUSDT", Timeframe::M5, 10).unwrap_err();
         assert!(error.to_string().contains("invalid BTCUSDT OHLCV"));
     }
 }
@@ -616,20 +639,20 @@ mod tests {
     #[test]
     fn store_and_load_recent() {
         let mut c = BarCache::open_in_memory().unwrap();
-        let now_minute = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let now_minute = chrono::Utc::now().timestamp().div_euclid(300) * 300;
         let bars: Vec<Bar> = (0..50)
-            .map(|i| Bar::new(now_minute - (50 - i) * 60, 1.0, 2.0, 0.5, 1.5, 10.0))
+            .map(|i| Bar::new(now_minute - (50 - i) * 300, 1.0, 2.0, 0.5, 1.5, 10.0))
             .collect();
-        c.store("BTCUSDT", Timeframe::M1, &bars).unwrap();
+        c.store("BTCUSDT", Timeframe::M5, &bars).unwrap();
         c.store(
             "BTCUSDT",
-            Timeframe::M1,
-            &[Bar::new(now_minute - 60, 1.0, 3.0, 0.5, 2.5, 11.0)],
+            Timeframe::M5,
+            &[Bar::new(now_minute - 300, 1.0, 3.0, 0.5, 2.5, 11.0)],
         )
         .unwrap();
-        let got = c.load("BTCUSDT", Timeframe::M1, 10).unwrap();
+        let got = c.load("BTCUSDT", Timeframe::M5, 10).unwrap();
         assert_eq!(got.len(), 10);
-        assert_eq!(got[0].ts, now_minute - 10 * 60);
+        assert_eq!(got[0].ts, now_minute - 10 * 300);
         assert_eq!(got[9].close, 2.5);
         assert!(c.load("BTCUSDT", Timeframe::M35, 10).is_ok());
     }

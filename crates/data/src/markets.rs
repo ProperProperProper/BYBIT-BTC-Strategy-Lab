@@ -71,7 +71,7 @@ impl Markets {
         {
             // Use the BTC-specific writer so every ingestion path applies the
             // rolling retention window and rejects future/non-minute rows.
-            let _ = cache.store_bybit_btc_1m(bars);
+            let _ = cache.store_bybit_btc_5m(bars);
         }
     }
 
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn btc_provider_rejects_legacy_timeframe_requests_by_normalizing_them() {
-        for requested in [Timeframe::M1, Timeframe::M4, Timeframe::M7, Timeframe::M35] {
+        for requested in [Timeframe::M5, Timeframe::M4, Timeframe::M7, Timeframe::M35] {
             assert_eq!(btc_timeframe(requested), Timeframe::M35);
         }
     }

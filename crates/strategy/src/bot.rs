@@ -878,21 +878,24 @@ impl PaperTradingBot {
     fn next_candle_repair_range(bars: &[Bar]) -> Option<(i64, i64)> {
         let mut ordered = bars.to_vec();
         ordered.sort_by_key(|bar| bar.ts);
-        if let Some(pair) = ordered.windows(2).find(|pair| pair[1].ts - pair[0].ts > 60) {
+        if let Some(pair) = ordered
+            .windows(2)
+            .find(|pair| pair[1].ts - pair[0].ts > 300)
+        {
             return Some((
-                pair[0].ts + 60,
-                (pair[1].ts - 60).min(pair[0].ts + 999 * 60),
+                pair[0].ts + 300,
+                (pair[1].ts - 300).min(pair[0].ts + 999 * 300),
             ));
         }
         ordered.first().map(|bar| {
-            let start = bar.ts - 1_000 * 60;
-            (start, bar.ts - 60)
+            let start = bar.ts - 1_000 * 300;
+            (start, bar.ts - 300)
         })
     }
 
     fn complete_research_source(bars: &[Bar]) -> bool {
         bars.len() >= tr_data::REQUIRED_ONE_MINUTE_BARS
-            && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 60)
+            && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 300)
     }
 
     fn near_complete_research_source(bars: &[Bar]) -> bool {
@@ -904,7 +907,7 @@ impl PaperTradingBot {
         bars.windows(2)
             .enumerate()
             .rev()
-            .find(|(_, pair)| pair[1].ts - pair[0].ts != 60)
+            .find(|(_, pair)| pair[1].ts - pair[0].ts != 300)
             .map_or(bars, |(index, _)| &bars[index + 1..])
     }
 
@@ -912,17 +915,17 @@ impl PaperTradingBot {
         if !Self::complete_research_source(bars) {
             return false;
         }
-        let completed_cutoff = now_ts.div_euclid(60) * 60;
-        let expected_last = completed_cutoff - 60;
+        let completed_cutoff = now_ts.div_euclid(300) * 300;
+        let expected_last = completed_cutoff - 300;
         let expected_first =
-            expected_last - (tr_data::REQUIRED_ONE_MINUTE_BARS.saturating_sub(1) as i64 * 60);
+            expected_last - (tr_data::REQUIRED_ONE_MINUTE_BARS.saturating_sub(1) as i64 * 300);
         bars.len() == tr_data::REQUIRED_ONE_MINUTE_BARS
             && bars.first().is_some_and(|bar| bar.ts == expected_first)
             && bars.last().is_some_and(|bar| bar.ts == expected_last)
     }
 
     fn has_internal_candle_gap(bars: &[Bar]) -> bool {
-        bars.windows(2).any(|pair| pair[1].ts - pair[0].ts > 60)
+        bars.windows(2).any(|pair| pair[1].ts - pair[0].ts > 300)
     }
 
     fn delta_failure_status(source_complete: bool) -> &'static str {
@@ -1307,7 +1310,7 @@ impl PaperTradingBot {
                 if let Some(history) = self
                     .candle_history
                     .get(sym)
-                    .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 180))
+                    .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 360))
                 {
                     return history[history.len() - limit..].to_vec();
                 }
@@ -1316,8 +1319,8 @@ impl PaperTradingBot {
                 // driven by the low-latency stream; use REST only for startup,
                 // backfill, or recovery when the stream is stale.
                 if let Ok(cache) = tr_data::BarCache::open(&cache_path)
-                    && let Ok(cached) = cache.load(sym, Timeframe::M1, limit)
-                    && Self::valid_1m_window(&cached, limit, 180)
+                    && let Ok(cached) = cache.load(sym, Timeframe::M5, limit)
+                    && Self::valid_1m_window(&cached, limit, 360)
                 {
                     return cached;
                 }
@@ -1328,9 +1331,9 @@ impl PaperTradingBot {
                 // retries in the background.
                 let execution_limit = limit.min(tr_data::REQUIRED_ONE_MINUTE_BARS);
                 if let Ok(cache) = tr_data::BarCache::open(&cache_path)
-                    && let Ok(cached) = cache.load(sym, Timeframe::M1, execution_limit)
+                    && let Ok(cached) = cache.load(sym, Timeframe::M5, execution_limit)
                     && let Some(fallback) =
-                        Self::validated_execution_fallback(&cached, execution_limit, 180)
+                        Self::validated_execution_fallback(&cached, execution_limit, 360)
                 {
                     tracing::warn!(symbol = %sym, requested = limit, available = execution_limit, "using validated exact candle cache while delta recovery is unavailable");
                     return fallback;
@@ -1344,7 +1347,7 @@ impl PaperTradingBot {
             {
                 return tr_data::BarCache::open(&cache_path)
                     .ok()
-                    .and_then(|c| c.load(sym, Timeframe::M1, limit).ok())
+                    .and_then(|c| c.load(sym, Timeframe::M5, limit).ok())
                     .filter(|bars| Self::valid_1m_window(bars, limit, 120))
                     .unwrap_or_default();
             }
@@ -1353,7 +1356,7 @@ impl PaperTradingBot {
             // cache into a many-thousand-page REST request under the paper tick
             // timeout; the ingestion scheduler owns larger historical repairs.
             if let Ok(cache) = tr_data::BarCache::open(&cache_path)
-                && let Ok(cached) = cache.load(sym, Timeframe::M1, 100_000)
+                && let Ok(cached) = cache.load(sym, Timeframe::M5, 100_000)
                 && let Some(last_ts) = cached.last().map(|bar| bar.ts)
             {
                 if let Some((start_ts, end_ts, delta_count)) = bounded_1m_delta_range(last_ts, now)
@@ -1381,9 +1384,9 @@ impl PaperTradingBot {
                             .into_iter()
                             .rev()
                             .collect::<Vec<_>>();
-                        if Self::valid_1m_window(&bars, limit, 180) {
+                        if Self::valid_1m_window(&bars, limit, 360) {
                             if let Ok(mut cache) = tr_data::BarCache::open(&cache_path) {
-                                let _ = cache.store_bybit_btc_1m(&bars);
+                                let _ = cache.store_bybit_btc_5m(&bars);
                             }
                             return bars;
                         }
@@ -1425,7 +1428,7 @@ impl PaperTradingBot {
                     // replacing the cache with another short tail.
                     let mut merged = tr_data::BarCache::open(&cache_path)
                         .ok()
-                        .and_then(|cache| cache.load(sym, Timeframe::M1, 10_000).ok())
+                        .and_then(|cache| cache.load(sym, Timeframe::M5, 10_000).ok())
                         .unwrap_or_default();
                     merged.extend(rest_bars);
                     merged.sort_by_key(|bar| bar.ts);
@@ -1438,14 +1441,14 @@ impl PaperTradingBot {
                         .into_iter()
                         .rev()
                         .collect::<Vec<_>>();
-                    if Self::valid_1m_window(&bars, limit, 180) {
+                    if Self::valid_1m_window(&bars, limit, 360) {
                         // REST recovery is part of the canonical market-data path too:
                         // persist the repaired 1m window before it can be used for
                         // aggregation, backtesting, or the next restart. Previously a
                         // successful REST repair was returned only in memory, leaving
                         // the authoritative cache stale indefinitely.
                         if let Ok(mut cache) = tr_data::BarCache::open(&cache_path)
-                            && let Err(error) = cache.store_bybit_btc_1m(&bars)
+                            && let Err(error) = cache.store_bybit_btc_5m(&bars)
                         {
                             tracing::warn!(%error, symbol = %sym, "failed to persist REST-recovered BTCUSDT candles");
                         }
@@ -1478,16 +1481,16 @@ impl PaperTradingBot {
         // The current minute is still forming. Only a strictly prior minute
         // may enter paper execution, so a live delta failure cannot turn a
         // partial candle into a causal signal.
-        let latest_completed_ts = now.div_euclid(60) * 60 - 60;
+        let latest_completed_ts = now.div_euclid(300) * 300 - 300;
         if last.ts > latest_completed_ts
             || now.saturating_sub(last.ts) > max_age
-            || last.ts % 60 != 0
+            || last.ts % 300 != 0
         {
             return false;
         }
         if !bars.iter().all(|bar| {
             bar.ts > 0
-                && bar.ts % 60 == 0
+                && bar.ts % 300 == 0
                 && bar.open.is_finite()
                 && bar.high.is_finite()
                 && bar.low.is_finite()
@@ -1506,7 +1509,7 @@ impl PaperTradingBot {
             return false;
         }
         bars.windows(2)
-            .all(|pair| pair[0].ts > 0 && pair[1].ts - pair[0].ts == 60)
+            .all(|pair| pair[0].ts > 0 && pair[1].ts - pair[0].ts == 300)
     }
 
     fn validated_execution_fallback(
@@ -4177,7 +4180,7 @@ impl PaperTradingBot {
             // BTC 1m source bars must go through the bounded Bybit writer;
             // the generic writer intentionally remains available only for
             // already-validated derived 35m rows.
-            let _ = cache.store_bybit_btc_1m(one_minute_slice);
+            let _ = cache.store_bybit_btc_5m(one_minute_slice);
             for iv in STRATEGY_INTERVALS {
                 let agg = aggregate_bars(accumulated, iv);
                 let slice = match tail_limit {
@@ -4289,16 +4292,16 @@ impl PaperTradingBot {
                 let sym = universe[idx].clone();
                 let latest_ts = cache_opt
                     .as_ref()
-                    .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
+                    .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M5));
                 let earliest_ts = cache_opt
                     .as_ref()
-                    .and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
+                    .and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M5));
                 let count = cache_opt
                     .as_ref()
-                    .map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
+                    .map_or(0, |c| c.bar_count(&sym, Timeframe::M5));
                 let cached_bars = cache_opt
                     .as_ref()
-                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000).ok())
+                    .and_then(|cache| cache.load(&sym, Timeframe::M5, 100_000).ok())
                     .unwrap_or_default();
                 let source_complete = Self::complete_research_source_at(&cached_bars, now_ts);
                 let needs_backfill = !source_complete
@@ -4317,7 +4320,7 @@ impl PaperTradingBot {
                 // degraded value after a later exact research run completed.
                 if let Some(cache) = cache_opt.as_ref() {
                     let current = cache
-                        .load(tr_data::BYBIT_SYMBOL, Timeframe::M1, 100_000)
+                        .load(tr_data::BYBIT_SYMBOL, Timeframe::M5, 100_000)
                         .unwrap_or_default();
                     self.research_data_quality =
                         if Self::complete_research_source_at(&current, now_ts) {
@@ -4341,7 +4344,7 @@ impl PaperTradingBot {
 
             let cached_before =
                 tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .and_then(|cache| cache.load(&sym, Timeframe::M5, 100_000))
                     .unwrap_or_default();
             let source_complete_before = Self::complete_research_source_at(&cached_before, now_ts);
             if source_complete_before {
@@ -4399,10 +4402,10 @@ impl PaperTradingBot {
                 let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
                 let repaired_count = tr_data::BarCache::open(&cache_path)
                     .ok()
-                    .map(|cache| cache.bar_count(&sym, Timeframe::M1))
+                    .map(|cache| cache.bar_count(&sym, Timeframe::M5))
                     .unwrap_or(count);
                 let repaired_bars = tr_data::BarCache::open(&cache_path)
-                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .and_then(|cache| cache.load(&sym, Timeframe::M5, 100_000))
                     .unwrap_or_default();
                 if Self::complete_research_source_at(&repaired_bars, now_ts) {
                     self.candle_ingestion_progress = format!(
@@ -4427,7 +4430,7 @@ impl PaperTradingBot {
                 // chunk.  The next scheduler pass resumes from the persisted cache;
                 // no whole-recovery deadline surrounds this operation.
                 let cached = tr_data::BarCache::open(&cache_path)
-                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .and_then(|cache| cache.load(&sym, Timeframe::M5, 100_000))
                     .unwrap_or_default();
                 let range = Self::next_candle_repair_range(&cached);
                 let Some((start_ts, end_ts)) = range else {
@@ -4455,7 +4458,7 @@ impl PaperTradingBot {
                     self.persist_all_intervals(&sym, &accumulated, None);
                 }
                 let remaining = tr_data::BarCache::open(&cache_path)
-                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .and_then(|cache| cache.load(&sym, Timeframe::M5, 100_000))
                     .unwrap_or_default();
                 if !Self::complete_research_source_at(&remaining, now_ts) {
                     if Self::near_complete_research_source(&remaining) {
@@ -4511,7 +4514,7 @@ impl PaperTradingBot {
                 if !self.candle_history.contains_key(&sym)
                     && let Ok(cache) =
                         tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                    && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 10_000)
+                    && let Ok(db_bars) = cache.load(&sym, Timeframe::M5, 10_000)
                     && !db_bars.is_empty()
                 {
                     self.merge_candles(&sym, db_bars);
@@ -4627,8 +4630,11 @@ impl PaperTradingBot {
             // interval in the fixed 35m strategy evaluation.
             if let Ok(cache) =
                 tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 10_000)
+                && let Ok(db_bars) = cache.load(sym, Timeframe::M5, 10_000)
                 && !db_bars.is_empty()
+                && db_bars
+                    .last()
+                    .is_some_and(|bar| chrono::Utc::now().timestamp().saturating_sub(bar.ts) <= 180)
             {
                 bars_1m = db_bars;
             }
@@ -4642,9 +4648,15 @@ impl PaperTradingBot {
             // before starting BTC JEPA/backtest work.  If recovery fails, leave
             // the cached bars untouched and fail closed below rather than
             // producing a research decision from stale data.
-            if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
+            if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL
+                && bars_1m.len() < MAX_OPTIMIZATION_BARS
+            {
                 let refreshed = self.fetch_1m_bybit(sym, MAX_OPTIMIZATION_BARS, false).await;
-                if !refreshed.is_empty() {
+                if !refreshed.is_empty()
+                    && refreshed.last().is_some_and(|bar| {
+                        chrono::Utc::now().timestamp().saturating_sub(bar.ts) <= 360
+                    })
+                {
                     bars_1m = refreshed;
                 }
             }
@@ -4661,10 +4673,10 @@ impl PaperTradingBot {
             if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
                 if bars_1m
                     .last()
-                    .is_none_or(|bar| chrono::Utc::now().timestamp().saturating_sub(bar.ts) > 180)
+                    .is_none_or(|bar| chrono::Utc::now().timestamp().saturating_sub(bar.ts) > 2400)
                 {
                     let error = anyhow::anyhow!(
-                        "stale BTCUSDT research data: refresh did not produce a candle within 180 seconds"
+                        "stale BTCUSDT research data: refresh did not produce a candle within 2400 seconds"
                     );
                     self.staged_research.fail(error.to_string());
                     self.backtest_cycle_status = format!("Pending staged BTC research: {error}");
@@ -4929,7 +4941,7 @@ impl PaperTradingBot {
             .await?;
         let path = runtime_dir(&self.config_root).join(RESEARCH_CACHE_FILENAME);
         let mut cache = tr_data::BarCache::open(path)?;
-        cache.store_bybit_btc_1m(&bars)?;
+        cache.store_bybit_btc_5m(&bars)?;
         self.candle_history
             .insert(tr_data::BYBIT_SYMBOL.to_string(), bars);
         self.research_snapshot_refresh_ts = Some(now);
@@ -5669,7 +5681,7 @@ impl PaperTradingBot {
                 && let Ok(cache) = tr_data::BarCache::open(
                     runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME),
                 )
-                && let Ok(cached) = cache.load(&sym, Timeframe::M1, 100_000)
+                && let Ok(cached) = cache.load(&sym, Timeframe::M5, 100_000)
                 && !cached.is_empty()
             {
                 self.merge_candles(&sym, cached);
@@ -5734,7 +5746,7 @@ impl PaperTradingBot {
                     || origin.is_some_and(|ts| history.first().is_none_or(|bar| bar.ts > ts))
             }) && let Ok(cache) =
                 tr_data::BarCache::open(runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME))
-                && let Ok(persisted) = cache.load(&sym, Timeframe::M1, history_limit)
+                && let Ok(persisted) = cache.load(&sym, Timeframe::M5, history_limit)
                 && !persisted.is_empty()
             {
                 self.merge_candles(&sym, persisted);
@@ -5746,7 +5758,7 @@ impl PaperTradingBot {
             let now = chrono::Utc::now().timestamp();
             if accumulated
                 .last()
-                .is_none_or(|bar| now.saturating_sub(bar.ts) > 180)
+                .is_none_or(|bar| now.saturating_sub(bar.ts) > 360)
             {
                 self.record_execution_block(
                     &sym,
@@ -6899,13 +6911,13 @@ mod tests {
 
     #[test]
     fn one_candle_gap_selects_only_the_missing_candle() {
-        let bars = [60, 120, 240, 300]
+        let bars = [300, 600, 1200, 1500]
             .into_iter()
             .map(|ts| Bar::new(ts, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
         assert_eq!(
             PaperTradingBot::next_candle_repair_range(&bars),
-            Some((180, 180))
+            Some((900, 900))
         );
     }
 
@@ -6926,7 +6938,7 @@ mod tests {
     fn near_complete_one_missing_candle_still_selects_bounded_repair() {
         let bars = (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
             .take(tr_data::REQUIRED_ONE_MINUTE_BARS - 1)
-            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .map(|index| Bar::new((index * 300) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
 
         assert!(tr_data::has_near_complete_contiguous_source(&bars));
@@ -6937,7 +6949,7 @@ mod tests {
     #[test]
     fn one_internal_missing_candle_allows_degraded_paper_suffix_only() {
         let mut bars = (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
-            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .map(|index| Bar::new((index * 300) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
         bars.remove(1_000);
         assert!(tr_data::has_near_complete_single_gap_source(&bars));
@@ -6949,13 +6961,13 @@ mod tests {
 
     #[test]
     fn historical_repair_is_bounded_to_one_thousand_candles() {
-        let bars = [2_000_000, 2_000_000 + 2_000 * 60]
+        let bars = [2_000_000, 2_000_000 + 2_000 * 300]
             .into_iter()
             .map(|ts| Bar::new(ts, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
         let (start, end) = PaperTradingBot::next_candle_repair_range(&bars).unwrap();
-        assert_eq!(start, 2_000_060);
-        assert_eq!(end, 2_000_000 + 999 * 60);
+        assert_eq!(start, 2_000_300);
+        assert_eq!(end, 2_000_000 + 999 * 300);
     }
 
     #[test]
@@ -7027,10 +7039,10 @@ mod tests {
 
     #[test]
     fn research_snapshot_uses_one_minute_source_for_exact_35m_aggregation() {
-        assert_eq!(tr_data::TESTING_WINDOW_ONE_MINUTE_BARS, 5 * 24 * 60);
+        assert_eq!(tr_data::TESTING_WINDOW_ONE_MINUTE_BARS, 5 * 24 * 12);
         assert_eq!(
             tr_data::REQUIRED_ONE_MINUTE_BARS,
-            5 * 24 * 60 + tr_data::WARMUP_ONE_MINUTE_BARS
+            5 * 24 * 12 + tr_data::WARMUP_ONE_MINUTE_BARS
         );
         assert_eq!(PAPER_CACHE_FILENAME, "paper_bars.sqlite3");
         assert_eq!(RESEARCH_CACHE_FILENAME, "bars.sqlite3");
@@ -7039,7 +7051,7 @@ mod tests {
     #[test]
     fn exactly_ninety_percent_allows_degraded_execution_but_not_exact_research() {
         let bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS)
-            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .map(|index| Bar::new((index * 300) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
         assert!(tr_data::has_near_complete_contiguous_source(&bars));
         assert!(!PaperTradingBot::complete_research_source(&bars));
@@ -7048,7 +7060,7 @@ mod tests {
     #[test]
     fn below_ninety_percent_remains_repair_only() {
         let bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS.saturating_sub(1))
-            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .map(|index| Bar::new((index * 300) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
         assert!(!tr_data::has_near_complete_contiguous_source(&bars));
     }
@@ -7058,7 +7070,8 @@ mod tests {
         let mut bars = (0..tr_data::NEAR_COMPLETE_MIN_BARS)
             .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
             .collect::<Vec<_>>();
-        bars[3_001].ts += 60;
+        let gap_index = bars.len() / 2;
+        bars[gap_index].ts += 300;
         assert!(!tr_data::has_near_complete_contiguous_source(&bars));
     }
 
@@ -7194,24 +7207,24 @@ mod tests {
 
     #[test]
     fn full_in_memory_window_must_still_be_fresh() {
-        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let now = chrono::Utc::now().timestamp().div_euclid(300) * 300;
         let required: usize = 8;
-        let stale_start = now - 20 * 60;
+        let stale_start = now - 20 * 300;
         let stale: Vec<_> = (0..required)
-            .map(|i| Bar::new(stale_start + i as i64 * 60, 100.0, 101.0, 99.0, 100.0, 1.0))
+            .map(|i| Bar::new(stale_start + i as i64 * 300, 100.0, 101.0, 99.0, 100.0, 1.0))
             .collect();
-        assert!(!PaperTradingBot::valid_1m_window(&stale, required, 180));
+        assert!(!PaperTradingBot::valid_1m_window(&stale, required, 360));
 
-        let fresh_start = now - required as i64 * 60;
+        let fresh_start = now - required as i64 * 300;
         let fresh: Vec<_> = (0..required)
-            .map(|i| Bar::new(fresh_start + i as i64 * 60, 100.0, 101.0, 99.0, 100.0, 1.0))
+            .map(|i| Bar::new(fresh_start + i as i64 * 300, 100.0, 101.0, 99.0, 100.0, 1.0))
             .collect();
-        assert!(PaperTradingBot::valid_1m_window(&fresh, required, 180));
+        assert!(PaperTradingBot::valid_1m_window(&fresh, required, 600));
     }
 
     #[test]
     fn forming_current_minute_is_rejected_without_lookahead() {
-        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let now = chrono::Utc::now().timestamp().div_euclid(300) * 300;
         let required = 4;
         let forming: Vec<_> = (0..required)
             .map(|i| {
@@ -7230,12 +7243,12 @@ mod tests {
 
     #[test]
     fn exact_cache_fallback_keeps_paper_data_available_when_delta_is_larger() {
-        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let now = chrono::Utc::now().timestamp().div_euclid(300) * 300;
         let exact_required = tr_data::REQUIRED_ONE_MINUTE_BARS;
         let cached: Vec<_> = (0..exact_required)
             .map(|i| {
                 Bar::new(
-                    now - 60 - (exact_required as i64 - 1 - i as i64) * 60,
+                    now - 300 - (exact_required as i64 - 1 - i as i64) * 300,
                     100.0,
                     101.0,
                     99.0,
@@ -7248,20 +7261,20 @@ mod tests {
         let fallback = PaperTradingBot::validated_execution_fallback(
             &cached,
             requested.min(exact_required),
-            180,
+            600,
         )
         .expect("validated exact cache must remain usable for paper execution");
         assert_eq!(fallback.len(), exact_required);
         assert!(PaperTradingBot::valid_1m_window(
             &fallback,
             exact_required,
-            180
+            600
         ));
     }
 
     #[test]
     fn one_minute_window_rejects_misaligned_or_invalid_ohlc() {
-        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let now = chrono::Utc::now().timestamp().div_euclid(300) * 300;
         let required = 4;
         let misaligned: Vec<_> = (0..required)
             .map(|i| {
@@ -7744,12 +7757,14 @@ mod tests {
         assert!(research_refresh_due(now - RESEARCH_REFRESH_SECS, now));
     }
 
-    fn deterministic_trending_one_minute_history() -> Vec<Bar> {
+    fn deterministic_trending_five_minute_history() -> Vec<Bar> {
         // Include a complete bucket after the required history so the latest
         // aggregate is not treated as the still-forming bucket.
-        (0..((crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT + 1) * 35))
+        let start = chrono::Utc::now().timestamp().div_euclid(2100) * 2100
+            - ((crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT + 1) * 7) as i64 * 300;
+        (0..((crate::staged_backtester::STAGED_REQUIRED_CANDLE_COUNT + 1) * 7))
             .map(|index| Bar {
-                ts: 1_800_000_000 + index as i64 * 60,
+                ts: start + index as i64 * 300,
                 open: 100.0 + index as f64 * 0.01,
                 high: 100.03 + index as f64 * 0.01,
                 low: 99.97 + index as f64 * 0.01,
@@ -7769,7 +7784,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(root.clone());
         bot.candle_history.insert(
             tr_data::BYBIT_SYMBOL.to_string(),
-            deterministic_trending_one_minute_history(),
+            deterministic_trending_five_minute_history(),
         );
         save_trading_system(&root, &crate::model::TradingSystemConfig::default()).unwrap();
         (bot, root)
@@ -7780,14 +7795,15 @@ mod tests {
     fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
         let _guard = SCHEDULER_TEST_LOCK.lock().unwrap();
         let (mut bot, root) = seed_staged_scheduler_bot();
-        let _outcome = tokio::runtime::Builder::new_current_thread()
+        let outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(bot.run_backtest_scheduler(true));
+        assert!(outcome.is_ok(), "staged scheduler failed: {outcome:?}");
         // Staged flow completed; promotion status may be Promoted or Rejected depending on strategy performance.
 
-        let report_dir = root.join("research");
+        let report_dir = runtime_dir(&root).join("research");
         let mut report_names = std::fs::read_dir(&report_dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
