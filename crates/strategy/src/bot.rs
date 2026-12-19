@@ -1310,7 +1310,7 @@ impl PaperTradingBot {
                 if let Some(history) = self
                     .candle_history
                     .get(sym)
-                    .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 360))
+                    .filter(|bars| bars.len() >= limit && Self::valid_1m_window(bars, limit, 600))
                 {
                     return history[history.len() - limit..].to_vec();
                 }
@@ -1320,7 +1320,7 @@ impl PaperTradingBot {
                 // backfill, or recovery when the stream is stale.
                 if let Ok(cache) = tr_data::BarCache::open(&cache_path)
                     && let Ok(cached) = cache.load(sym, Timeframe::M5, limit)
-                    && Self::valid_1m_window(&cached, limit, 360)
+                    && Self::valid_1m_window(&cached, limit, 600)
                 {
                     return cached;
                 }
@@ -1384,7 +1384,7 @@ impl PaperTradingBot {
                             .into_iter()
                             .rev()
                             .collect::<Vec<_>>();
-                        if Self::valid_1m_window(&bars, limit, 360) {
+                        if Self::valid_1m_window(&bars, limit, 600) {
                             if let Ok(mut cache) = tr_data::BarCache::open(&cache_path) {
                                 let _ = cache.store_bybit_btc_5m(&bars);
                             }
@@ -1441,7 +1441,7 @@ impl PaperTradingBot {
                         .into_iter()
                         .rev()
                         .collect::<Vec<_>>();
-                    if Self::valid_1m_window(&bars, limit, 360) {
+                    if Self::valid_1m_window(&bars, limit, 600) {
                         // REST recovery is part of the canonical market-data path too:
                         // persist the repaired 5m window before it can be used for
                         // aggregation, backtesting, or the next restart. Previously a
