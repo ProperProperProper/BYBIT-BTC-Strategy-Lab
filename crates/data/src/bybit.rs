@@ -1400,7 +1400,7 @@ impl BybitClient {
             .map(|b| b.ts)
             .ok_or_else(|| anyhow::anyhow!("Bybit 1m candle history returned no completed bars"))?;
         ensure!(
-            latest_ts >= end - 120,
+            latest_ts >= end - 600,
             "Bybit 1m candle history truncated at {latest_ts} before target end {end}"
         );
         Ok(all)
