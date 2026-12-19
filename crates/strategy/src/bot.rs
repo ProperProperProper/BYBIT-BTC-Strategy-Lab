@@ -57,12 +57,12 @@ const RESEARCH_CACHE_FILENAME: &str = "bars.sqlite3";
 const PAPER_CACHE_FILENAME: &str = "paper_bars.sqlite3";
 
 fn bounded_1m_delta_range(last_ts: i64, now_ts: i64) -> Option<(i64, i64, usize)> {
-    let end = now_ts.div_euclid(60) * 60 - 60;
-    let start = last_ts + 60;
+    let end = now_ts.div_euclid(300) * 300 - 300;
+    let start = last_ts + 300;
     if start > end {
         return None;
     }
-    let count = ((end - start) / 60 + 1) as usize;
+    let count = ((end - start) / 300 + 1) as usize;
     (count <= BYBIT_KLINE_MAX_PAGE).then_some((start, end, count))
 }
 
@@ -1391,7 +1391,7 @@ impl PaperTradingBot {
                             return bars;
                         }
                     }
-                } else if now.saturating_sub(last_ts) > 1_000 * 60 {
+                } else if now.saturating_sub(last_ts) > 1_000 * 300 {
                     tracing::warn!(
                         symbol = %sym,
                         last_ts,
@@ -1404,7 +1404,7 @@ impl PaperTradingBot {
                 tracing::warn!(
                     symbol = %sym,
                     limit,
-                    "refusing monolithic Bybit 1m recovery; bounded ingestion repair required"
+                    "refusing monolithic Bybit 5m recovery; bounded ingestion repair required"
                 );
                 return Vec::new();
             }
@@ -1443,7 +1443,7 @@ impl PaperTradingBot {
                         .collect::<Vec<_>>();
                     if Self::valid_1m_window(&bars, limit, 360) {
                         // REST recovery is part of the canonical market-data path too:
-                        // persist the repaired 1m window before it can be used for
+                        // persist the repaired 5m window before it can be used for
                         // aggregation, backtesting, or the next restart. Previously a
                         // successful REST repair was returned only in memory, leaving
                         // the authoritative cache stale indefinitely.
@@ -4933,7 +4933,7 @@ impl PaperTradingBot {
         }
         self.research_repair_status = "refreshing_five_day_snapshot".to_string();
         self.candle_ingestion_progress =
-            "Fetching bounded five-day 1m research snapshot".to_string();
+            "Fetching bounded five-day 5m research snapshot".to_string();
         let requested = tr_data::REQUIRED_ONE_MINUTE_BARS;
         let bars = self
             .bybit
@@ -6924,13 +6924,13 @@ mod tests {
     #[test]
     fn bounded_delta_range_caps_bybit_requests_at_one_thousand_minutes() {
         let now = 1_800_000_000;
-        assert_eq!(bounded_1m_delta_range(now - 60, now), None);
+        assert_eq!(bounded_1m_delta_range(now - 300, now), None);
         assert_eq!(
-            bounded_1m_delta_range(now - 120, now),
-            Some((now - 60, now - 60, 1))
+            bounded_1m_delta_range(now - 600, now),
+            Some((now - 300, now - 300, 1))
         );
-        assert!(bounded_1m_delta_range(now - 1_002 * 60, now).is_none());
-        let (_, _, count) = bounded_1m_delta_range(now - 999 * 60, now).unwrap();
+        assert!(bounded_1m_delta_range(now - 1_002 * 300, now).is_none());
+        let (_, _, count) = bounded_1m_delta_range(now - 999 * 300, now).unwrap();
         assert!(count <= BYBIT_KLINE_MAX_PAGE);
     }
 

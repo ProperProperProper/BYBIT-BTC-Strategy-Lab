@@ -75,33 +75,33 @@ impl Markets {
         }
     }
 
-    fn completed_1m(bars: &[Bar], now: i64) -> Result<Vec<Bar>> {
-        let cutoff = now.div_euclid(60) * 60;
+    fn completed_5m(bars: &[Bar], now: i64) -> Result<Vec<Bar>> {
+        let cutoff = now.div_euclid(300) * 300;
         let mut out: Vec<Bar> = bars.iter().copied().filter(|bar| bar.ts < cutoff).collect();
         out.sort_by_key(|bar| bar.ts);
         out.dedup_by_key(|bar| bar.ts);
-        ensure!(!out.is_empty(), "Bybit returned no completed 1m candles");
+        ensure!(!out.is_empty(), "Bybit returned no completed 5m candles");
         for pair in out.windows(2) {
             ensure!(
-                pair[1].ts - pair[0].ts == 60,
-                "Bybit 1m candle gap: {} to {}",
+                pair[1].ts - pair[0].ts == 300,
+                "Bybit 5m candle gap: {} to {}",
                 pair[0].ts,
                 pair[1].ts
             );
         }
         let latest = out.last().expect("checked non-empty").ts;
         ensure!(
-            cutoff - latest <= 180,
-            "Bybit 1m candles are stale by {} seconds",
+            cutoff - latest <= 600,
+            "Bybit 5m candles are stale by {} seconds",
             cutoff - latest
         );
         Ok(out)
     }
 
     fn production_candles(bars: &[Bar], now: i64) -> Result<Vec<Bar>> {
-        let completed = Self::completed_1m(bars, now)?;
+        let completed = Self::completed_5m(bars, now)?;
         let seconds = PRODUCTION_STRATEGY_TIMEFRAME.seconds();
-        let expected = PRODUCTION_STRATEGY_TIMEFRAME.minutes() as usize;
+        let expected = PRODUCTION_STRATEGY_TIMEFRAME.minutes() as usize / 5;
         let mut out = Vec::with_capacity(completed.len() / expected);
         let mut index = 0;
         while index < completed.len() {
@@ -113,7 +113,7 @@ impl Markets {
             }
             if end_index - index == expected
                 && completed[index].ts == start
-                && completed[end_index - 1].ts == end - 60
+                && completed[end_index - 1].ts == end - 300
             {
                 let bucket = &completed[index..end_index];
                 let mut aggregate = bucket[0];
@@ -367,34 +367,34 @@ mod tests {
     #[test]
     fn production_candles_exclude_forming_bucket() {
         let bars: Vec<_> = (0..70)
-            .map(|i| Bar::new(35 * 60 + i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .map(|i| Bar::new(35 * 60 + i * 300, 10.0, 11.0, 9.0, 10.5, 1.0))
             .collect();
-        let candles = Markets::production_candles(&bars, 35 * 60 + 70 * 60 + 1).unwrap();
-        assert_eq!(candles.len(), 2);
+        let candles = Markets::production_candles(&bars, 35 * 60 + 70 * 300 + 1).unwrap();
+        assert_eq!(candles.len(), 10);
         assert_eq!(candles[0].ts, 35 * 60);
-        assert_eq!(candles[1].ts, 70 * 60);
+        assert_eq!(candles[1].ts, 14 * 300);
     }
 
     #[test]
     fn production_candles_with_historical_end_does_not_fail_as_stale() {
-        let end = 35 * 60 + 70 * 60;
+        let end = 35 * 60 + 70 * 300;
         let bars: Vec<_> = (0..70)
-            .map(|i| Bar::new(35 * 60 + i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .map(|i| Bar::new(35 * 60 + i * 300, 10.0, 11.0, 9.0, 10.5, 1.0))
             .collect();
         // Passing a current wall-clock `now` > 180s after `end` fails as stale,
         // whereas passing `end` (as Markets::history now does) succeeds.
         assert!(Markets::production_candles(&bars, end + 600).is_err());
         let candles = Markets::production_candles(&bars, end).unwrap();
-        assert_eq!(candles.len(), 2);
+        assert_eq!(candles.len(), 10);
     }
 
     #[test]
     fn production_candles_reject_gaps() {
         let mut bars: Vec<_> = (0..35)
-            .map(|i| Bar::new(i * 60, 10.0, 11.0, 9.0, 10.5, 1.0))
+            .map(|i| Bar::new(i * 300, 10.0, 11.0, 9.0, 10.5, 1.0))
             .collect();
         bars.remove(17);
-        let error = Markets::production_candles(&bars, 35 * 60 + 1).unwrap_err();
+        let error = Markets::production_candles(&bars, 35 * 300 + 1).unwrap_err();
         assert!(error.to_string().contains("gap"));
     }
 

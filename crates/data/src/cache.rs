@@ -64,7 +64,7 @@ impl BarCache {
     pub fn store_bybit_btc_5m(&mut self, bars: &[Bar]) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
         let cutoff =
-            now - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60;
+            now - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 300;
         let valid: Vec<Bar> = bars
             .iter()
             .copied()
