@@ -4945,6 +4945,13 @@ impl PaperTradingBot {
         self.candle_history
             .insert(tr_data::BYBIT_SYMBOL.to_string(), bars);
         self.research_snapshot_refresh_ts = Some(now);
+        // A newly refreshed exact snapshot clears transient worker exhaustion
+        // and authorizes a fresh research attempt immediately.  The old retry
+        // quarantine must not leave an exact dataset idle for another day.
+        self.research_retry_count = 0;
+        self.next_research_retry_ts = None;
+        self.last_research_error = None;
+        self.pending_full_universe_test = true;
         self.research_data_quality = "exact".to_string();
         self.research_data_status = "exact_five_day_snapshot".to_string();
         self.research_repair_status = "idle".to_string();
