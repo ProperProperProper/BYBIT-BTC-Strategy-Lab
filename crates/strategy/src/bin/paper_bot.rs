@@ -169,6 +169,13 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 
   <div class="card" style="margin-bottom:16px">
+    <div class="label">Repair visibility</div>
+    <div class="sub" id="paper-repair-impact">Paper impact: --</div>
+    <div class="sub" id="research-repair-detail">Research repair: --</div>
+    <div class="sub" id="research-repair-progress">Progress: --</div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
     <div class="label">Active Strategy In Use (paper.json)</div>
     <div id="active-strat" class="sub" style="color:var(--text)">Loading...</div>
   </div>
@@ -318,6 +325,9 @@ async function refresh() {
       ? `PAPER PAUSED · ${s.status_message || dataLabel}`
       : (dataState === 'live_paper_cache' || dataState === 'exact_cache' ? s.status_message : `${dataLabel} · ${s.status_message || ingestion}`);
     document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus} · PAPER: ${dataLabel} · RESEARCH: ${qualityLabel} · ${ingestion}`;
+    document.getElementById('paper-repair-impact').textContent = `Paper impact: ${blockingDataState ? 'BLOCKED — live paper data unavailable' : 'NOT BLOCKED — paper feed independent'}`;
+    document.getElementById('research-repair-detail').textContent = `Research repair: ${s.research_repair_status || 'idle'}`;
+    document.getElementById('research-repair-progress').textContent = `Progress: ${s.candle_ingestion_progress || 'none'} · research quality: ${quality}`;
     document.getElementById('balance').textContent = `$${s.paper_balance.toFixed(2)}`;
     document.getElementById('tick-info').textContent = `tick ${s.tick_count}`;
 
