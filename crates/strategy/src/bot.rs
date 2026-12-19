@@ -5758,7 +5758,7 @@ impl PaperTradingBot {
             let now = chrono::Utc::now().timestamp();
             if accumulated
                 .last()
-                .is_none_or(|bar| now.saturating_sub(bar.ts) > 360)
+                .is_none_or(|bar| now.saturating_sub(bar.ts) > 600)
             {
                 self.record_execution_block(
                     &sym,
