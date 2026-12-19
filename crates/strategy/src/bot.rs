@@ -787,6 +787,7 @@ pub struct PaperTradingBot {
     /// Research-only source quality and repair state.
     pub research_data_status: String,
     pub research_repair_status: String,
+    research_snapshot_refresh_ts: Option<i64>,
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
@@ -1107,6 +1108,7 @@ impl PaperTradingBot {
             paper_market_data_status: "unknown".to_string(),
             research_data_status: "unknown".to_string(),
             research_repair_status: "idle".to_string(),
+            research_snapshot_refresh_ts: None,
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
@@ -4231,286 +4233,295 @@ impl PaperTradingBot {
     /// Scheduler 2: Incremental, rate-limited 1-minute candle delta ingestion for persisted universe symbols.
     /// Fetches only missing bars since `latest_bar_ts` (no full 1,000-bar re-downloads, no duplicates).
     pub async fn run_candle_ingestion_scheduler(&mut self) -> Result<()> {
-        let universe = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-            .and_then(|c| c.load_active_universe())
-            .unwrap_or_default();
-        self.active_universe_count = universe.len();
-        if universe.is_empty() {
-            self.candle_ingestion_progress = "Idle (no universe)".to_string();
-            self.research_repair_status = "idle_no_universe".to_string();
-            return Ok(());
-        }
-        self.research_repair_status = "checking_research_cache".to_string();
-
-        let now_ts = chrono::Utc::now().timestamp();
-        // Backfill the authoritative Bybit settlement events alongside candles.
-        // SQLite's (symbol, kind, timestamp) key makes this safe on every
-        // scheduler retry and after application restarts.
-        if self
-            .last_funding_sync_ts
-            .is_none_or(|last| now_ts - last >= 3_600)
+        return self.run_bounded_research_snapshot_refresh().await;
+        #[allow(unreachable_code)]
         {
-            self.last_funding_sync_ts = Some(now_ts);
-            let funding_result = tokio::time::timeout(
-                Duration::from_secs(20),
-                self.bybit.fetch_funding_history(
-                    (now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000,
-                    now_ts * 1_000,
-                ),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("Bybit funding sync timed out after 20s"))
-            .and_then(|result| result);
-            if let Ok(events) = funding_result
-                && let Ok(mut cache) =
-                    tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-            {
-                for event in events {
-                    let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 })
-                        .to_string();
-                    cache.store_market_event("funding", event.ts, &payload)?;
-                }
-            }
-        }
-        let cache_opt =
-            tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
-        type IngestionTarget = (usize, String, Option<i64>, Option<i64>, usize);
-        let mut target: Option<IngestionTarget> = None;
-        for _ in 0..universe.len() {
-            let idx = self.ingestion_cursor % universe.len();
-            self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
-            let sym = universe[idx].clone();
-            let latest_ts = cache_opt
-                .as_ref()
-                .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
-            let earliest_ts = cache_opt
-                .as_ref()
-                .and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
-            let count = cache_opt
-                .as_ref()
-                .map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
-            let cached_bars = cache_opt
-                .as_ref()
-                .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000).ok())
-                .unwrap_or_default();
-            let source_complete = Self::complete_research_source_at(&cached_bars, now_ts);
-            let needs_backfill = !source_complete
-                && (count < tr_data::REQUIRED_ONE_MINUTE_BARS
-                    || earliest_ts.is_some()
-                    || !cached_bars.is_empty());
-            if !needs_backfill && latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
-                continue;
-            }
-            target = Some((idx, sym, latest_ts, earliest_ts, count));
-            break;
-        }
-        let Some((idx, sym, latest_ts, _earliest_ts, count)) = target else {
-            // Keep the dashboard quality label derived from the current cache.
-            // The no-fetch path used to return early and preserve an old
-            // degraded value after a later exact research run completed.
-            if let Some(cache) = cache_opt.as_ref() {
-                let current = cache
-                    .load(tr_data::BYBIT_SYMBOL, Timeframe::M1, 100_000)
+            let universe =
+                tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                    .and_then(|c| c.load_active_universe())
                     .unwrap_or_default();
-                self.research_data_quality = if Self::complete_research_source_at(&current, now_ts)
-                {
-                    "exact"
-                } else if Self::near_complete_research_source(&current) {
-                    self.status_message =
-                        "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
-                            .to_string();
-                    "degraded_incomplete_90pct_plus"
-                } else {
-                    "repair_only_below_90pct_or_gap"
-                }
-                .to_string();
+            self.active_universe_count = universe.len();
+            if universe.is_empty() {
+                self.candle_ingestion_progress = "Idle (no universe)".to_string();
+                self.research_repair_status = "idle_no_universe".to_string();
+                return Ok(());
             }
-            self.candle_ingestion_progress =
-                format!("Up-to-date ({}/{})", universe.len(), universe.len());
-            self.research_data_status = self.research_data_quality.clone();
-            self.research_repair_status = "idle".to_string();
-            return Ok(());
-        };
+            self.research_repair_status = "checking_research_cache".to_string();
 
-        let cached_before =
-            tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
-                .unwrap_or_default();
-        let source_complete_before = Self::complete_research_source_at(&cached_before, now_ts);
-        if source_complete_before {
-            self.research_data_quality = "exact".to_string();
-            self.research_data_status = "exact".to_string();
-        }
-        if !source_complete_before {
-            if Self::near_complete_research_source(&cached_before) {
-                self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
-                self.candle_ingestion_progress = format!(
-                    "Repairing degraded research source {}/{} contiguous 1m bars",
-                    cached_before.len(),
-                    tr_data::REQUIRED_ONE_MINUTE_BARS
-                );
-                self.research_repair_status = "repairing_degraded_source".to_string();
-                // Do not return here. Near-complete data is eligible for
-                // bounded repair, not a permanent degraded-mode bypass.
-                // Exact staged research/promotion remains blocked until the
-                // missing bars have been fetched and persisted.
-            }
-            if !Self::near_complete_research_source(&cached_before) {
-                self.research_data_quality = "repair_only_below_90pct_or_gap".to_string();
-                self.research_data_status = "repair_only".to_string();
-            }
-            self.candle_ingestion_progress = format!(
-                "Backfilling {}/{} ({}, {}/{})",
-                idx + 1,
-                universe.len(),
-                sym,
-                count,
-                tr_data::REQUIRED_ONE_MINUTE_BARS
-            );
-            if sym != tr_data::BYBIT_SYMBOL {
-                return Err(anyhow::anyhow!("unsupported ingestion symbol: {sym}"));
-            }
-
-            // Repair the current tail first.  A one-bar deficit must never
-            // trigger a 72k-bar download.  This request is deliberately small
-            // and completes within the paper-tick budget.
-            // If the cache has an internal hole, repair that exact range first.
-            // Fetching the live tail cannot repair historical corruption and
-            // would waste a Bybit request/rate-limit slot.
-            if count < tr_data::REQUIRED_ONE_MINUTE_BARS
-                && !Self::has_internal_candle_gap(&cached_before)
+            let now_ts = chrono::Utc::now().timestamp();
+            // Backfill the authoritative Bybit settlement events alongside candles.
+            // SQLite's (symbol, kind, timestamp) key makes this safe on every
+            // scheduler retry and after application restarts.
+            if self
+                .last_funding_sync_ts
+                .is_none_or(|last| now_ts - last >= 3_600)
             {
-                let tail_limit = (tr_data::REQUIRED_ONE_MINUTE_BARS - count + 4).clamp(2, 1_000);
-                let tail = self.fetch_1m_bybit(&sym, tail_limit, true).await;
-                if !tail.is_empty() {
-                    let accumulated = self.merge_candles(&sym, tail);
-                    self.persist_all_intervals(&sym, &accumulated, None);
+                self.last_funding_sync_ts = Some(now_ts);
+                let funding_result = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    self.bybit.fetch_funding_history(
+                        (now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000,
+                        now_ts * 1_000,
+                    ),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("Bybit funding sync timed out after 20s"))
+                .and_then(|result| result);
+                if let Ok(events) = funding_result
+                    && let Ok(mut cache) =
+                        tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                {
+                    for event in events {
+                        let payload =
+                            serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 })
+                                .to_string();
+                        cache.store_market_event("funding", event.ts, &payload)?;
+                    }
                 }
             }
-
-            let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
-            let repaired_count = tr_data::BarCache::open(&cache_path)
-                .ok()
-                .map(|cache| cache.bar_count(&sym, Timeframe::M1))
-                .unwrap_or(count);
-            let repaired_bars = tr_data::BarCache::open(&cache_path)
-                .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
-                .unwrap_or_default();
-            if Self::complete_research_source_at(&repaired_bars, now_ts) {
-                self.candle_ingestion_progress = format!(
-                    "Backfill complete ({repaired_count}/{})",
-                    tr_data::REQUIRED_ONE_MINUTE_BARS
-                );
-                return Ok(());
+            let cache_opt =
+                tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
+            type IngestionTarget = (usize, String, Option<i64>, Option<i64>, usize);
+            let mut target: Option<IngestionTarget> = None;
+            for _ in 0..universe.len() {
+                let idx = self.ingestion_cursor % universe.len();
+                self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
+                let sym = universe[idx].clone();
+                let latest_ts = cache_opt
+                    .as_ref()
+                    .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
+                let earliest_ts = cache_opt
+                    .as_ref()
+                    .and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
+                let count = cache_opt
+                    .as_ref()
+                    .map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
+                let cached_bars = cache_opt
+                    .as_ref()
+                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000).ok())
+                    .unwrap_or_default();
+                let source_complete = Self::complete_research_source_at(&cached_bars, now_ts);
+                let needs_backfill = !source_complete
+                    && (count < tr_data::REQUIRED_ONE_MINUTE_BARS
+                        || earliest_ts.is_some()
+                        || !cached_bars.is_empty());
+                if !needs_backfill && latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
+                    continue;
+                }
+                target = Some((idx, sym, latest_ts, earliest_ts, count));
+                break;
             }
-            if Self::near_complete_research_source(&repaired_bars) {
-                self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
-                self.status_message =
-                    "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues".to_string();
-                self.candle_ingestion_progress = format!(
-                    "Live delta retry; exact contiguous cache {repaired_count}/{} usable",
-                    tr_data::REQUIRED_ONE_MINUTE_BARS
-                );
-                return Ok(());
-            }
-
-            // If the tail did not close the deficit, repair only one historical
-            // chunk.  The next scheduler pass resumes from the persisted cache;
-            // no whole-recovery deadline surrounds this operation.
-            let cached = tr_data::BarCache::open(&cache_path)
-                .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
-                .unwrap_or_default();
-            let range = Self::next_candle_repair_range(&cached);
-            let Some((start_ts, end_ts)) = range else {
-                self.candle_ingestion_progress = "Waiting for first candle chunk".to_string();
+            let Some((idx, sym, latest_ts, _earliest_ts, count)) = target else {
+                // Keep the dashboard quality label derived from the current cache.
+                // The no-fetch path used to return early and preserve an old
+                // degraded value after a later exact research run completed.
+                if let Some(cache) = cache_opt.as_ref() {
+                    let current = cache
+                        .load(tr_data::BYBIT_SYMBOL, Timeframe::M1, 100_000)
+                        .unwrap_or_default();
+                    self.research_data_quality =
+                        if Self::complete_research_source_at(&current, now_ts) {
+                            "exact"
+                        } else if Self::near_complete_research_source(&current) {
+                            self.status_message =
+                                "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
+                                    .to_string();
+                            "degraded_incomplete_90pct_plus"
+                        } else {
+                            "repair_only_below_90pct_or_gap"
+                        }
+                        .to_string();
+                }
+                self.candle_ingestion_progress =
+                    format!("Up-to-date ({}/{})", universe.len(), universe.len());
+                self.research_data_status = self.research_data_quality.clone();
+                self.research_repair_status = "idle".to_string();
                 return Ok(());
             };
-            let chunk_end = end_ts.min(start_ts + 999 * 60);
-            self.candle_ingestion_progress = format!(
-                "Backfill chunk {repaired_count}/{} ({start_ts}..{chunk_end})",
-                tr_data::REQUIRED_ONE_MINUTE_BARS
-            );
-            let chunk = tokio::time::timeout(
-                Duration::from_secs(15),
-                self.bybit.fetch_1m_candles(
-                    tr_data::BYBIT_SYMBOL,
-                    start_ts * 1_000,
-                    chunk_end * 1_000,
-                    1_000,
-                ),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("Bybit candle chunk timed out after 15s"))??;
-            if !chunk.is_empty() {
-                let accumulated = self.merge_candles(&sym, chunk);
-                self.persist_all_intervals(&sym, &accumulated, None);
+
+            let cached_before =
+                tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .unwrap_or_default();
+            let source_complete_before = Self::complete_research_source_at(&cached_before, now_ts);
+            if source_complete_before {
+                self.research_data_quality = "exact".to_string();
+                self.research_data_status = "exact".to_string();
             }
-            let remaining = tr_data::BarCache::open(&cache_path)
-                .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
-                .unwrap_or_default();
-            if !Self::complete_research_source_at(&remaining, now_ts) {
-                if Self::near_complete_research_source(&remaining) {
-                    // A contiguous near-complete window is usable for paper
-                    // execution and exploratory research. Keep repairing in
-                    // the background, but do not stop the lab for one missing
-                    // candle. Exact promotion remains guarded elsewhere.
+            if !source_complete_before {
+                if Self::near_complete_research_source(&cached_before) {
+                    self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                    self.candle_ingestion_progress = format!(
+                        "Repairing degraded research source {}/{} contiguous 1m bars",
+                        cached_before.len(),
+                        tr_data::REQUIRED_ONE_MINUTE_BARS
+                    );
+                    self.research_repair_status = "repairing_degraded_source".to_string();
+                    // Do not return here. Near-complete data is eligible for
+                    // bounded repair, not a permanent degraded-mode bypass.
+                    // Exact staged research/promotion remains blocked until the
+                    // missing bars have been fetched and persisted.
+                }
+                if !Self::near_complete_research_source(&cached_before) {
+                    self.research_data_quality = "repair_only_below_90pct_or_gap".to_string();
+                    self.research_data_status = "repair_only".to_string();
+                }
+                self.candle_ingestion_progress = format!(
+                    "Backfilling {}/{} ({}, {}/{})",
+                    idx + 1,
+                    universe.len(),
+                    sym,
+                    count,
+                    tr_data::REQUIRED_ONE_MINUTE_BARS
+                );
+                if sym != tr_data::BYBIT_SYMBOL {
+                    return Err(anyhow::anyhow!("unsupported ingestion symbol: {sym}"));
+                }
+
+                // Repair the current tail first.  A one-bar deficit must never
+                // trigger a 72k-bar download.  This request is deliberately small
+                // and completes within the paper-tick budget.
+                // If the cache has an internal hole, repair that exact range first.
+                // Fetching the live tail cannot repair historical corruption and
+                // would waste a Bybit request/rate-limit slot.
+                if count < tr_data::REQUIRED_ONE_MINUTE_BARS
+                    && !Self::has_internal_candle_gap(&cached_before)
+                {
+                    let tail_limit =
+                        (tr_data::REQUIRED_ONE_MINUTE_BARS - count + 4).clamp(2, 1_000);
+                    let tail = self.fetch_1m_bybit(&sym, tail_limit, true).await;
+                    if !tail.is_empty() {
+                        let accumulated = self.merge_candles(&sym, tail);
+                        self.persist_all_intervals(&sym, &accumulated, None);
+                    }
+                }
+
+                let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+                let repaired_count = tr_data::BarCache::open(&cache_path)
+                    .ok()
+                    .map(|cache| cache.bar_count(&sym, Timeframe::M1))
+                    .unwrap_or(count);
+                let repaired_bars = tr_data::BarCache::open(&cache_path)
+                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .unwrap_or_default();
+                if Self::complete_research_source_at(&repaired_bars, now_ts) {
+                    self.candle_ingestion_progress = format!(
+                        "Backfill complete ({repaired_count}/{})",
+                        tr_data::REQUIRED_ONE_MINUTE_BARS
+                    );
+                    return Ok(());
+                }
+                if Self::near_complete_research_source(&repaired_bars) {
                     self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
                     self.status_message =
                         "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
                             .to_string();
+                    self.candle_ingestion_progress = format!(
+                        "Live delta retry; exact contiguous cache {repaired_count}/{} usable",
+                        tr_data::REQUIRED_ONE_MINUTE_BARS
+                    );
                     return Ok(());
                 }
-                return Err(anyhow::anyhow!(
-                    "Waiting for complete research snapshot: {} / {} contiguous 1m bars; repair continues on the next paper tick",
-                    remaining.len(),
+
+                // If the tail did not close the deficit, repair only one historical
+                // chunk.  The next scheduler pass resumes from the persisted cache;
+                // no whole-recovery deadline surrounds this operation.
+                let cached = tr_data::BarCache::open(&cache_path)
+                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .unwrap_or_default();
+                let range = Self::next_candle_repair_range(&cached);
+                let Some((start_ts, end_ts)) = range else {
+                    self.candle_ingestion_progress = "Waiting for first candle chunk".to_string();
+                    return Ok(());
+                };
+                let chunk_end = end_ts.min(start_ts + 999 * 60);
+                self.candle_ingestion_progress = format!(
+                    "Backfill chunk {repaired_count}/{} ({start_ts}..{chunk_end})",
                     tr_data::REQUIRED_ONE_MINUTE_BARS
-                ));
-            }
-            return Ok(());
-        }
-
-        let delta_limit = match latest_ts {
-            Some(ts) => (((now_ts - ts) / 60).max(0) as usize + 2).clamp(2, 1000),
-            None => 1000,
-        };
-        self.candle_ingestion_progress = format!(
-            "Ingesting {}/{} ({}, +{}m)",
-            idx + 1,
-            universe.len(),
-            sym,
-            delta_limit
-        );
-
-        let bars_1m = self.fetch_1m_bybit(&sym, delta_limit, false).await;
-        if bars_1m.is_empty() && sym == tr_data::BYBIT_SYMBOL {
-            if source_complete_before {
-                self.research_data_quality = "exact".to_string();
-                self.candle_ingestion_progress = Self::delta_failure_status(true).to_string();
-                self.research_repair_status = "live_delta_retry".to_string();
-                self.next_research_retry_ts =
-                    Some(chrono::Utc::now().timestamp().saturating_add(60));
+                );
+                let chunk = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    self.bybit.fetch_1m_candles(
+                        tr_data::BYBIT_SYMBOL,
+                        start_ts * 1_000,
+                        chunk_end * 1_000,
+                        1_000,
+                    ),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("Bybit candle chunk timed out after 15s"))??;
+                if !chunk.is_empty() {
+                    let accumulated = self.merge_candles(&sym, chunk);
+                    self.persist_all_intervals(&sym, &accumulated, None);
+                }
+                let remaining = tr_data::BarCache::open(&cache_path)
+                    .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
+                    .unwrap_or_default();
+                if !Self::complete_research_source_at(&remaining, now_ts) {
+                    if Self::near_complete_research_source(&remaining) {
+                        // A contiguous near-complete window is usable for paper
+                        // execution and exploratory research. Keep repairing in
+                        // the background, but do not stop the lab for one missing
+                        // candle. Exact promotion remains guarded elsewhere.
+                        self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                        self.status_message =
+                            "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
+                                .to_string();
+                        return Ok(());
+                    }
+                    return Err(anyhow::anyhow!(
+                        "Waiting for complete research snapshot: {} / {} contiguous 1m bars; repair continues on the next paper tick",
+                        remaining.len(),
+                        tr_data::REQUIRED_ONE_MINUTE_BARS
+                    ));
+                }
                 return Ok(());
             }
-            let error =
-                anyhow::anyhow!("Bybit candle delta ingestion timed out or returned no valid bars");
-            self.candle_ingestion_progress = Self::delta_failure_status(false).to_string();
-            self.research_repair_status = "historical_repair_retry".to_string();
-            return Err(error);
-        }
-        if !bars_1m.is_empty() {
-            if !self.candle_history.contains_key(&sym)
-                && let Ok(cache) =
-                    tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 10_000)
-                && !db_bars.is_empty()
-            {
-                self.merge_candles(&sym, db_bars);
+
+            let delta_limit = match latest_ts {
+                Some(ts) => (((now_ts - ts) / 60).max(0) as usize + 2).clamp(2, 1000),
+                None => 1000,
+            };
+            self.candle_ingestion_progress = format!(
+                "Ingesting {}/{} ({}, +{}m)",
+                idx + 1,
+                universe.len(),
+                sym,
+                delta_limit
+            );
+
+            let bars_1m = self.fetch_1m_bybit(&sym, delta_limit, false).await;
+            if bars_1m.is_empty() && sym == tr_data::BYBIT_SYMBOL {
+                if source_complete_before {
+                    self.research_data_quality = "exact".to_string();
+                    self.candle_ingestion_progress = Self::delta_failure_status(true).to_string();
+                    self.research_repair_status = "live_delta_retry".to_string();
+                    self.next_research_retry_ts =
+                        Some(chrono::Utc::now().timestamp().saturating_add(60));
+                    return Ok(());
+                }
+                let error = anyhow::anyhow!(
+                    "Bybit candle delta ingestion timed out or returned no valid bars"
+                );
+                self.candle_ingestion_progress = Self::delta_failure_status(false).to_string();
+                self.research_repair_status = "historical_repair_retry".to_string();
+                return Err(error);
             }
-            let accumulated = self.merge_candles(&sym, bars_1m);
-            let tail = latest_ts.map(|_| (delta_limit / 2).max(32));
-            self.persist_all_intervals(&sym, &accumulated, tail);
+            if !bars_1m.is_empty() {
+                if !self.candle_history.contains_key(&sym)
+                    && let Ok(cache) =
+                        tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                    && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 10_000)
+                    && !db_bars.is_empty()
+                {
+                    self.merge_candles(&sym, db_bars);
+                }
+                let accumulated = self.merge_candles(&sym, bars_1m);
+                let tail = latest_ts.map(|_| (delta_limit / 2).max(32));
+                self.persist_all_intervals(&sym, &accumulated, tail);
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Explicit manual activation boundary for a staged winner. Research
@@ -4897,6 +4908,41 @@ impl PaperTradingBot {
                 list.insert(0, sym);
             }
         }
+    }
+    /// Refreshes the isolated research source at most once per 24 hours.
+    /// The source is deliberately 1m: 35m aggregation requires exact minute
+    /// continuity and Bybit's canonical cache rejects alternate BTC intervals.
+    async fn run_bounded_research_snapshot_refresh(&mut self) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        if !Self::research_snapshot_refresh_due(self.research_snapshot_refresh_ts, now) {
+            self.research_repair_status = "idle".to_string();
+            self.candle_ingestion_progress = "Research snapshot current (<24h)".to_string();
+            return Ok(());
+        }
+        self.research_repair_status = "refreshing_five_day_snapshot".to_string();
+        self.candle_ingestion_progress =
+            "Fetching bounded five-day 1m research snapshot".to_string();
+        let requested = tr_data::REQUIRED_ONE_MINUTE_BARS;
+        let bars = self
+            .bybit
+            .fetch_recent_1m_candles_hard_timeout(requested, Duration::from_secs(45))
+            .await?;
+        let path = runtime_dir(&self.config_root).join(RESEARCH_CACHE_FILENAME);
+        let mut cache = tr_data::BarCache::open(path)?;
+        cache.store_bybit_btc_1m(&bars)?;
+        self.candle_history
+            .insert(tr_data::BYBIT_SYMBOL.to_string(), bars);
+        self.research_snapshot_refresh_ts = Some(now);
+        self.research_data_quality = "exact".to_string();
+        self.research_data_status = "exact_five_day_snapshot".to_string();
+        self.research_repair_status = "idle".to_string();
+        self.candle_ingestion_progress =
+            "Research snapshot refreshed (five days + warmup)".to_string();
+        Ok(())
+    }
+
+    fn research_snapshot_refresh_due(last_refresh_ts: Option<i64>, now_ts: i64) -> bool {
+        last_refresh_ts.is_none_or(|last| now_ts.saturating_sub(last) >= 86_400)
     }
 
     /// Runs the expensive 100k-candidate research cycle away from the live
@@ -6962,6 +7008,30 @@ mod tests {
     #[test]
     fn paper_and_research_cache_files_are_disjoint() {
         assert_ne!(PAPER_CACHE_FILENAME, RESEARCH_CACHE_FILENAME);
+        assert_eq!(PAPER_CACHE_FILENAME, "paper_bars.sqlite3");
+        assert_eq!(RESEARCH_CACHE_FILENAME, "bars.sqlite3");
+    }
+
+    #[test]
+    fn research_snapshot_refresh_is_bounded_to_daily_rollover() {
+        assert!(PaperTradingBot::research_snapshot_refresh_due(None, 1_000));
+        assert!(!PaperTradingBot::research_snapshot_refresh_due(
+            Some(1_000),
+            1_000 + 86_399
+        ));
+        assert!(PaperTradingBot::research_snapshot_refresh_due(
+            Some(1_000),
+            1_000 + 86_400
+        ));
+    }
+
+    #[test]
+    fn research_snapshot_uses_one_minute_source_for_exact_35m_aggregation() {
+        assert_eq!(tr_data::TESTING_WINDOW_ONE_MINUTE_BARS, 5 * 24 * 60);
+        assert_eq!(
+            tr_data::REQUIRED_ONE_MINUTE_BARS,
+            5 * 24 * 60 + tr_data::WARMUP_ONE_MINUTE_BARS
+        );
         assert_eq!(PAPER_CACHE_FILENAME, "paper_bars.sqlite3");
         assert_eq!(RESEARCH_CACHE_FILENAME, "bars.sqlite3");
     }

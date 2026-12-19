@@ -67,11 +67,31 @@ impl BarCache {
                 "discarded Bybit bars outside the five-day BTCUSDT testing window plus warmup"
             );
         }
-        self.store("BTCUSDT", Timeframe::M1, &valid)?;
-        self.conn.execute(
+        // Insert and prune in one transaction so a failed refresh cannot leave
+        // an unbounded old tail or a partially updated research snapshot.
+        for bar in &valid {
+            Self::validate_btc_bar(Timeframe::M1, bar)?;
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut statement = tx.prepare_cached(
+                "INSERT INTO bars (symbol, tf, ts, o, h, l, c, v)
+                 VALUES ('BTCUSDT', '1m', ?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (symbol, tf, ts) DO UPDATE SET
+                   o = excluded.o, h = excluded.h, l = excluded.l,
+                   c = excluded.c, v = excluded.v",
+            )?;
+            for bar in &valid {
+                statement.execute(params![
+                    bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume
+                ])?;
+            }
+        }
+        tx.execute(
             "DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m' AND ts < ?1",
             params![cutoff],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -500,6 +520,32 @@ mod universe_tests {
         assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M4), 0);
         assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M7), 0);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bybit_one_minute_store_atomically_prunes_old_source_bars() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let old_ts =
+            (now - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60 - 60)
+                .div_euclid(60)
+                * 60;
+        cache
+            .conn
+            .execute(
+                "INSERT INTO bars(symbol,tf,ts,o,h,l,c,v) VALUES ('BTCUSDT','1m',?1,100,101,99,100,1)",
+                params![old_ts],
+            )
+            .unwrap();
+        let current_ts = (now - 120).div_euclid(60) * 60;
+        cache
+            .store_bybit_btc_1m(&[Bar::new(current_ts, 100.0, 101.0, 99.0, 100.0, 1.0)])
+            .unwrap();
+        assert_eq!(cache.bar_count("BTCUSDT", Timeframe::M1), 1);
+        assert_eq!(
+            cache.earliest_bar_ts("BTCUSDT", Timeframe::M1),
+            Some(current_ts)
+        );
     }
 
     #[test]

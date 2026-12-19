@@ -100,7 +100,8 @@ pub fn has_near_complete_single_gap_source(bars: &[Bar]) -> bool {
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
 /// future change cannot accidentally request an oversized page.
-pub const BYBIT_KLINE_MAX_LIMIT: usize = 1_000;
+// Keep one row below the exchange ceiling for stable pagination and repair.
+pub const BYBIT_KLINE_MAX_LIMIT: usize = 999;
 /// Conservative project-wide pacing for public REST calls. This is below the
 /// documented IP protection threshold and is shared by every endpoint.
 pub const BYBIT_REST_MIN_INTERVAL: Duration = Duration::from_millis(250);
