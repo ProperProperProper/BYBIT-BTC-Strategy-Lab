@@ -1348,7 +1348,7 @@ impl PaperTradingBot {
                 return tr_data::BarCache::open(&cache_path)
                     .ok()
                     .and_then(|c| c.load(sym, Timeframe::M5, limit).ok())
-                    .filter(|bars| Self::valid_1m_window(bars, limit, 120))
+                    .filter(|bars| Self::valid_1m_window(bars, limit, 600))
                     .unwrap_or_default();
             }
             self.last_candle_recovery_ts = Some(now);
@@ -5880,7 +5880,7 @@ impl PaperTradingBot {
                     let rolling_start = last
                         .ts
                         .saturating_sub(tr_data::TESTING_WINDOW_SECONDS)
-                        .saturating_sub(tr_data::WARMUP_ONE_MINUTE_BARS as i64 * 60);
+                        .saturating_sub(tr_data::WARMUP_ONE_MINUTE_BARS as i64 * 300);
                     signal_bars
                         .iter()
                         .filter(|bar| bar.ts >= rolling_start)
