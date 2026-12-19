@@ -64,6 +64,14 @@ pub struct JepaHorizonForecast {
     pub expected_favorable_move: f64,
     pub expected_adverse_move: f64,
     pub uncertainty: f64,
+    /// Predicted normalized realized volatility over this horizon. This is a
+    /// separate target from direction so a high-confidence direction cannot
+    /// hide a high-risk market state.
+    #[serde(default)]
+    pub predicted_volatility: f64,
+    /// Predicted normalized high-low range over this horizon.
+    #[serde(default)]
+    pub predicted_range: f64,
     #[serde(default)]
     pub salience_weights: [f64; FEATURE_COUNT],
     #[serde(default)]
@@ -141,6 +149,9 @@ pub struct JepaState {
     /// Delayed, per-horizon absolute latent-return error.
     #[serde(default)]
     horizon_error: [f64; 3],
+    /// Delayed, per-horizon absolute volatility-target error.
+    #[serde(default)]
+    horizon_volatility_error: [f64; 3],
     /// Bounded completed-candle context used when legacy callers provide one
     /// transition at a time. This keeps the compatibility API fully wired to
     /// the same prefix-based feature encoder without unbounded persistence.
@@ -224,6 +235,7 @@ impl Default for JepaState {
             last_regime: JepaRegime::Unknown,
             last_forecast: None,
             horizon_error: [0.0; 3],
+            horizon_volatility_error: [0.0; 3],
             recent_candles: Vec::new(),
             salience: std::array::from_fn(|_| std::array::from_fn(|_| JepaSalience::default())),
             salience_history: Vec::new(),
@@ -242,6 +254,7 @@ impl JepaState {
             || !self.regime_bias.is_finite()
             || self.velocity.iter().any(|v| !v.is_finite())
             || self.horizon_error.iter().any(|v| !v.is_finite())
+            || self.horizon_volatility_error.iter().any(|v| !v.is_finite())
         {
             return Err("non-finite JEPA state".into());
         }
@@ -271,6 +284,8 @@ impl JepaState {
                         && horizon.expected_favorable_move.is_finite()
                         && horizon.expected_adverse_move.is_finite()
                         && horizon.uncertainty.is_finite()
+                        && horizon.predicted_volatility.is_finite()
+                        && horizon.predicted_range.is_finite()
                         && horizon.salience_confidence.is_finite()
                         && horizon.salience_weights.iter().all(|v| v.is_finite())
                 })
@@ -550,9 +565,16 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
         let predicted_return =
             (latest[0] + state.velocity[0] * h + learned_signal * salience.confidence * 0.25)
                 .clamp(-1.0, 1.0);
-        let uncertainty =
-            (0.5 * base_uncertainty + 0.5 * state.horizon_error[horizon_index] + 0.0001)
-                .clamp(0.0001, 8.0);
+        let predicted_volatility = (latest[1].abs()
+            + state.velocity[1].abs() * h
+            + state.horizon_volatility_error[horizon_index])
+            .clamp(0.0, 8.0);
+        let predicted_range = (predicted_volatility * (1.0 + 0.15 * h.sqrt())).clamp(0.0, 8.0);
+        let uncertainty = (0.4 * base_uncertainty
+            + 0.4 * state.horizon_error[horizon_index]
+            + 0.2 * state.horizon_volatility_error[horizon_index]
+            + 0.0001)
+            .clamp(0.0001, 8.0);
         let score = (predicted_return / uncertainty).clamp(-12.0, 12.0);
         let probability_up = (1.0 / (1.0 + (-score).exp())).clamp(0.0, 1.0);
         let probability_down = 1.0 - probability_up;
@@ -566,6 +588,8 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
             expected_favorable_move,
             expected_adverse_move,
             uncertainty,
+            predicted_volatility,
+            predicted_range,
             salience_weights: salience.weights,
             salience_confidence: salience.confidence,
         }
@@ -608,6 +632,22 @@ fn apply_completed_features(
             let target = (current.close / source.close.max(EPSILON))
                 .ln()
                 .clamp(-1.0, 1.0);
+            // Use only the completed bars between the source snapshot and the
+            // current boundary. This makes the volatility/range target truly
+            // horizon-aware without consulting any bar after `current`.
+            let target_volatility = recent_candles
+                .iter()
+                .filter(|bar| bar.ts > source.ts && bar.ts <= current.ts)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), bar| {
+                    (low.min(bar.low), high.max(bar.high))
+                });
+            let target_volatility =
+                if target_volatility.0.is_finite() && target_volatility.1.is_finite() {
+                    ((target_volatility.1 - target_volatility.0) / source.close.max(EPSILON))
+                        .clamp(0.0, 8.0)
+                } else {
+                    0.0
+                };
             let learner = &mut state.salience[horizon_index][regime_index(source.features.regime)];
             let source_signal = learner
                 .weights
@@ -619,6 +659,12 @@ fn apply_completed_features(
             let target_error = (target - source_signal).abs().clamp(0.0, 2.0);
             state.horizon_error[horizon_index] =
                 (0.92 * state.horizon_error[horizon_index] + 0.08 * target_error).clamp(0.0, 2.0);
+            let volatility_error = (target_volatility - source.features.values[1].abs())
+                .abs()
+                .clamp(0.0, 8.0);
+            state.horizon_volatility_error[horizon_index] =
+                (0.92 * state.horizon_volatility_error[horizon_index] + 0.08 * volatility_error)
+                    .clamp(0.0, 8.0);
             let alpha = 0.08;
             for feature_index in 0..FEATURE_COUNT {
                 let contribution =
@@ -1104,6 +1150,8 @@ mod tests {
         assert!(prediction.uncertainty.is_finite());
         assert!(prediction.horizons.iter().all(|horizon| {
             (0.0001..=8.0).contains(&horizon.uncertainty)
+                && (0.0..=8.0).contains(&horizon.predicted_volatility)
+                && (0.0..=8.0).contains(&horizon.predicted_range)
                 && horizon.probability_up >= 0.0
                 && horizon.probability_up <= 1.0
                 && horizon.probability_down >= 0.0
@@ -1119,6 +1167,34 @@ mod tests {
             prediction,
             forecast(&state).expect("forecast remains frozen")
         );
+    }
+
+    #[test]
+    fn multiscale_targets_are_causal_and_bounded() {
+        let input = bars(48);
+        let mut state = JepaState::default();
+        for index in 1..=32 {
+            assert!(observe_completed(&mut state, &input[..=index]));
+        }
+        let before = forecast(&state).expect("forecast at completed boundary");
+        let mut mutated = input.clone();
+        for bar in mutated.iter_mut().skip(33) {
+            bar.high = 100_000.0;
+            bar.low = 0.01;
+            bar.close = 90_000.0;
+        }
+        assert_eq!(
+            before,
+            forecast(&state).expect("future data cannot alter state")
+        );
+        assert!(observe_completed(&mut state, &mutated[..=33]));
+        let after = forecast(&state).expect("forecast after next completed bar");
+        assert!(after.horizons.iter().all(|horizon| {
+            (0.0..=8.0).contains(&horizon.predicted_volatility)
+                && (0.0..=8.0).contains(&horizon.predicted_range)
+                && horizon.uncertainty.is_finite()
+        }));
+        assert_ne!(before, after);
     }
 
     #[test]

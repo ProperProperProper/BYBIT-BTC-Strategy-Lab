@@ -80,6 +80,23 @@ pub fn has_near_complete_contiguous_source(bars: &[Bar]) -> bool {
         && bars.len() < REQUIRED_ONE_MINUTE_BARS
         && bars.windows(2).all(|pair| pair[1].ts - pair[0].ts == 60)
 }
+
+/// Allows exactly one missing 1m candle for live paper continuity. The gap is
+/// still invalid for research/promotion evidence; callers must use a
+/// contiguous suffix rather than crossing it.
+pub fn has_near_complete_single_gap_source(bars: &[Bar]) -> bool {
+    if bars.len() < NEAR_COMPLETE_MIN_BARS || bars.len() >= REQUIRED_ONE_MINUTE_BARS {
+        return false;
+    }
+    let gaps = bars
+        .windows(2)
+        .filter(|pair| pair[1].ts - pair[0].ts == 120)
+        .count();
+    gaps == 1
+        && bars
+            .windows(2)
+            .all(|pair| pair[1].ts - pair[0].ts == 60 || pair[1].ts - pair[0].ts == 120)
+}
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bybit documents 1,000 as the maximum kline page. Keep this explicit so a
 /// future change cannot accidentally request an oversized page.

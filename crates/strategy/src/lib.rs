@@ -10,6 +10,7 @@ pub mod alternative_paper;
 pub mod backtest;
 pub mod bot;
 pub mod canonical;
+pub mod derivatives;
 pub mod ema_grid_entries;
 pub mod ema_grid_optimizer;
 pub mod equation;
@@ -27,6 +28,7 @@ pub mod optimizer;
 pub mod paper_execution;
 pub mod parity;
 pub mod randomized_research;
+pub mod risk_governor;
 pub mod runner;
 pub mod runtime_health;
 pub mod self_audit;
@@ -65,6 +67,7 @@ pub use canonical::{
     SOURCE_ONE_MINUTE_BARS, SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN, StrategySpec,
     WARMUP_THIRTY_FIVE_MINUTE_BARS, event_hash, final_state_hash, replay as canonical_replay,
 };
+pub use derivatives::{DerivativeFeatures, DerivativeObservation, PnlDecomposition};
 pub use ema_grid_entries::{
     AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind,
     AlternativeEntrySearchSpace, run_alternative_ema_grid_backtest,
@@ -139,9 +142,10 @@ pub use paper_execution::{
     execute_generated_paper_candidate,
 };
 pub use parity::{
-    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest,
-    build_replay_manifest, compare_backtest_paper_results, compare_execution_ledgers,
-    execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
+    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest, ResultLedger,
+    ResultLedgerKind, ResultLedgerMetadata, build_replay_manifest, compare_backtest_paper_results,
+    compare_execution_ledgers, execution_ledger, inspect_one_minute_bars,
+    inspect_one_minute_source, validate_result_ledger_separation,
 };
 pub use randomized_research::{
     ExitFamilyRanking, RANDOMIZED_RESEARCH_CANDLES, RandomizedCandidateEvaluation,

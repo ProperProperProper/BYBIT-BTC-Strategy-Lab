@@ -3,7 +3,7 @@ use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig,
 };
 use crate::optimizer::{STRATEGY_INTERVALS, is_promotion_eligible};
-use crate::parity::ReplayManifest;
+use crate::parity::{ReplayManifest, ResultLedger, ResultLedgerKind};
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
@@ -716,6 +716,57 @@ pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()
     Ok(())
 }
 
+/// Persist each result domain independently.  A live-paper report can never
+/// overwrite in-sample or chronological-validation evidence.
+pub fn save_result_ledger(root: &Path, ledger: &ResultLedger) -> Result<()> {
+    ledger
+        .validate()
+        .map_err(|error| anyhow::anyhow!("invalid result ledger: {error}"))?;
+    let dir = root.join("result_ledgers");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(ledger.metadata.ledger_kind.file_name());
+    std::fs::write(path, serde_json::to_vec_pretty(ledger)?)?;
+    Ok(())
+}
+
+/// Convenience writer for discovery/research results. Validation and paper
+/// callers must provide their own explicit ledger kind and run provenance;
+/// they must not be silently downgraded into this ledger.
+pub fn save_in_sample_result_ledger(
+    root: &Path,
+    result: &BacktestResult,
+    run_id: &str,
+) -> Result<()> {
+    let metadata = crate::parity::ResultLedgerMetadata {
+        schema_version: 1,
+        ledger_kind: ResultLedgerKind::InSample,
+        run_id: run_id.to_string(),
+        candidate_fingerprint: candidate_fingerprint(
+            &result.symbol,
+            result.interval,
+            &result.params,
+        ),
+        symbol: result.symbol.clone(),
+        interval_minutes: result.interval,
+        source_start_ts: None,
+        source_end_ts: None,
+        scored_start_ts: None,
+        scored_end_ts: None,
+        source_data_hash: "unspecified".to_string(),
+        created_at_ts: chrono::Utc::now().timestamp(),
+        parent_run_id: None,
+    };
+    let ledger = ResultLedger::from_result(metadata, result.clone(), DEFAULT_TESTING_BALANCE)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    save_result_ledger(root, &ledger)
+}
+
+pub fn load_result_ledger(root: &Path, kind: ResultLedgerKind) -> Option<ResultLedger> {
+    let path = root.join("result_ledgers").join(kind.file_name());
+    let ledger = serde_json::from_slice::<ResultLedger>(&std::fs::read(path).ok()?).ok()?;
+    (ledger.metadata.ledger_kind == kind && ledger.validate().is_ok()).then_some(ledger)
+}
+
 /// Upserts actual Bybit fills by execution ID; repeated polling is idempotent.
 pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Result<()> {
     let mut conn = open_param_db(root)?;
@@ -1342,6 +1393,17 @@ type StatsCacheMap = HashMap<(PathBuf, String), (Instant, Option<BacktestStatsRe
 static STATS_CACHE: OnceLock<Mutex<StatsCacheMap>> = OnceLock::new();
 
 pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> Result<()> {
+    // Keep the legacy dashboard cache, but also persist an explicit discovery
+    // ledger. Validation and live-paper paths use their own APIs and cannot
+    // overwrite this record.
+    let _ = save_in_sample_result_ledger(
+        root,
+        res,
+        &format!(
+            "in-sample-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ),
+    );
     let slug = symbol_slug(symbol);
     let dir = root.join("strategies").join(&slug);
     std::fs::create_dir_all(&dir)?;

@@ -61,6 +61,16 @@ pub struct BotSnapshot {
     pub active_symbol: String,
     pub active_interval: usize,
     pub active_params: StrategyParams,
+    /// Exact configuration consumed by the paper executor. When present,
+    /// this takes precedence over the legacy parameter projection above.
+    #[serde(default)]
+    pub active_paper_alternative_params: Option<crate::alternative_grid::AlternativeGridParams>,
+    #[serde(default)]
+    pub active_paper_config_type: String,
+    /// Candidate identity currently bound to the active paper configuration.
+    /// This is separate from the latest research candidate list.
+    #[serde(default)]
+    pub active_candidate_id: Option<String>,
     pub session_phase: MarketSessionPhase,
     pub paper_balance: f64,
     pub live_bybit_balance: Option<f64>,
@@ -74,15 +84,30 @@ pub struct BotSnapshot {
     pub trade_history: Vec<Trade>,
     pub last_alert: Option<SignalAlert>,
     pub recent_alerts: Vec<SignalAlert>,
+    pub execution_audit_events: Vec<crate::model::ExecutionAuditEvent>,
     pub last_backtest_completed_ts: Option<i64>,
     pub fetch_status: String,
     pub active_universe_count: usize,
     pub candle_ingestion_progress: String,
     pub research_data_quality: String,
+    #[serde(default)]
+    pub paper_market_data_status: String,
+    #[serde(default)]
+    pub research_data_status: String,
+    #[serde(default)]
+    pub research_repair_status: String,
+    /// Stable dashboard taxonomy for market-data state. This is deliberately
+    /// separate from the human status message so exact cache state cannot be
+    /// rendered as a pause merely because an old message mentions repair.
+    #[serde(default)]
+    pub market_data_status: String,
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<crate::model::BacktestResult>,
     pub status_message: String,
     pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
+    /// Whether the exact report/baseline payload is queued for manual action.
+    #[serde(default)]
+    pub staged_promotion_pending: bool,
     pub last_tick_ts: i64,
     /// Wall-clock time at which this complete snapshot was published.
     /// This is distinct from research telemetry timestamps and must be used
@@ -123,6 +148,29 @@ pub struct BotSnapshot {
 }
 
 impl BotSnapshot {
+    fn market_data_status(bot: &PaperTradingBot) -> &'static str {
+        let progress = bot.candle_ingestion_progress.to_ascii_lowercase();
+        let message = bot.status_message.to_ascii_lowercase();
+        if message.contains("corrupt") || progress.contains("corrupt") {
+            "corruption"
+        } else if message.contains("stale")
+            && (message.contains("bbo") || message.contains("quote"))
+        {
+            "stale_execution_quote"
+        } else if progress.contains("backfill")
+            || progress.contains("repair")
+            || progress.contains("incomplete")
+        {
+            "historical_repair"
+        } else if progress.contains("ingest") || progress.contains("delta") {
+            "live_delta_retry"
+        } else if bot.research_data_quality == "exact" {
+            "exact_cache"
+        } else {
+            "exact_cache"
+        }
+    }
+
     pub fn from_bot(
         bot: &PaperTradingBot,
         tick_count: u64,
@@ -169,6 +217,13 @@ impl BotSnapshot {
             active_symbol: bot.active_symbol.clone(),
             active_interval: bot.active_interval,
             active_params: bot.active_params.clone(),
+            active_paper_alternative_params: bot.active_alternative_params.clone(),
+            active_paper_config_type: if bot.active_alternative_params.is_some() {
+                "alternative_grid".to_string()
+            } else {
+                "legacy_strategy_params".to_string()
+            },
+            active_candidate_id: bot.staged_research.promotion_candidate_id.clone(),
             session_phase: bot.session_phase,
             paper_balance: bot.paper_balance,
             live_bybit_balance: bot.live_bybit_balance,
@@ -182,15 +237,21 @@ impl BotSnapshot {
             trade_history: bot.trade_history.clone(),
             last_alert: bot.last_alert.clone(),
             recent_alerts: bot.recent_alerts.clone(),
+            execution_audit_events: bot.execution_audit_events.clone(),
             last_backtest_completed_ts: bot.last_backtest_completed_ts,
             fetch_status: bot.fetch_status.clone(),
             active_universe_count: bot.active_universe_count,
             candle_ingestion_progress: bot.candle_ingestion_progress.clone(),
             research_data_quality: bot.research_data_quality.clone(),
+            paper_market_data_status: bot.paper_market_data_status.clone(),
+            research_data_status: bot.research_data_status.clone(),
+            research_repair_status: bot.research_repair_status.clone(),
+            market_data_status: Self::market_data_status(bot).to_string(),
             backtest_cycle_status: bot.backtest_cycle_status.clone(),
             top_six_candidates: bot.top_six_candidates.clone(),
             status_message: bot.status_message.clone(),
             staged_research: bot.staged_research.clone(),
+            staged_promotion_pending: bot.pending_staged_promotion.is_some(),
             // Do not use snapshot publication time here. Before the first
             // completed tick this remains zero, which the UI renders as
             // unrecorded instead of falsely claiming fresh market data.
@@ -242,6 +303,7 @@ pub enum BotCommand {
     },
     SetParams(StrategyParams),
     TriggerBacktest,
+    PromotePendingStaged,
     DiscoverUniverse,
     ForceTick,
 }
@@ -442,6 +504,11 @@ impl PaperTradingRunner {
                                     BotCommand::TriggerBacktest => {
                                         bot.start_backtest_scheduler(true);
                                     }
+                                    BotCommand::PromotePendingStaged => {
+                                        if let Err(error) = bot.retry_pending_staged_promotion(chrono::Utc::now().timestamp()) {
+                                            bot.status_message = format!("Manual staged promotion: {error}");
+                                        }
+                                    }
                                     BotCommand::DiscoverUniverse => {
                                         let _ = bot.run_discovery_scheduler(true).await;
                                     }
@@ -580,6 +647,10 @@ impl PaperTradingRunner {
         let _ = self.cmd_tx.send(BotCommand::TriggerBacktest);
     }
 
+    pub fn promote_pending_staged(&self) {
+        let _ = self.cmd_tx.send(BotCommand::PromotePendingStaged);
+    }
+
     /// Triggers an immediate execution evaluation tick without waiting for the timer.
     pub fn force_tick(&self) {
         let _ = self.cmd_tx.send(BotCommand::ForceTick);
@@ -654,5 +725,57 @@ mod tests {
         let runner = PaperTradingRunner { cmd_tx, snapshot };
         let recovered = runner.get_snapshot();
         assert_eq!(recovered.tick_count, 42);
+    }
+
+    #[test]
+    fn snapshot_reports_promoted_alternative_executor_config_separately() {
+        let mut bot = PaperTradingBot::new(
+            std::env::temp_dir().join(format!("runner_alt_config_{}", std::process::id())),
+        );
+        bot.active_alternative_params =
+            Some(crate::alternative_grid::AlternativeGridParams::default());
+        let snapshot = BotSnapshot::from_bot(&bot, 1, 1, SharedAgentState::default());
+        assert_eq!(snapshot.active_paper_config_type, "alternative_grid");
+        assert!(snapshot.active_paper_alternative_params.is_some());
+        assert_eq!(snapshot.active_params, bot.active_params);
+    }
+
+    #[test]
+    fn snapshot_reports_active_candidate_identity_with_executor_config() {
+        let mut bot = PaperTradingBot::new(
+            std::env::temp_dir().join(format!("runner_active_candidate_{}", std::process::id())),
+        );
+        bot.active_alternative_params =
+            Some(crate::alternative_grid::AlternativeGridParams::default());
+        bot.staged_research.promotion_candidate_id = Some("candidate-42".into());
+        let snapshot = BotSnapshot::from_bot(&bot, 1, 1, SharedAgentState::default());
+        assert_eq!(
+            snapshot.active_candidate_id.as_deref(),
+            Some("candidate-42")
+        );
+        assert!(snapshot.active_paper_alternative_params.is_some());
+    }
+
+    #[test]
+    fn market_data_taxonomy_keeps_exact_cache_non_paused() {
+        let mut bot = PaperTradingBot::new(
+            std::env::temp_dir().join(format!("runner_data_taxonomy_{}", std::process::id())),
+        );
+        bot.research_data_quality = "exact".into();
+        bot.candle_ingestion_progress = "Up-to-date (1/1)".into();
+        bot.status_message = "PAPER RUNNING".into();
+        assert_eq!(BotSnapshot::market_data_status(&bot), "exact_cache");
+        bot.candle_ingestion_progress = "Ingesting BTCUSDT, +2m".into();
+        assert_eq!(BotSnapshot::market_data_status(&bot), "live_delta_retry");
+        bot.candle_ingestion_progress = "Repairing historical source".into();
+        assert_eq!(BotSnapshot::market_data_status(&bot), "historical_repair");
+        bot.research_data_quality = "repair_only_below_90pct_or_gap".into();
+        bot.status_message = "Bybit BBO is stale".into();
+        assert_eq!(
+            BotSnapshot::market_data_status(&bot),
+            "stale_execution_quote"
+        );
+        bot.status_message = "market cache corrupt; rebuilding".into();
+        assert_eq!(BotSnapshot::market_data_status(&bot), "corruption");
     }
 }

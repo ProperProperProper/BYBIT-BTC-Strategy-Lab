@@ -76,7 +76,8 @@ pub use bybit::{
     PRODUCTION_STRATEGY_INTERVAL_MINUTES, PRODUCTION_STRATEGY_TIMEFRAME, RECV_WINDOW_MS,
     REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE, TESTING_WINDOW_ONE_MINUTE_BARS,
     TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee,
-    has_near_complete_contiguous_source, sign_read_request, validate_symbol,
+    has_near_complete_contiguous_source, has_near_complete_single_gap_source, sign_read_request,
+    validate_symbol,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;

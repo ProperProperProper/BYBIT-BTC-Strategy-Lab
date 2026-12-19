@@ -174,6 +174,12 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
 
   <div class="card" style="margin-bottom:16px">
+    <div class="label">Authoritative Staged Promotion</div>
+    <button id="promote-staged-btn" onclick="promoteStaged()" style="margin:8px 0;padding:6px 12px;border-radius:6px;border:1px solid #16a34a;background:#166534;color:white;cursor:pointer;font-weight:600">Promote qualified staged winner</button>
+    <div id="promotion-summary" class="sub" style="color:var(--text)">No promotion telemetry yet</div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
     <div class="label">Recent Paper Trades (15m Adaptive)</div>
     <table>
       <thead><tr><th>Entry</th><th>Exit</th><th>Qty</th><th>Entry $</th><th>Exit $</th><th>Net PnL</th><th>Reason</th></tr></thead>
@@ -252,6 +258,14 @@ async function runResearchNow() {
   }
   setTimeout(() => { button.disabled = false; button.textContent = 'Run research now'; refresh(); }, 1500);
 }
+async function promoteStaged() {
+  const button = document.getElementById('promote-staged-btn');
+  button.disabled = true;
+  const response = await fetch('/api/promote-staged', { method: 'POST' });
+  const result = await response.json().catch(() => ({}));
+  button.textContent = result.message || 'Manual promotion requested';
+  setTimeout(() => { button.disabled = false; button.textContent = 'Promote qualified staged winner'; refresh(); }, 1800);
+}
 async function applyLatest24h() {
   const status = document.getElementById('t24-apply-status');
   status.textContent = 'Applying...';
@@ -284,14 +298,26 @@ async function refresh() {
     const t15Badge = document.getElementById('t15-badge');
     t15Badge.textContent = s.running ? 'RUNNING' : 'STOPPED';
     t15Badge.className = 'badge ' + (s.running ? 'ok' : 'warn');
-    const ingestion = s.candle_ingestion_progress || '';
-    const quality = s.research_data_quality || 'unknown';
+    const ingestion = s.research_repair_status || s.candle_ingestion_progress || '';
+    const quality = s.research_data_status || s.research_data_quality || 'unknown';
     const qualityLabel = quality === 'exact' ? 'EXACT DATA' : quality === 'degraded_incomplete_90pct_plus' ? 'DEGRADED DATA · PROMOTION BLOCKED' : quality === 'repair_only_below_90pct_or_gap' ? 'REPAIR ONLY' : quality.toUpperCase();
-    const recovering = /backfill|repair|incomplete/i.test(ingestion) || /complete research snapshot/i.test(s.backtest_cycle_status || '');
-    const liveStatus = recovering
-      ? `PAPER PAUSED · ${ingestion || s.backtest_cycle_status || 'repairing candle snapshot'}`
-      : s.status_message;
-    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus} · ${qualityLabel}`;
+    const dataState = s.paper_market_data_status || s.market_data_status || 'unknown';
+    const dataLabel = {
+      live_paper_cache: 'LIVE PAPER CACHE',
+      exact_paper_cache_delta_retry: 'PAPER CACHE · DELTA RETRY',
+      paper_cache_stale: 'PAPER CACHE STALE',
+      paper_cache_unavailable: 'PAPER CACHE UNAVAILABLE',
+      exact_cache: 'EXACT PAPER CACHE',
+      live_delta_retry: 'LIVE DELTA RETRY',
+      historical_repair: 'HISTORICAL REPAIR',
+      stale_execution_quote: 'STALE EXECUTION QUOTE',
+      corruption: 'CORRUPTION'
+    }[dataState] || dataState.toUpperCase();
+    const blockingDataState = dataState === 'paper_cache_stale' || dataState === 'paper_cache_unavailable' || dataState === 'stale_execution_quote' || dataState === 'corruption';
+    const liveStatus = blockingDataState
+      ? `PAPER PAUSED · ${s.status_message || dataLabel}`
+      : (dataState === 'live_paper_cache' || dataState === 'exact_cache' ? s.status_message : `${dataLabel} · ${s.status_message || ingestion}`);
+    document.getElementById('status').textContent = `${s.active_symbol} (${s.active_interval}m) · ${liveStatus} · PAPER: ${dataLabel} · RESEARCH: ${qualityLabel} · ${ingestion}`;
     document.getElementById('balance').textContent = `$${s.paper_balance.toFixed(2)}`;
     document.getElementById('tick-info').textContent = `tick ${s.tick_count}`;
 
@@ -334,9 +360,19 @@ async function refresh() {
     }).join('');
 
     renderTrades('trades-body', trades);
-    if (s.active_strategy) {
-      document.getElementById('active-strat').textContent = s.active_strategy;
+    if (s.active_paper_config_type === 'alternative_grid' && s.active_paper_alternative_params) {
+      const p = s.active_paper_alternative_params;
+      const entries = (p.entries || []).map(x => Object.keys(x)[0] || '?').join(' + ') || '?';
+      const exits = (p.exits || []).map(x => typeof x === 'string' ? x : Object.keys(x)[0] || '?').join(' + ') || '?';
+      document.getElementById('active-strat').textContent = `PAPER EXECUTOR: alternative_grid · candidate ${s.active_candidate_id || 'unattributed'} · Entries [${entries}] · Exits [${exits}]`;
+    } else {
+      document.getElementById('active-strat').textContent = `PAPER EXECUTOR: legacy StrategyParams · candidate ${s.active_candidate_id || 'unattributed'} · ${s.active_strategy || 'not configured'}`;
     }
+    const promotion = staged.promotion_status || 'NOT_ATTEMPTED';
+    const promoted = promotion === 'PROMOTED' || promotion === 'promoted';
+    const fw = staged.full_window || {};
+    const pm = `status ${promotion} · candidate ${staged.promotion_candidate_id || 'none'} · return ${Number.isFinite(fw.total_return_pct) ? fw.total_return_pct.toFixed(2) + '%' : '--'} · DD ${Number.isFinite(fw.max_drawdown_pct) ? fw.max_drawdown_pct.toFixed(2) + '%' : '--'} · trades ${fw.trade_count ?? '--'} · ${staged.promotion_detail || 'No promotion attempted'}`;
+    document.getElementById('promotion-summary').textContent = promoted ? `PROMOTED · ${pm}` : pm;
     const cbody = document.getElementById('candidates-body');
     const cands = s.top_candidates || [];
     if (cands.length > 0) {
@@ -419,9 +455,41 @@ fn is_dashboard_candidate(metrics: &serde_json::Value) -> bool {
     campaigns > 0 && trades > 0
 }
 
+fn current_candidates_are_visible(
+    phase: tr_strategy::staged_telemetry::StagedResearchPhase,
+    cycle_status: &str,
+) -> bool {
+    phase == tr_strategy::staged_telemetry::StagedResearchPhase::Completed
+        && cycle_status.starts_with("Completed")
+}
+
+fn staged_manual_promotion_eligibility(
+    telemetry: &tr_strategy::staged_telemetry::StagedResearchTelemetry,
+    pending: bool,
+) -> (bool, String) {
+    use tr_strategy::staged_telemetry::{StagedPromotionStatus, StagedResearchOutcome};
+    if telemetry.promotion_status == StagedPromotionStatus::Promoted {
+        return (false, "candidate is already promoted".to_string());
+    }
+    if telemetry.outcome == StagedResearchOutcome::Promotable {
+        if !pending {
+            return (
+                false,
+                "qualified staged winner has no pending promotion evidence".to_string(),
+            );
+        }
+        return (
+            true,
+            "qualified staged winner is eligible for manual promotion".to_string(),
+        );
+    }
+    (false, telemetry.promotion_detail.clone())
+}
+
 #[allow(clippy::collapsible_if)]
 fn load_active_and_top_candidates(
     config_root: &std::path::Path,
+    show_current_candidates: bool,
 ) -> (String, Vec<serde_json::Value>) {
     let paper_path = config_root
         .join("strategies")
@@ -474,6 +542,9 @@ fn load_active_and_top_candidates(
         }
     }
     let mut top_candidates = Vec::new();
+    if !show_current_candidates {
+        return (active_strategy, top_candidates);
+    }
     if let Some((_, path)) = latest {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -671,7 +742,7 @@ fn build_trader_24h_status(
     let position_side = if position_open { Some("LONG") } else { None };
     let position_qty = open_pos.map(|p| p.qty).unwrap_or(snap_24h.position_qty);
     let position_entry_price = open_pos.map(|p| p.entry_price).unwrap_or(0.0);
-    let (active_strategy, _) = load_active_and_top_candidates(config_root_24h);
+    let (active_strategy, _) = load_active_and_top_candidates(config_root_24h, true);
     let last = last_update_24h.load(Ordering::Relaxed);
     let next_update_secs = if last == 0 {
         0
@@ -756,6 +827,28 @@ async fn spawn_web_gui(
                 } else if req.starts_with("POST /api/run-research-now") {
                     runner.trigger_backtest();
                     ("202 Accepted", "application/json", r#"{"ok":true,"message":"Research cycle queued; existing safety and in-flight guards remain active."}"#.to_string())
+                } else if req.starts_with("POST /api/promote-staged") {
+                    let snap = runner.get_snapshot();
+                    let (eligible, reason) = staged_manual_promotion_eligibility(
+                        &snap.staged_research,
+                        snap.staged_promotion_pending,
+                    );
+                    if !eligible {
+                        (
+                            "409 Conflict",
+                            "application/json",
+                            serde_json::json!({"ok":false,"eligible":false,"message":reason})
+                                .to_string(),
+                        )
+                    } else {
+                        runner.promote_pending_staged();
+                        (
+                            "202 Accepted",
+                            "application/json",
+                            serde_json::json!({"ok":true,"eligible":true,"message":reason})
+                                .to_string(),
+                        )
+                    }
                 } else if req.starts_with("POST /api/apply-latest-24h") {
                     let snap_24h = runner_24h.get_snapshot();
                     if has_open_position(&snap_24h) {
@@ -791,8 +884,12 @@ async fn spawn_web_gui(
                 {
                     let snap = runner.get_snapshot();
                     let snap_24h = runner_24h.get_snapshot();
+                    let show_current_candidates = current_candidates_are_visible(
+                        snap.staged_research.phase,
+                        &snap.backtest_cycle_status,
+                    );
                     let (active_strategy, top_candidates) =
-                        load_active_and_top_candidates(&config_root);
+                        load_active_and_top_candidates(&config_root, show_current_candidates);
                     let trader_24h =
                         build_trader_24h_status(&snap_24h, &config_root_24h, &last_update_24h);
                     let mut val =
@@ -916,7 +1013,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_dashboard_candidate;
+    use super::{
+        DASHBOARD_HTML, current_candidates_are_visible, is_dashboard_candidate,
+        staged_manual_promotion_eligibility,
+    };
     use serde_json::json;
 
     #[test]
@@ -943,5 +1043,76 @@ mod tests {
             "fill_count": 1,
             "weak_evidence": true
         })));
+    }
+
+    #[test]
+    fn stale_candidates_are_hidden_during_running_or_failed_cycle() {
+        use tr_strategy::staged_telemetry::StagedResearchPhase;
+
+        assert!(!current_candidates_are_visible(
+            StagedResearchPhase::Running,
+            "Running backtest cycle..."
+        ));
+        assert!(!current_candidates_are_visible(
+            StagedResearchPhase::Failed,
+            "Research failed: timeout"
+        ));
+        assert!(current_candidates_are_visible(
+            StagedResearchPhase::Completed,
+            "Completed (2 watchlist)"
+        ));
+    }
+
+    #[test]
+    fn dashboard_contains_authoritative_promotion_summary() {
+        assert!(DASHBOARD_HTML.contains("promotion-summary"));
+        assert!(DASHBOARD_HTML.contains("promotion_candidate_id"));
+        assert!(DASHBOARD_HTML.contains("promotion_detail"));
+    }
+
+    #[test]
+    fn dashboard_uses_authoritative_market_data_taxonomy() {
+        for state in [
+            "live_paper_cache",
+            "exact_paper_cache_delta_retry",
+            "paper_cache_stale",
+            "paper_cache_unavailable",
+            "exact_cache",
+            "live_delta_retry",
+            "historical_repair",
+            "stale_execution_quote",
+            "corruption",
+        ] {
+            assert!(DASHBOARD_HTML.contains(state));
+        }
+        assert!(DASHBOARD_HTML.contains("s.paper_market_data_status"));
+        assert!(DASHBOARD_HTML.contains("s.research_data_status"));
+        assert!(DASHBOARD_HTML.contains("s.research_repair_status"));
+    }
+
+    #[test]
+    fn manual_promotion_reports_exact_eligibility_reason() {
+        use tr_strategy::staged_telemetry::{
+            StagedPromotionStatus, StagedResearchOutcome, StagedResearchTelemetry,
+        };
+        let mut telemetry = StagedResearchTelemetry::default();
+        telemetry.outcome = StagedResearchOutcome::Promotable;
+        assert!(staged_manual_promotion_eligibility(&telemetry, true).0);
+        let (eligible, reason) = staged_manual_promotion_eligibility(&telemetry, false);
+        assert!(!eligible);
+        assert_eq!(
+            reason,
+            "qualified staged winner has no pending promotion evidence"
+        );
+        telemetry.outcome = StagedResearchOutcome::NoData;
+        telemetry.promotion_detail = "DD gate failed: 5.1%".into();
+        let (eligible, reason) = staged_manual_promotion_eligibility(&telemetry, true);
+        assert!(!eligible);
+        assert_eq!(reason, "DD gate failed: 5.1%");
+        telemetry.promotion_status = StagedPromotionStatus::Promoted;
+        assert_eq!(
+            staged_manual_promotion_eligibility(&telemetry, true).1,
+            "candidate is already promoted"
+        );
     }
 }

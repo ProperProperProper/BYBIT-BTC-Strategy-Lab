@@ -387,6 +387,18 @@ impl StagedResearchTelemetry {
             StagedResearchOutcome::ImplementationFailure
         };
         self.error = Some(error);
+        // A failed cycle must not leave the previous cycle's winner looking
+        // current. Detailed historical reports remain on disk for audit, but
+        // all live candidate/promotion projections are cleared.
+        self.stages.clear();
+        self.full_window = None;
+        self.finalist_pair_coverage = None;
+        self.best_over_drawdown = None;
+        self.research_leader_id = None;
+        self.promotion_candidate_id = None;
+        self.promotion_evidence_complete = false;
+        self.report_path = None;
+        self.backtest_report_path = None;
         if self.promotion_status != StagedPromotionStatus::Rejected {
             self.promotion_status = StagedPromotionStatus::NotAttempted;
             self.promotion_detail = "Not attempted because staged research failed".to_string();
@@ -412,6 +424,29 @@ mod tests {
         assert_eq!(status.promotion_detail, "drawdown exceeded");
         status.begin("next.json");
         assert_eq!(status.promotion_status, StagedPromotionStatus::NotAttempted);
+    }
+
+    #[test]
+    fn failure_clears_live_candidate_and_promotion_projection() {
+        let mut status = StagedResearchTelemetry::default();
+        status.begin("current.json");
+        status.stages.push(StagedStageTelemetry {
+            stage: ResearchStageKind::EntryFinalists,
+            stage_name: "entry_finalists".into(),
+            candidates_requested: 1,
+            candidates_evaluated: 1,
+            finalist_count: 1,
+            trade_count: 1,
+        });
+        status.research_leader_id = Some("leader".into());
+        status.promotion_candidate_id = Some("winner".into());
+        status.promotion_evidence_complete = true;
+        status.fail("research worker terminated unexpectedly");
+        assert!(status.stages.is_empty());
+        assert!(status.research_leader_id.is_none());
+        assert!(status.promotion_candidate_id.is_none());
+        assert!(!status.promotion_evidence_complete);
+        assert!(status.report_path.is_none());
     }
 
     #[test]

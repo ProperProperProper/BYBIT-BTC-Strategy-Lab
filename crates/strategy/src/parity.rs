@@ -5,6 +5,130 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tr_core::Bar;
 
+/// The three result domains are intentionally separate.  A result from one
+/// domain must never be silently presented as evidence from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultLedgerKind {
+    InSample,
+    ChronologicalValidation,
+    LivePaper,
+}
+
+impl ResultLedgerKind {
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::InSample => "in_sample.json",
+            Self::ChronologicalValidation => "chronological_validation.json",
+            Self::LivePaper => "live_paper.json",
+        }
+    }
+}
+
+/// Provenance attached to one result ledger.  `scored_*` describes the bars
+/// used for the reported result; source bounds include any indicator warmup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultLedgerMetadata {
+    pub schema_version: u32,
+    pub ledger_kind: ResultLedgerKind,
+    pub run_id: String,
+    pub candidate_fingerprint: String,
+    pub symbol: String,
+    pub interval_minutes: usize,
+    pub source_start_ts: Option<i64>,
+    pub source_end_ts: Option<i64>,
+    pub scored_start_ts: Option<i64>,
+    pub scored_end_ts: Option<i64>,
+    pub source_data_hash: String,
+    pub created_at_ts: i64,
+    /// The validation ledger may refer to the in-sample run that generated
+    /// its candidate, but it owns an independent result and data range.
+    pub parent_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultLedger {
+    pub metadata: ResultLedgerMetadata,
+    pub result: BacktestResult,
+    pub execution_ledger: Vec<ExecutionLedgerRow>,
+}
+
+impl ResultLedger {
+    pub fn from_result(
+        metadata: ResultLedgerMetadata,
+        result: BacktestResult,
+        initial_balance: f64,
+    ) -> Result<Self, String> {
+        let ledger = Self {
+            metadata,
+            execution_ledger: execution_ledger(&result, initial_balance),
+            result,
+        };
+        ledger.validate()?;
+        Ok(ledger)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.metadata.run_id.trim().is_empty()
+            || self.metadata.candidate_fingerprint.trim().is_empty()
+        {
+            return Err("result ledger identity is incomplete".into());
+        }
+        if self.metadata.symbol != self.result.symbol
+            || self.metadata.interval_minutes != self.result.interval
+        {
+            return Err("result ledger identity does not match result".into());
+        }
+        if let (Some(start), Some(end)) =
+            (self.metadata.scored_start_ts, self.metadata.scored_end_ts)
+            && start >= end
+        {
+            return Err("result ledger scored range is not chronological".into());
+        }
+        if let (Some(start), Some(end)) =
+            (self.metadata.source_start_ts, self.metadata.source_end_ts)
+            && start >= end
+        {
+            return Err("result ledger source range is not chronological".into());
+        }
+        if self.execution_ledger.iter().any(|row| {
+            !row.fill_price.is_finite() || !row.quantity.is_finite() || !row.balance.is_finite()
+        }) {
+            return Err("result ledger contains non-finite execution data".into());
+        }
+        Ok(())
+    }
+}
+
+/// Validate that the ledgers remain distinct and chronologically ordered.
+/// Equal or overlapping validation/paper windows are rejected as provenance
+/// ambiguity, not repaired by relabelling a result.
+pub fn validate_result_ledger_separation(ledgers: &[ResultLedger]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for ledger in ledgers {
+        ledger.validate()?;
+        if !seen.insert(ledger.metadata.ledger_kind) {
+            return Err("duplicate result ledger kind".into());
+        }
+    }
+    let validation = ledgers
+        .iter()
+        .find(|l| l.metadata.ledger_kind == ResultLedgerKind::ChronologicalValidation);
+    let paper = ledgers
+        .iter()
+        .find(|l| l.metadata.ledger_kind == ResultLedgerKind::LivePaper);
+    if let (Some(validation), Some(paper)) = (validation, paper)
+        && let (Some(validation_end), Some(paper_start)) = (
+            validation.metadata.scored_end_ts,
+            paper.metadata.scored_start_ts,
+        )
+        && paper_start < validation_end
+    {
+        return Err("live-paper ledger starts before chronological validation ends".into());
+    }
+    Ok(())
+}
+
 /// One immutable execution record. `campaign_id` keeps all fills belonging to
 /// one position together.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,5 +606,106 @@ mod tests {
         let report = compare_execution_ledgers(&rows, &nan_rows);
         assert!(!report.equal);
         assert!(report.mismatches.contains(&"row[0].balance".to_string()));
+    }
+
+    #[test]
+    fn result_ledgers_are_separate_and_chronological() {
+        let result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 100.0,
+            funding_pnl: 0.0,
+            opportunity_count: 1,
+        };
+        let metadata =
+            |kind: ResultLedgerKind, run_id: &str, start: i64, end: i64| ResultLedgerMetadata {
+                schema_version: 1,
+                ledger_kind: kind,
+                run_id: run_id.into(),
+                candidate_fingerprint: "candidate-1".into(),
+                symbol: "BTCUSDT".into(),
+                interval_minutes: 35,
+                source_start_ts: Some(start),
+                source_end_ts: Some(end),
+                scored_start_ts: Some(start),
+                scored_end_ts: Some(end),
+                source_data_hash: format!("hash-{run_id}"),
+                created_at_ts: end,
+                parent_run_id: None,
+            };
+        let in_sample = ResultLedger::from_result(
+            metadata(ResultLedgerKind::InSample, "is", 0, 100),
+            result.clone(),
+            100.0,
+        )
+        .unwrap();
+        let validation = ResultLedger::from_result(
+            metadata(ResultLedgerKind::ChronologicalValidation, "cv", 100, 200),
+            result.clone(),
+            100.0,
+        )
+        .unwrap();
+        let paper = ResultLedger::from_result(
+            metadata(ResultLedgerKind::LivePaper, "paper", 200, 300),
+            result,
+            100.0,
+        )
+        .unwrap();
+        assert!(validate_result_ledger_separation(&[in_sample, validation, paper]).is_ok());
+    }
+
+    #[test]
+    fn result_ledger_rejects_overlapping_live_paper_window() {
+        let result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 100.0,
+            funding_pnl: 0.0,
+            opportunity_count: 0,
+        };
+        let meta = |kind| ResultLedgerMetadata {
+            schema_version: 1,
+            ledger_kind: kind,
+            run_id: format!("{kind:?}"),
+            candidate_fingerprint: "candidate-1".into(),
+            symbol: "BTCUSDT".into(),
+            interval_minutes: 35,
+            source_start_ts: Some(0),
+            source_end_ts: Some(200),
+            scored_start_ts: Some(0),
+            scored_end_ts: Some(200),
+            source_data_hash: "hash".into(),
+            created_at_ts: 200,
+            parent_run_id: None,
+        };
+        let validation = ResultLedger::from_result(
+            ResultLedgerMetadata {
+                scored_end_ts: Some(100),
+                source_end_ts: Some(100),
+                ..meta(ResultLedgerKind::ChronologicalValidation)
+            },
+            result.clone(),
+            100.0,
+        )
+        .unwrap();
+        let paper =
+            ResultLedger::from_result(meta(ResultLedgerKind::LivePaper), result, 100.0).unwrap();
+        assert!(validate_result_ledger_separation(&[validation, paper]).is_err());
     }
 }

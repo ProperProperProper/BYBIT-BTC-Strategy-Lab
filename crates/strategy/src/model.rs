@@ -526,7 +526,7 @@ pub struct StrategySignal {
     pub exit_mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trade {
     pub entry_time: String,
     pub exit_time: String,
@@ -572,7 +572,7 @@ pub const MIN_BACKTEST_TRADES: usize = 3;
 /// by every promotion and ranking path, so a result at 5% is rejected.
 pub const MAX_FULL_WINDOW_DRAWDOWN_PCT: f64 = 4.99;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BacktestResult {
     pub symbol: String,
     pub interval: usize,
@@ -591,6 +591,14 @@ pub struct BacktestResult {
     /// position, sizing, and fill filters. This is opportunity telemetry only.
     #[serde(default)]
     pub opportunity_count: usize,
+}
+
+impl BacktestResult {
+    /// Gross trading PnL, execution costs, and funding carry. Telemetry only;
+    /// this deliberately does not alter candidate eligibility or promotion.
+    pub fn pnl_decomposition(&self) -> crate::derivatives::PnlDecomposition {
+        crate::derivatives::PnlDecomposition::from_result(self)
+    }
 }
 
 impl BacktestResult {
@@ -763,6 +771,20 @@ pub struct SignalAlert {
     pub qty: f64,
     pub pnl_aud: Option<f64>,
     pub return_pct: Option<f64>,
+    pub reason: String,
+}
+
+/// Audit-only record for a paper execution decision that was blocked or
+/// abstained. It never represents a fill and is bounded by the bot runtime.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExecutionAuditEvent {
+    pub timestamp: i64,
+    pub symbol: String,
+    pub side: String,
+    pub action: String,
+    pub category: String,
+    pub strategy: Option<String>,
+    pub regime: Option<String>,
     pub reason: String,
 }
 

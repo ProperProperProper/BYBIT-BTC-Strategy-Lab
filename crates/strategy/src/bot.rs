@@ -12,12 +12,14 @@ use crate::exits::{
     exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price,
 };
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent,
-    PaperPosition, PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType, StrategyParams,
-    StrategySignal, SymbolPaperConfig, Trade, TradeDirection, TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, ExecutionAuditEvent, MarketSessionPhase, PaperOrder,
+    PaperOrderEvent, PaperPosition, PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType,
+    StrategyParams, StrategySignal, SymbolPaperConfig, Trade, TradeDirection,
+    TradeStrategySnapshot,
 };
 
 const PAPER_DATA_RETRY_SECS: i64 = 60;
+const MAX_RECENT_EXECUTION_AUDIT_EVENTS: usize = 200;
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label,
     generate_technical_informed_candidates, is_active_promotion_eligible, is_promotion_eligible,
@@ -50,6 +52,20 @@ fn research_refresh_due(last_attempted_ts: i64, now_ts: i64) -> bool {
     last_attempted_ts <= 0 || now_ts.saturating_sub(last_attempted_ts) >= RESEARCH_REFRESH_SECS
 }
 
+const BYBIT_KLINE_MAX_PAGE: usize = 1_000;
+const RESEARCH_CACHE_FILENAME: &str = "bars.sqlite3";
+const PAPER_CACHE_FILENAME: &str = "paper_bars.sqlite3";
+
+fn bounded_1m_delta_range(last_ts: i64, now_ts: i64) -> Option<(i64, i64, usize)> {
+    let end = now_ts.div_euclid(60) * 60 - 60;
+    let start = last_ts + 60;
+    if start > end {
+        return None;
+    }
+    let count = ((end - start) / 60 + 1) as usize;
+    (count <= BYBIT_KLINE_MAX_PAGE).then_some((start, end, count))
+}
+
 #[derive(Debug, Default)]
 struct OptimizationRuntime {
     inflight: AtomicBool,
@@ -58,6 +74,9 @@ struct OptimizationRuntime {
     /// timed-out cycle is no longer active; this second guard prevents a new
     /// cycle from overlapping the old synchronous worker before it exits.
     worker_active: AtomicBool,
+    /// Generation that owns `worker_active`; a late worker cannot clear a
+    /// newer worker's liveness flag.
+    worker_active_generation: AtomicU64,
     /// Set by the bounded worker watchdog. A timed-out worker may finish later
     /// because synchronous research cannot be force-killed; its result must not
     /// overwrite the terminal failure or be treated as promotion evidence.
@@ -292,6 +311,8 @@ struct PersistedPaperState {
     trade_history: Vec<Trade>,
     last_alert: Option<SignalAlert>,
     recent_alerts: Vec<SignalAlert>,
+    #[serde(default)]
+    execution_audit_events: Vec<ExecutionAuditEvent>,
     last_traded_bar_time: HashMap<String, i64>,
     last_alerted_bar_time: HashMap<String, i64>,
     #[serde(default)]
@@ -330,6 +351,8 @@ struct PersistedPaperState {
     last_research_trigger_ts: Option<i64>,
     #[serde(default)]
     last_research_trigger_data_ts: Option<i64>,
+    #[serde(default)]
+    staged_research: crate::staged_telemetry::StagedResearchTelemetry,
     status_message: String,
 }
 
@@ -426,6 +449,7 @@ pub struct PaperChartState {
     pub positions: HashMap<String, PaperPosition>,
     pub alerts: Vec<SignalAlert>,
     pub trade_history: Vec<Trade>,
+    pub execution_audit_events: Vec<ExecutionAuditEvent>,
 }
 
 /// Reads the durable autonomous-paper fills used by standard watchlist charts.
@@ -437,6 +461,7 @@ pub fn load_paper_chart_state(root: &std::path::Path) -> Result<PaperChartState>
         positions: validated_btc_positions(state.positions)?,
         alerts: state.recent_alerts,
         trade_history: state.trade_history,
+        execution_audit_events: state.execution_audit_events,
     })
 }
 
@@ -695,6 +720,8 @@ pub struct PaperTradingBot {
     pub staged_evidence_hash: Option<String>,
     campaign_account: Option<CampaignAccount>,
     research_worker: bool,
+    /// Detached-worker ownership token; never persisted.
+    research_generation: Option<u64>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -713,6 +740,9 @@ pub struct PaperTradingBot {
     pub trade_history: Vec<Trade>,
     pub last_alert: Option<SignalAlert>,
     pub recent_alerts: Vec<SignalAlert>,
+    /// Bounded audit trail of blocked/abstained paper decisions. These are
+    /// never fills or implied executions.
+    pub execution_audit_events: Vec<ExecutionAuditEvent>,
     /// Tracks the bar timestamp for which an entry trade/alert has already executed.
     /// Strictly enforces: ONLY ONE alert and ONE trade per new signal/bar. Never re-flags old bars.
     pub last_traded_bar_time: HashMap<String, i64>,
@@ -751,6 +781,12 @@ pub struct PaperTradingBot {
     pub active_universe_count: usize,
     pub candle_ingestion_progress: String,
     pub research_data_quality: String,
+    /// Paper-only market-data state. This is sourced from the paper cache and
+    /// live candle/ticker path, never from the research repair database.
+    pub paper_market_data_status: String,
+    /// Research-only source quality and repair state.
+    pub research_data_status: String,
+    pub research_repair_status: String,
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
@@ -784,6 +820,57 @@ pub struct PaperTradingBot {
 }
 
 impl PaperTradingBot {
+    /// Rebuild the non-authoritative dashboard baseline from the persisted
+    /// paper strategy. A restart must not turn an already-active promotion
+    /// into `not_attempted`, nor re-run remediation for an old failed cycle.
+    fn restore_active_promotion_baseline(&mut self) {
+        if self.active_alternative_params.is_none() || self.staged_evidence_hash.is_none() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let retry_at = self
+            .next_research_retry_ts
+            .unwrap_or(0)
+            .max(now.saturating_add(60));
+        self.next_research_retry_ts = Some(retry_at);
+        self.optimization_runtime
+            .retry_after_ts
+            .store(retry_at as u64, Ordering::Release);
+        self.last_research_error = None;
+        if self
+            .backtest_cycle_status
+            .to_ascii_lowercase()
+            .contains("failed")
+            || self
+                .backtest_cycle_status
+                .to_ascii_lowercase()
+                .contains("error")
+            || self
+                .backtest_cycle_status
+                .to_ascii_lowercase()
+                .contains("panic")
+        {
+            self.backtest_cycle_status =
+                "Active paper promotion restored; research retry scheduled".to_string();
+        }
+        if let Ok(mut status) = self.optimization_runtime.status.lock() {
+            *status = self.backtest_cycle_status.clone();
+        }
+        self.staged_research.phase = crate::staged_telemetry::StagedResearchPhase::Completed;
+        self.staged_research.current_stage = None;
+        self.staged_research.current_stage_name = "completed".to_string();
+        self.staged_research.promotion_status =
+            crate::staged_telemetry::StagedPromotionStatus::Promoted;
+        self.staged_research.outcome = crate::staged_telemetry::StagedResearchOutcome::Promotable;
+        self.staged_research.promotion_detail =
+            "Active paper promotion restored; awaiting next research refresh".to_string();
+        self.staged_research.error = None;
+        self.staged_research.updated_at_ts = Some(now);
+        if let Ok(mut staged) = self.optimization_runtime.staged_research.lock() {
+            *staged = self.staged_research.clone();
+        }
+    }
+
     /// Selects the next bounded source range to repair.  Internal holes take
     /// precedence over extending the historical head, so a one-candle gap is
     /// repaired with a one-candle request rather than a full-window download.
@@ -809,6 +896,15 @@ impl PaperTradingBot {
 
     fn near_complete_research_source(bars: &[Bar]) -> bool {
         tr_data::has_near_complete_contiguous_source(bars)
+            || tr_data::has_near_complete_single_gap_source(bars)
+    }
+
+    fn validated_contiguous_suffix(bars: &[Bar]) -> &[Bar] {
+        bars.windows(2)
+            .enumerate()
+            .rev()
+            .find(|(_, pair)| pair[1].ts - pair[0].ts != 60)
+            .map_or(bars, |(index, _)| &bars[index + 1..])
     }
 
     fn complete_research_source_at(bars: &[Bar], now_ts: i64) -> bool {
@@ -828,6 +924,18 @@ impl PaperTradingBot {
         bars.windows(2).any(|pair| pair[1].ts - pair[0].ts > 60)
     }
 
+    fn delta_failure_status(source_complete: bool) -> &'static str {
+        if source_complete {
+            "Live delta unavailable; exact cached window usable; retrying in background"
+        } else {
+            "Historical candle repair unavailable; retrying"
+        }
+    }
+
+    fn ingestion_allows_research(progress: &str) -> bool {
+        !progress.starts_with("Live delta unavailable;")
+    }
+
     /// Publish one authoritative research failure state for every worker
     /// termination path.  This is deliberately separate from remediation:
     /// recording the failure must happen even when recovery itself fails.
@@ -835,6 +943,11 @@ impl PaperTradingBot {
         let error = error.into();
         self.last_research_error = Some(error.clone());
         self.backtest_cycle_status = format!("Research cycle failed: {error}");
+        // A failed cycle owns no current candidates or promotion evidence.
+        // Keep historical reports on disk, but clear every live projection so
+        // a failed worker cannot leave a stale winner visible or activatable.
+        self.top_six_candidates.clear();
+        let _ = crate::storage::clear_backtest_stats(&self.config_root, tr_data::BYBIT_SYMBOL);
         self.staged_research.fail(error.clone());
         let retry_at = chrono::Utc::now().timestamp().saturating_add(60);
         self.next_research_retry_ts = Some(retry_at);
@@ -849,8 +962,83 @@ impl PaperTradingBot {
             .store(retry_at as u64, Ordering::Release);
     }
 
+    /// A worker returning `Ok(())` is not sufficient evidence of success: the
+    /// staged lifecycle must also have published a terminal phase. This closes
+    /// the gap where a detached worker exits cleanly but leaves `RUNNING`
+    /// telemetry and no candidates/error for the next paper tick.
+    fn reconcile_worker_terminal_publication(&mut self, cycle_succeeded: bool) -> bool {
+        if cycle_succeeded
+            && self.staged_research.phase == crate::staged_telemetry::StagedResearchPhase::Running
+        {
+            self.record_research_failure(
+                "research worker exited without terminal staged telemetry publication",
+            );
+            return false;
+        }
+        cycle_succeeded
+    }
+
+    fn prepare_admitted_research_worker(worker: &mut Self, force: bool) {
+        worker.last_backtest_completed_ts = None;
+        if force {
+            worker.pending_full_universe_test = true;
+        }
+    }
+
     pub fn research_inflight(&self) -> bool {
         self.optimization_runtime.inflight.load(Ordering::Acquire)
+    }
+
+    fn reconcile_orphaned_research_state(&mut self) {
+        if self.optimization_runtime.inflight.load(Ordering::Acquire) {
+            return;
+        }
+        let shared = self
+            .optimization_runtime
+            .staged_research
+            .lock()
+            .ok()
+            .map(|staged| staged.clone());
+        let shared_running = shared.as_ref().is_some_and(|staged| {
+            staged.phase == crate::staged_telemetry::StagedResearchPhase::Running
+        });
+        let bot_running =
+            self.staged_research.phase == crate::staged_telemetry::StagedResearchPhase::Running;
+        if !shared_running && !bot_running {
+            return;
+        }
+        let reason = shared
+            .as_ref()
+            .and_then(|staged| staged.error.clone())
+            .or_else(|| self.last_research_error.clone())
+            .or_else(|| {
+                self.optimization_runtime
+                    .status
+                    .lock()
+                    .ok()
+                    .filter(|status| !status.is_empty())
+                    .map(|status| status.clone())
+            })
+            .unwrap_or_else(|| {
+                "research worker exited without publishing a terminal result".into()
+            });
+        let terminal_reason = if reason.to_ascii_lowercase().contains("failed")
+            || reason.to_ascii_lowercase().contains("timed out")
+            || reason.to_ascii_lowercase().contains("exited")
+        {
+            reason
+        } else {
+            format!("research worker exited: {reason}")
+        };
+        self.staged_research.fail(terminal_reason.clone());
+        if let Ok(mut staged) = self.optimization_runtime.staged_research.lock() {
+            staged.fail(terminal_reason.clone());
+        }
+        self.last_research_error = Some(terminal_reason.clone());
+        self.top_six_candidates.clear();
+        self.backtest_cycle_status = format!("Research failed: {terminal_reason}");
+        self.next_research_retry_ts = Some(chrono::Utc::now().timestamp().saturating_add(60));
+        let _ = self.persist_state();
     }
 
     const MAX_RECENT_ALERTS: usize = 500;
@@ -873,6 +1061,7 @@ impl PaperTradingBot {
             staged_evidence_hash: None,
             campaign_account: None,
             research_worker: false,
+            research_generation: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -891,6 +1080,7 @@ impl PaperTradingBot {
             trade_history: Vec::new(),
             last_alert: None,
             recent_alerts: Vec::new(),
+            execution_audit_events: Vec::new(),
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             pending_entries: HashMap::new(),
@@ -914,6 +1104,9 @@ impl PaperTradingBot {
             active_universe_count: 0,
             candle_ingestion_progress: "Idle".to_string(),
             research_data_quality: "unknown".to_string(),
+            paper_market_data_status: "unknown".to_string(),
+            research_data_status: "unknown".to_string(),
+            research_repair_status: "idle".to_string(),
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
@@ -953,6 +1146,10 @@ impl PaperTradingBot {
             bot.status_message = format!("FAIL-CLOSED: strategy reload failed: {e:#}");
             tracing::error!(%e, "promoted paper strategy could not be reloaded after state restore; trading stopped");
         }
+        bot.restore_active_promotion_baseline();
+        if let Err(e) = bot.persist_state() {
+            tracing::warn!("active promotion baseline could not be persisted after restore: {e:#}");
+        }
         if !bot.positions.is_empty()
             && let Ok(mut sys) = load_trading_system(&bot.config_root)
         {
@@ -972,7 +1169,7 @@ impl PaperTradingBot {
     /// initial call here remains useful for runtime-owned callers and tests.
     pub(crate) fn start_persisted_market_feed(&self) {
         let bybit = self.bybit.clone();
-        let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+        let cache_path = runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME);
         // The persisted feed contains a blocking SQLite persistence bridge and
         // a long-lived websocket reader.  It must never share the runner's
         // current-thread Tokio executor: doing so can starve the command/tick
@@ -1087,8 +1284,19 @@ impl PaperTradingBot {
     }
 
     async fn fetch_1m_bybit(&mut self, sym: &str, limit: usize, bypass_cooldown: bool) -> Vec<Bar> {
+        self.fetch_1m_bybit_from_cache(sym, limit, bypass_cooldown, RESEARCH_CACHE_FILENAME)
+            .await
+    }
+
+    async fn fetch_1m_bybit_from_cache(
+        &mut self,
+        sym: &str,
+        limit: usize,
+        bypass_cooldown: bool,
+        cache_filename: &str,
+    ) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
-            let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+            let cache_path = runtime_dir(&self.config_root).join(cache_filename);
             if !bypass_cooldown {
                 // A full in-memory window is not sufficient evidence that it is
                 // usable: after a restart or websocket stall it can contain an
@@ -1107,9 +1315,23 @@ impl PaperTradingBot {
                 // backfill, or recovery when the stream is stale.
                 if let Ok(cache) = tr_data::BarCache::open(&cache_path)
                     && let Ok(cached) = cache.load(sym, Timeframe::M1, limit)
-                    && Self::valid_1m_window(&cached, limit, 120)
+                    && Self::valid_1m_window(&cached, limit, 180)
                 {
                     return cached;
+                }
+                // Paper execution does not require the extra forming-bucket
+                // completion margin used by research. If that margin is
+                // temporarily unavailable, an exact validated research cache
+                // is still a valid execution fallback while delta recovery
+                // retries in the background.
+                let execution_limit = limit.min(tr_data::REQUIRED_ONE_MINUTE_BARS);
+                if let Ok(cache) = tr_data::BarCache::open(&cache_path)
+                    && let Ok(cached) = cache.load(sym, Timeframe::M1, execution_limit)
+                    && let Some(fallback) =
+                        Self::validated_execution_fallback(&cached, execution_limit, 180)
+                {
+                    tracing::warn!(symbol = %sym, requested = limit, available = execution_limit, "using validated exact candle cache while delta recovery is unavailable");
+                    return fallback;
                 }
             }
             let now = chrono::Utc::now().timestamp();
@@ -1125,6 +1347,62 @@ impl PaperTradingBot {
                     .unwrap_or_default();
             }
             self.last_candle_recovery_ts = Some(now);
+            // Repair a current/stale tail incrementally. Never turn a weeks-old
+            // cache into a many-thousand-page REST request under the paper tick
+            // timeout; the ingestion scheduler owns larger historical repairs.
+            if let Ok(cache) = tr_data::BarCache::open(&cache_path)
+                && let Ok(cached) = cache.load(sym, Timeframe::M1, 100_000)
+                && let Some(last_ts) = cached.last().map(|bar| bar.ts)
+            {
+                if let Some((start_ts, end_ts, delta_count)) = bounded_1m_delta_range(last_ts, now)
+                {
+                    let delta = tokio::time::timeout(
+                        Duration::from_secs(12),
+                        self.bybit.fetch_1m_candles(
+                            sym,
+                            start_ts * 1_000,
+                            end_ts * 1_000,
+                            delta_count,
+                        ),
+                    )
+                    .await;
+                    if let Ok(Ok(delta)) = delta {
+                        let mut merged = cached;
+                        merged.extend(delta);
+                        merged.sort_by_key(|bar| bar.ts);
+                        merged.dedup_by_key(|bar| bar.ts);
+                        let bars = merged
+                            .into_iter()
+                            .rev()
+                            .take(limit)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>();
+                        if Self::valid_1m_window(&bars, limit, 180) {
+                            if let Ok(mut cache) = tr_data::BarCache::open(&cache_path) {
+                                let _ = cache.store_bybit_btc_1m(&bars);
+                            }
+                            return bars;
+                        }
+                    }
+                } else if now.saturating_sub(last_ts) > 1_000 * 60 {
+                    tracing::warn!(
+                        symbol = %sym,
+                        last_ts,
+                        "Bybit cache is more than 1,000 minutes stale; deferring to bounded chunk repair"
+                    );
+                    return Vec::new();
+                }
+            }
+            if limit > BYBIT_KLINE_MAX_PAGE {
+                tracing::warn!(
+                    symbol = %sym,
+                    limit,
+                    "refusing monolithic Bybit 1m recovery; bounded ingestion repair required"
+                );
+                return Vec::new();
+            }
             // Recovery is bounded and active: a transient websocket/REST
             // failure should repair the cache quickly instead of merely
             // pausing the strategy. Three short retries avoid both stale
@@ -1195,7 +1473,14 @@ impl PaperTradingBot {
         let Some(last) = bars.last() else {
             return false;
         };
-        if last.ts > now || now.saturating_sub(last.ts) > max_age || last.ts % 60 != 0 {
+        // The current minute is still forming. Only a strictly prior minute
+        // may enter paper execution, so a live delta failure cannot turn a
+        // partial candle into a causal signal.
+        let latest_completed_ts = now.div_euclid(60) * 60 - 60;
+        if last.ts > latest_completed_ts
+            || now.saturating_sub(last.ts) > max_age
+            || last.ts % 60 != 0
+        {
             return false;
         }
         if !bars.iter().all(|bar| {
@@ -1222,25 +1507,33 @@ impl PaperTradingBot {
             .all(|pair| pair[0].ts > 0 && pair[1].ts - pair[0].ts == 60)
     }
 
-    async fn paper_bbo(&mut self, sym: &str) -> Option<(f64, f64)> {
+    fn validated_execution_fallback(
+        bars: &[Bar],
+        required: usize,
+        max_age: i64,
+    ) -> Option<Vec<Bar>> {
+        Self::valid_1m_window(bars, required, max_age)
+            .then(|| bars[bars.len() - required..].to_vec())
+    }
+
+    async fn paper_current_price(&mut self, sym: &str) -> Option<f64> {
         if !sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
             return None;
         }
-        if let Some(bbo) = self.bybit.best_bid_ask().await {
-            return Some(bbo);
-        }
-        match self.bybit.fetch_best_bid_ask_rest().await {
-            Ok(bbo) => Some(bbo),
+        match self.bybit.fetch_last_price().await {
+            Ok(price) if price.is_finite() && price > 0.0 => Some(price),
             Err(error) => {
-                tracing::warn!(symbol = %sym, %error, "Bybit WebSocket and REST BBO unavailable; paper execution is blocked");
+                tracing::warn!(symbol = %sym, %error, "Bybit current ticker unavailable; paper execution is blocked");
                 None
             }
+            _ => None,
         }
     }
 
+    #[cfg(test)]
     fn paper_mark_price(bbo: Option<(f64, f64)>) -> Option<f64> {
-        bbo.map(|(bid, _ask)| bid)
-            .filter(|bid| bid.is_finite() && *bid > 0.0)
+        bbo.map(|(bid, _)| bid)
+            .filter(|price| price.is_finite() && *price > 0.0)
     }
 
     fn merge_candles_map(
@@ -1331,16 +1624,17 @@ impl PaperTradingBot {
             RemediationAction::QuarantineAndRebuildData | RemediationAction::RepairDataAndRetry => {
                 let dir = runtime_dir(&self.config_root).join("recovery");
                 std::fs::create_dir_all(&dir)?;
-                // Quarantine the durable cache as well as the in-memory
-                // history.  Draining only `candle_history` is insufficient:
-                // the next restart would reopen the same corrupt SQLite
-                // database and reintroduce the fault before REST repair.
+                // Do not quarantine the durable candle cache for a repairable
+                // gap or stale delta.  The cache is the paper executor's
+                // validated fallback and the ingestion scheduler can repair
+                // individual ranges in place.  Moving it here destroyed the
+                // usable live window and forced a full cold rebuild.
                 let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
                 let cache_quarantine = dir.join(format!(
                     "bars.sqlite3.quarantine-{}",
                     chrono::Utc::now().timestamp_millis()
                 ));
-                if cache_path.exists() {
+                if false && cache_path.exists() {
                     std::fs::rename(&cache_path, &cache_quarantine)?;
                     for suffix in ["-wal", "-shm"] {
                         let sidecar = cache_path.with_file_name(format!(
@@ -1369,7 +1663,11 @@ impl PaperTradingBot {
                     "unclean-candle-history-{}.json",
                     chrono::Utc::now().timestamp_millis()
                 ));
-                let bars: Vec<_> = self.candle_history.drain().collect();
+                let bars: Vec<_> = self
+                    .candle_history
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 if !bars.is_empty() {
                     std::fs::write(&source, serde_json::to_vec(&bars)?)?;
                     std::fs::rename(&source, &quarantine)?;
@@ -1469,8 +1767,12 @@ impl PaperTradingBot {
         let action = if lower.contains("retry exhausted")
             || lower.contains("paused after")
             || lower.contains("worker panicked")
+            || lower.contains("worker terminated")
         {
-            RemediationAction::PauseFailClosed
+            // Research is advisory. A bounded worker failure must not stop an
+            // otherwise safe paper executor; it schedules a fresh exploration
+            // and leaves the last qualified paper strategy untouched.
+            RemediationAction::RetainTelemetryAndMutateCandidate
         } else if lower.contains("jepa") || lower.contains("neural") || lower.contains("feature") {
             RemediationAction::RebuildJepaFromCompletedCandles
         } else if lower.contains("parity") || lower.contains("causal") {
@@ -1503,6 +1805,21 @@ impl PaperTradingBot {
         Ok(true)
     }
 
+    fn research_failure_is_safety_critical(error: &str) -> bool {
+        let lower = error.to_ascii_lowercase();
+        [
+            "liquidation",
+            "drawdown",
+            "non-finite",
+            "corrupt paper state",
+            "persisted paper state",
+            "parity failure",
+            "unsafe execution",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    }
+
     fn record_alert(&mut self, alert: SignalAlert) {
         self.last_alert = Some(alert.clone());
         self.recent_alerts.push(alert);
@@ -1513,6 +1830,48 @@ impl PaperTradingBot {
         if excess > 0 {
             self.recent_alerts.drain(..excess);
         }
+    }
+
+    fn record_execution_block(
+        &mut self,
+        symbol: &str,
+        side: &str,
+        action: &str,
+        category: &str,
+        reason: &str,
+    ) {
+        let event = ExecutionAuditEvent {
+            timestamp: chrono::Utc::now().timestamp(),
+            symbol: symbol.to_string(),
+            side: side.to_string(),
+            action: action.to_string(),
+            category: category.to_string(),
+            strategy: Some(if self.active_alternative_params.is_some() {
+                "alternative_grid".to_string()
+            } else {
+                "legacy_strategy_params".to_string()
+            }),
+            regime: Some(format!("{:?}", self.jepa_state.regime_bias)),
+            reason: reason.to_string(),
+        };
+        if self.execution_audit_events.last().is_some_and(|last| {
+            last.symbol == event.symbol
+                && last.action == event.action
+                && last.category == event.category
+                && last.reason == event.reason
+                && event.timestamp.saturating_sub(last.timestamp) < 60
+        }) {
+            return;
+        }
+        self.execution_audit_events.push(event);
+        let excess = self
+            .execution_audit_events
+            .len()
+            .saturating_sub(MAX_RECENT_EXECUTION_AUDIT_EVENTS);
+        if excess > 0 {
+            self.execution_audit_events.drain(..excess);
+        }
+        let _ = self.persist_state();
     }
 
     fn install_paper_orders(&mut self, symbol: &str, entry_price: f64, qty: f64, atr: f64) {
@@ -1848,6 +2207,8 @@ impl PaperTradingBot {
             trade_history: self.trade_history.clone(),
             last_alert: self.last_alert.clone(),
             recent_alerts: self.recent_alerts.clone(),
+            execution_audit_events: self.execution_audit_events.clone(),
+            staged_research: self.staged_research.clone(),
             last_traded_bar_time: self.last_traded_bar_time.clone(),
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
             pending_entries: self.pending_entries.clone(),
@@ -1987,6 +2348,7 @@ impl PaperTradingBot {
                 .max(0.0);
         }
         self.last_alert = state.last_alert;
+        self.staged_research = state.staged_research;
         self.recent_alerts = state.recent_alerts;
         let excess = self
             .recent_alerts
@@ -1994,6 +2356,14 @@ impl PaperTradingBot {
             .saturating_sub(Self::MAX_RECENT_ALERTS);
         if excess > 0 {
             self.recent_alerts.drain(..excess);
+        }
+        self.execution_audit_events = state.execution_audit_events;
+        let excess = self
+            .execution_audit_events
+            .len()
+            .saturating_sub(MAX_RECENT_EXECUTION_AUDIT_EVENTS);
+        if excess > 0 {
+            self.execution_audit_events.drain(..excess);
         }
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
@@ -2459,6 +2829,9 @@ impl PaperTradingBot {
         report: &crate::staged_backtester::StagedBacktestReport,
         baseline: &BacktestResult,
     ) -> Result<()> {
+        if !self.manual_promotion_authorized() {
+            bail!("staged promotion requires explicit manual approval");
+        }
         let gate = crate::staged_backtester::evaluate_staged_promotion_gate(report, baseline);
         if !gate.allowed {
             bail!("staged winner failed exact replay gate: {}", gate.reason);
@@ -2902,51 +3275,28 @@ impl PaperTradingBot {
                 && staged.research_leader_id.as_deref()
                     == Some(staged.full_window.candidate_id.as_str());
             if gate.allowed {
+                if self.research_worker
+                    && self.research_generation
+                        != Some(self.optimization_runtime.generation.load(Ordering::Acquire))
+                {
+                    return Err(anyhow::anyhow!(
+                        "research worker superseded before promotion; candidate quarantined"
+                    ));
+                }
                 crate::storage::StagedPromotionEvidence::save(
                     &self.config_root,
                     &staged,
                     &baseline,
                 )?;
-                match self.promote_staged_winner(&staged, &baseline) {
-                    Ok(()) => {
-                        self.staged_research.set_promotion(
-                            crate::staged_telemetry::StagedPromotionStatus::Promoted,
-                            "Qualified full-window winner promoted to PAPER",
-                        );
-                        self.status_message =
-                            format!("Promoted guarded full-window winner for {symbol} to PAPER");
-                        // Also write to winning_strategies so dashboard/stats
-                        // readers (load_promoted_stats) can see staged winners.
-                        let result = &staged.full_window.result;
-                        let _ = crate::storage::save_unified_strategy_pair(
-                            &self.config_root,
-                            symbol,
-                            staged.interval_minutes,
-                            &result.params,
-                            &StrategyParams::default(),
-                            result,
-                            result,
-                            result,
-                            0,
-                            "unified_long_short_winner",
-                        );
-                    }
-                    Err(error) => {
-                        if self.pending_staged_promotion.is_some() {
-                            self.staged_research.set_promotion(
-                                crate::staged_telemetry::StagedPromotionStatus::Pending,
-                                format!("Qualified winner queued for safe promotion: {error}"),
-                            );
-                            self.staged_research.finish();
-                            return Ok(staged.full_window.result);
-                        }
-                        self.staged_research.set_promotion(
-                            crate::staged_telemetry::StagedPromotionStatus::Rejected,
-                            format!("Guarded promotion failed: {error}"),
-                        );
-                        return Err(error);
-                    }
-                }
+                self.queue_staged_promotion(
+                    &staged,
+                    &baseline,
+                    "qualified; awaiting explicit manual promotion".to_string(),
+                )?;
+                self.staged_research.set_promotion(
+                    crate::staged_telemetry::StagedPromotionStatus::Pending,
+                    "Qualified staged candidate is awaiting explicit manual promotion",
+                );
             } else {
                 last_error = gate.reason.clone();
                 self.staged_research.set_promotion(
@@ -3887,8 +4237,10 @@ impl PaperTradingBot {
         self.active_universe_count = universe.len();
         if universe.is_empty() {
             self.candle_ingestion_progress = "Idle (no universe)".to_string();
+            self.research_repair_status = "idle_no_universe".to_string();
             return Ok(());
         }
+        self.research_repair_status = "checking_research_cache".to_string();
 
         let now_ts = chrono::Utc::now().timestamp();
         // Backfill the authoritative Bybit settlement events alongside candles.
@@ -3953,8 +4305,30 @@ impl PaperTradingBot {
             break;
         }
         let Some((idx, sym, latest_ts, _earliest_ts, count)) = target else {
+            // Keep the dashboard quality label derived from the current cache.
+            // The no-fetch path used to return early and preserve an old
+            // degraded value after a later exact research run completed.
+            if let Some(cache) = cache_opt.as_ref() {
+                let current = cache
+                    .load(tr_data::BYBIT_SYMBOL, Timeframe::M1, 100_000)
+                    .unwrap_or_default();
+                self.research_data_quality = if Self::complete_research_source_at(&current, now_ts)
+                {
+                    "exact"
+                } else if Self::near_complete_research_source(&current) {
+                    self.status_message =
+                        "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
+                            .to_string();
+                    "degraded_incomplete_90pct_plus"
+                } else {
+                    "repair_only_below_90pct_or_gap"
+                }
+                .to_string();
+            }
             self.candle_ingestion_progress =
                 format!("Up-to-date ({}/{})", universe.len(), universe.len());
+            self.research_data_status = self.research_data_quality.clone();
+            self.research_repair_status = "idle".to_string();
             return Ok(());
         };
 
@@ -3965,20 +4339,26 @@ impl PaperTradingBot {
         let source_complete_before = Self::complete_research_source_at(&cached_before, now_ts);
         if source_complete_before {
             self.research_data_quality = "exact".to_string();
+            self.research_data_status = "exact".to_string();
         }
         if !source_complete_before {
             if Self::near_complete_research_source(&cached_before) {
                 self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
                 self.candle_ingestion_progress = format!(
-                    "Degraded research source {}/{} contiguous 1m bars; repair continues",
+                    "Repairing degraded research source {}/{} contiguous 1m bars",
                     cached_before.len(),
                     tr_data::REQUIRED_ONE_MINUTE_BARS
                 );
-                // Paper execution may continue on validated contiguous data;
-                // exact staged research/promotion remains blocked until repair.
-                return Ok(());
+                self.research_repair_status = "repairing_degraded_source".to_string();
+                // Do not return here. Near-complete data is eligible for
+                // bounded repair, not a permanent degraded-mode bypass.
+                // Exact staged research/promotion remains blocked until the
+                // missing bars have been fetched and persisted.
             }
-            self.research_data_quality = "repair_only_below_90pct_or_gap".to_string();
+            if !Self::near_complete_research_source(&cached_before) {
+                self.research_data_quality = "repair_only_below_90pct_or_gap".to_string();
+                self.research_data_status = "repair_only".to_string();
+            }
             self.candle_ingestion_progress = format!(
                 "Backfilling {}/{} ({}, {}/{})",
                 idx + 1,
@@ -4023,6 +4403,16 @@ impl PaperTradingBot {
                 );
                 return Ok(());
             }
+            if Self::near_complete_research_source(&repaired_bars) {
+                self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                self.status_message =
+                    "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues".to_string();
+                self.candle_ingestion_progress = format!(
+                    "Live delta retry; exact contiguous cache {repaired_count}/{} usable",
+                    tr_data::REQUIRED_ONE_MINUTE_BARS
+                );
+                return Ok(());
+            }
 
             // If the tail did not close the deficit, repair only one historical
             // chunk.  The next scheduler pass resumes from the persisted cache;
@@ -4059,6 +4449,17 @@ impl PaperTradingBot {
                 .and_then(|cache| cache.load(&sym, Timeframe::M1, 100_000))
                 .unwrap_or_default();
             if !Self::complete_research_source_at(&remaining, now_ts) {
+                if Self::near_complete_research_source(&remaining) {
+                    // A contiguous near-complete window is usable for paper
+                    // execution and exploratory research. Keep repairing in
+                    // the background, but do not stop the lab for one missing
+                    // candle. Exact promotion remains guarded elsewhere.
+                    self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
+                    self.status_message =
+                        "PAPER RUNNING · DEGRADED DATA: bounded candle repair continues"
+                            .to_string();
+                    return Ok(());
+                }
                 return Err(anyhow::anyhow!(
                     "Waiting for complete research snapshot: {} / {} contiguous 1m bars; repair continues on the next paper tick",
                     remaining.len(),
@@ -4082,9 +4483,18 @@ impl PaperTradingBot {
 
         let bars_1m = self.fetch_1m_bybit(&sym, delta_limit, false).await;
         if bars_1m.is_empty() && sym == tr_data::BYBIT_SYMBOL {
+            if source_complete_before {
+                self.research_data_quality = "exact".to_string();
+                self.candle_ingestion_progress = Self::delta_failure_status(true).to_string();
+                self.research_repair_status = "live_delta_retry".to_string();
+                self.next_research_retry_ts =
+                    Some(chrono::Utc::now().timestamp().saturating_add(60));
+                return Ok(());
+            }
             let error =
                 anyhow::anyhow!("Bybit candle delta ingestion timed out or returned no valid bars");
-            self.candle_ingestion_progress = format!("Ingestion failed: {error}");
+            self.candle_ingestion_progress = Self::delta_failure_status(false).to_string();
+            self.research_repair_status = "historical_repair_retry".to_string();
             return Err(error);
         }
         if !bars_1m.is_empty() {
@@ -4101,6 +4511,21 @@ impl PaperTradingBot {
             self.persist_all_intervals(&sym, &accumulated, tail);
         }
         Ok(())
+    }
+
+    /// Explicit manual activation boundary for a staged winner. Research
+    /// workers never call this method; all exact replay, liquidation, DD,
+    /// parity, provenance, and persisted-evidence gates remain in force.
+    pub fn manually_promote_staged_winner(
+        &mut self,
+        report: &crate::staged_backtester::StagedBacktestReport,
+        baseline: &BacktestResult,
+    ) -> Result<()> {
+        self.promote_staged_winner(report, baseline)
+    }
+
+    fn manual_promotion_authorized(&self) -> bool {
+        !self.research_worker
     }
 
     /// Ranks eligible results by qualification, then PnL, then lower drawdown, keeping the top 6.
@@ -4178,6 +4603,9 @@ impl PaperTradingBot {
                 .collect();
         }
         self.active_universe_count = universe.len();
+        if universe.is_empty() {
+            bail!("research data contract: active universe is empty");
+        }
 
         let mut results = Vec::new();
         let mut best_by_sym: HashMap<String, (StrategyParams, BacktestResult)> = HashMap::new();
@@ -4210,6 +4638,9 @@ impl PaperTradingBot {
                 }
             }
             if bars_1m.is_empty() {
+                if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
+                    bail!("research data contract: BTCUSDT has no 1m worker input");
+                }
                 continue;
             }
             // BTCUSDT is governed exclusively by the staged JEPA pipeline.
@@ -4235,15 +4666,14 @@ impl PaperTradingBot {
                     // evidence record, or promotion may cross the exact
                     // five-day source boundary.
                     self.research_data_quality = "degraded_incomplete_90pct_plus".to_string();
-                    self.backtest_cycle_status = format!(
-                        "Exploratory research on degraded data ({}/{} bars); promotion blocked",
+                    let error = anyhow::anyhow!(
+                        "research data contract: degraded source ({}/{} bars); staged research deferred",
                         bars_1m.len(),
                         tr_data::REQUIRED_ONE_MINUTE_BARS
                     );
-                    let _ =
-                        self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 2_000 });
+                    self.backtest_cycle_status = format!("Research deferred: {error}");
                     self.top_six_candidates.clear();
-                    continue;
+                    bail!("{error}");
                 }
                 match self.run_staged_optimization_for_symbol(sym, &bars_1m) {
                     Ok(staged_result) => {
@@ -4439,6 +4869,11 @@ impl PaperTradingBot {
 
         ranked.truncate(Self::MAX_WATCHLIST_SYMBOLS);
         self.top_six_candidates = ranked;
+        if self.staged_research.phase == crate::staged_telemetry::StagedResearchPhase::Running {
+            bail!(
+                "research lifecycle invariant: scheduler returned without terminal staged telemetry"
+            );
+        }
         self.pending_full_universe_test = false;
         self.last_session_open = Some(in_session);
         self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
@@ -4470,9 +4905,7 @@ impl PaperTradingBot {
         if let Err(error) = self.import_worker_pending_promotion() {
             self.status_message = format!("Pending staged promotion import failed: {error:#}");
         }
-        if let Err(error) = self.retry_pending_staged_promotion(chrono::Utc::now().timestamp()) {
-            self.status_message = format!("Pending staged promotion retry failed: {error:#}");
-        }
+        // Pending staged winners require an explicit dashboard/API action.
         let now_ts = chrono::Utc::now().timestamp();
         let last_attempted_ts = self
             .optimization_runtime
@@ -4559,21 +4992,10 @@ impl PaperTradingBot {
             self.research_trigger_reason = "skipped: research worker already inflight".into();
             return;
         }
-        // A timed-out synchronous worker cannot be force-killed safely. Keep
-        // the scheduler closed to a second worker until the old thread has
-        // unwound, so research cycles never overlap.
-        if self
-            .optimization_runtime
-            .worker_active
-            .load(Ordering::Acquire)
-        {
-            self.optimization_runtime
-                .inflight
-                .store(false, Ordering::Release);
-            self.research_trigger_reason =
-                "skipped: previous timed-out research worker is still unwinding".into();
-            return;
-        }
+        // A synchronous worker cannot be force-killed safely. On timeout the
+        // watchdog advances the generation and clears worker_active, which
+        // quarantines the old thread. Do not block a fresh manual/scheduled
+        // cycle on that old thread: all late writes are generation-guarded.
         self.last_research_trigger_ts = Some(now_ts);
         self.optimization_runtime
             .timed_out
@@ -4605,12 +5027,17 @@ impl PaperTradingBot {
         }
         let mut research_bot = self.clone();
         research_bot.research_worker = true;
-        if force {
-            research_bot.last_backtest_completed_ts = None;
-            research_bot.pending_full_universe_test = true;
-        }
+        // Admission has already decided this cycle is due. Clear the clone's
+        // completion guard for every admitted worker; otherwise a retry/new-
+        // data trigger can immediately return `Ok(())` inside the worker and
+        // leave staged telemetry stuck in RUNNING.
+        Self::prepare_admitted_research_worker(&mut research_bot, force);
         let runtime = Arc::clone(&self.optimization_runtime);
         let generation = runtime.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        research_bot.research_generation = Some(generation);
+        runtime
+            .worker_active_generation
+            .store(generation, Ordering::Release);
         runtime.worker_active.store(true, Ordering::Release);
         runtime
             .attempted_at_ts
@@ -4625,6 +5052,7 @@ impl PaperTradingBot {
             .join("staged-jepa-running.json");
         self.staged_research
             .begin(staged_placeholder.display().to_string());
+        self.backtest_cycle_status = "Research cycle running".to_string();
         research_bot.staged_research = self.staged_research.clone();
         if let Ok(mut staged) = runtime.staged_research.lock() {
             *staged = self.staged_research.clone();
@@ -4646,11 +5074,9 @@ impl PaperTradingBot {
             {
                 watchdog_runtime.timed_out.store(true, Ordering::Release);
                 watchdog_runtime.inflight.store(false, Ordering::Release);
-                watchdog_runtime
-                    .worker_active
-                    .store(false, Ordering::Release);
-                // Advance ownership before releasing the scheduler. Any late
-                // result from the old thread is now quarantined.
+                // Advance ownership before releasing the scheduler. Keep
+                // worker_active set until the old synchronous thread unwinds;
+                // otherwise a retry can overlap it and race lifecycle state.
                 watchdog_runtime.generation.fetch_add(1, Ordering::AcqRel);
                 watchdog_runtime.retry_after_ts.store(
                     (chrono::Utc::now().timestamp() + 60) as u64,
@@ -4677,38 +5103,41 @@ impl PaperTradingBot {
                 // permanently silence the hourly scheduler.
                 let worker_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::governor::apply_cooling_qos();
-                    let rt = match tokio::runtime::Builder::new_current_thread()
+                    let cycle_succeeded = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
                     {
-                        Ok(rt) => rt,
+                        Ok(rt) => match rt.block_on(async {
+                            tokio::time::timeout(
+                                Duration::from_secs(RESEARCH_WORKER_TIMEOUT_SECS),
+                                research_bot.run_backtest_scheduler(force),
+                            )
+                            .await
+                        }) {
+                            Ok(Ok(())) => true,
+                            Ok(Err(e)) => {
+                                tracing::warn!("BTC background research cycle failed: {e:#}");
+                                research_bot.record_research_failure(format!("{e:#}"));
+                                false
+                            }
+                            Err(_) => {
+                                let error = format!(
+                                    "research worker timed out after {RESEARCH_WORKER_TIMEOUT_SECS} seconds"
+                                );
+                                tracing::warn!("{error}");
+                                research_bot.record_research_failure(error);
+                                false
+                            }
+                        },
                         Err(e) => {
-                            tracing::error!("Failed to start BTC research runtime: {e:#}");
-                            return;
-                        }
-                    };
-                    let cycle_succeeded = match rt.block_on(async {
-                        tokio::time::timeout(
-                            Duration::from_secs(RESEARCH_WORKER_TIMEOUT_SECS),
-                            research_bot.run_backtest_scheduler(force),
-                        )
-                        .await
-                    }) {
-                        Ok(Ok(())) => true,
-                        Ok(Err(e)) => {
-                            tracing::warn!("BTC background research cycle failed: {e:#}");
-                            research_bot.record_research_failure(format!("{e:#}"));
-                            false
-                        }
-                        Err(_) => {
-                            let error = format!(
-                                "research worker timed out after {RESEARCH_WORKER_TIMEOUT_SECS} seconds"
-                            );
-                            tracing::warn!("{error}");
+                            let error = format!("research worker runtime initialization failed: {e:#}");
+                            tracing::error!("{error}");
                             research_bot.record_research_failure(error);
                             false
                         }
                     };
+                    let cycle_succeeded = research_bot
+                        .reconcile_worker_terminal_publication(cycle_succeeded);
                     // A timed-out/replaced worker is quarantined. It must not
                     // overwrite telemetry or retry state belonging to the
                     // fresh cycle that owns the runtime now.
@@ -4743,6 +5172,10 @@ impl PaperTradingBot {
                     // the failed worker and bypassing remediation.
                     let error = "research worker panicked".to_string();
                     research_bot.record_research_failure(error.clone());
+                    runtime.retry_after_ts.store(
+                        (chrono::Utc::now().timestamp() + 60) as u64,
+                        Ordering::Release,
+                    );
                     tracing::error!("{error}");
                 }
                 // Panic/timeout paths can bypass the normal result block. Copy
@@ -4796,7 +5229,18 @@ impl PaperTradingBot {
                 if worker_is_current && !runtime.timed_out.load(Ordering::Acquire) {
                     runtime.inflight.store(false, Ordering::Release);
                 }
-                runtime.worker_active.store(false, Ordering::Release);
+                if runtime
+                    .worker_active_generation
+                    .compare_exchange(
+                        generation,
+                        0,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    runtime.worker_active.store(false, Ordering::Release);
+                }
             });
         if let Err(error) = spawn {
             self.optimization_runtime
@@ -4805,6 +5249,9 @@ impl PaperTradingBot {
             self.optimization_runtime
                 .worker_active
                 .store(false, Ordering::Release);
+            self.optimization_runtime
+                .worker_active_generation
+                .store(0, Ordering::Release);
             self.backtest_cycle_status = format!("Could not spawn research worker: {error}");
             self.staged_research
                 .fail(self.backtest_cycle_status.clone());
@@ -4828,6 +5275,10 @@ impl PaperTradingBot {
         // worker, stale generator, corrupt data set, or broken JEPA state is
         // a recovery event, never a reason to trade on old evidence.
         let now_ts = chrono::Utc::now().timestamp();
+        // Reconcile an orphaned research lifecycle before exposing it to the
+        // dashboard. A worker that has exited cannot leave staged telemetry in
+        // RUNNING with no in-flight owner and no candidate result.
+        self.reconcile_orphaned_research_state();
         let audit_status = self
             .optimization_runtime
             .status
@@ -4905,10 +5356,16 @@ impl PaperTradingBot {
                 && let Err(error) = self.remediate_research_failure(status.as_str())
             {
                 self.last_research_error = Some(format!("recovery failed: {error:#}"));
-                self.status_message =
-                    "PAPER PAUSED: automatic research recovery failed".to_string();
-                self.running = false;
-                tracing::error!(%error, "automatic research remediation failed; paper bot paused");
+                if Self::research_failure_is_safety_critical(&error.to_string()) {
+                    self.status_message =
+                        "PAPER PAUSED: automatic research recovery hit a safety fault".to_string();
+                    self.running = false;
+                    tracing::error!(%error, "research recovery encountered a safety fault; paper bot paused");
+                } else {
+                    self.status_message =
+                        format!("PAPER RUNNING: research recovery failed; retrying — {error:#}");
+                    tracing::warn!(%error, "transient research recovery failed; paper execution remains running");
+                }
                 let _ = self.persist_state();
             }
         }
@@ -4945,7 +5402,7 @@ impl PaperTradingBot {
         // pass.  In particular, never launch a frozen-window replay while a
         // required five-day backfill is still in flight or has timed out.
         let ingestion_ready = match self.run_candle_ingestion_scheduler().await {
-            Ok(()) => true,
+            Ok(()) => Self::ingestion_allows_research(&self.candle_ingestion_progress),
             Err(error) => {
                 let error_text = error.to_string();
                 self.backtest_cycle_status =
@@ -4962,6 +5419,22 @@ impl PaperTradingBot {
                 self.last_research_error = None;
                 self.next_research_retry_ts =
                     Some(chrono::Utc::now().timestamp().saturating_add(60));
+                // This is a data-readiness wait, not a failed staged run. Do
+                // not leave the previous cycle displayed as FAILED/RUNNING
+                // with empty finalists while the one-minute repair proceeds.
+                if self.staged_research.phase
+                    != crate::staged_telemetry::StagedResearchPhase::Completed
+                {
+                    self.staged_research.phase = crate::staged_telemetry::StagedResearchPhase::Idle;
+                    self.staged_research.current_stage = None;
+                    self.staged_research.current_stage_name = "waiting_for_data".to_string();
+                    self.staged_research.error = None;
+                    self.staged_research.promotion_status =
+                        crate::staged_telemetry::StagedPromotionStatus::NotAttempted;
+                    self.staged_research.promotion_detail =
+                        "Research deferred until the exact candle snapshot is repaired".to_string();
+                    self.staged_research.updated_at_ts = Some(chrono::Utc::now().timestamp());
+                }
                 tracing::warn!(%error, "research deferred until candle ingestion completes");
                 false
             }
@@ -5028,26 +5501,26 @@ impl PaperTradingBot {
         let mut executed_event = None;
 
         for sym in symbols_to_check {
-            let live_bbo = self.paper_bbo(&sym).await;
-            // Long positions are marked and market-exited on the bid.  Keep
-            // the live path directional like the replay; a midpoint here can
-            // make stop/target decisions and reported equity optimistic.
-            let Some(bbo) = live_bbo else {
+            let Some(current_price) = self.paper_current_price(&sym).await else {
                 if sym == active_norm {
+                    self.record_execution_block(
+                        &sym,
+                        "unknown",
+                        "paper_tick",
+                        "TICKER",
+                        "CURRENT_PRICE_UNAVAILABLE_OR_STALE",
+                    );
                     self.status_message =
-                        "PAPER PAUSED: fresh Bybit BBO unavailable; retrying in 60 seconds"
+                        "PAPER PAUSED: current Bybit price unavailable; retrying in 60 seconds"
                             .to_string();
                     self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
                     tracing::warn!(symbol = %sym, retry_after = now_ts + PAPER_DATA_RETRY_SECS, "paper trading paused until a fresh Bybit BBO is available");
                 }
                 continue;
             };
-            let Some(current_price) = Self::paper_mark_price(Some(bbo)) else {
-                continue;
-            };
-            if current_price <= 0.0 || current_price.is_nan() {
-                continue;
-            }
+            // BBO is intentionally not part of paper execution. Live-order
+            // paths below may still consult it when explicitly enabled.
+            let live_bbo: Option<(f64, f64)> = None;
             if sym == active_norm {
                 self.latest_mark_price = Some(current_price);
             }
@@ -5128,9 +5601,41 @@ impl PaperTradingBot {
             let required_1m_bars = crate::canonical::SOURCE_ONE_MINUTE_BARS_WITH_COMPLETION_MARGIN;
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
-            let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars, false).await;
+            // Paper execution only needs the live tail.  The frozen research
+            // window is maintained by the ingestion scheduler above; asking
+            // Bybit for the entire research window here coupled paper ticks
+            // to historical repair and could leave live candles stale.
+            let bars_1m = self
+                .fetch_1m_bybit_from_cache(&sym, 10, false, PAPER_CACHE_FILENAME)
+                .await;
+            self.paper_market_data_status = if !bars_1m.is_empty() {
+                "live_paper_cache".to_string()
+            } else {
+                "live_delta_retry".to_string()
+            };
+            // A live delta failure is not a candle-history failure.  The
+            // ingestion scheduler may already have a complete persisted
+            // window; load that authoritative cache before deciding whether
+            // paper execution must stop.  This keeps a transient Bybit REST
+            // outage from being rendered as a recovery failure.
+            if bars_1m.is_empty()
+                && sym == active_norm
+                && let Ok(cache) = tr_data::BarCache::open(
+                    runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME),
+                )
+                && let Ok(cached) = cache.load(&sym, Timeframe::M1, 100_000)
+                && !cached.is_empty()
+            {
+                self.merge_candles(&sym, cached);
+            }
             if bars_1m.is_empty() && sym == active_norm {
-                self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
+                self.record_execution_block(
+                    &sym,
+                    "unknown",
+                    "signal_evaluation",
+                    "DATA",
+                    "CANDLE_DATA_UNAVAILABLE_OR_STALE",
+                );
                 // The ingestion scheduler may already be making bounded,
                 // persisted progress toward the frozen research source. Do
                 // not overwrite that truthful progress with the legacy
@@ -5144,7 +5649,18 @@ impl PaperTradingBot {
                         .candle_ingestion_progress
                         .to_ascii_lowercase()
                         .contains("repair");
-                self.status_message = if repairing {
+                let cache_is_usable = self.candle_history.get(&sym).is_some_and(|history| {
+                    let suffix = Self::validated_contiguous_suffix(history);
+                    suffix.len() >= tr_data::REQUIRED_ONE_MINUTE_BARS
+                        || Self::near_complete_research_source(suffix)
+                });
+                if !cache_is_usable {
+                    self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
+                }
+                self.status_message = if cache_is_usable {
+                    "PAPER RUNNING · exact cached window usable; live delta retrying in background"
+                        .to_string()
+                } else if repairing {
                     format!(
                         "PAPER PAUSED: {}; retrying in 60 seconds",
                         self.candle_ingestion_progress
@@ -5152,8 +5668,16 @@ impl PaperTradingBot {
                 } else {
                     "PAPER PAUSED: candle recovery failed; retrying in 60 seconds".to_string()
                 };
-                tracing::warn!(symbol = %sym, retry_after = now_ts + PAPER_DATA_RETRY_SECS, "paper trading paused after candle recovery failure");
-                continue;
+                if cache_is_usable {
+                    self.paper_market_data_status = "exact_paper_cache_delta_retry".to_string();
+                } else {
+                    self.paper_market_data_status = "paper_cache_unavailable".to_string();
+                }
+                if !cache_is_usable {
+                    tracing::warn!(symbol = %sym, retry_after = now_ts + PAPER_DATA_RETRY_SECS, "paper trading paused after candle recovery failure");
+                    continue;
+                }
+                tracing::warn!(symbol = %sym, "live candle delta unavailable; continuing from validated cached window");
             }
             let origin = self.campaign_replay_origin_ts;
             let history_limit = origin.map_or(10_000, |ts| {
@@ -5163,7 +5687,7 @@ impl PaperTradingBot {
                 history.len() < required_1m_bars
                     || origin.is_some_and(|ts| history.first().is_none_or(|bar| bar.ts > ts))
             }) && let Ok(cache) =
-                tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                tr_data::BarCache::open(runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME))
                 && let Ok(persisted) = cache.load(&sym, Timeframe::M1, history_limit)
                 && !persisted.is_empty()
             {
@@ -5178,8 +5702,16 @@ impl PaperTradingBot {
                 .last()
                 .is_none_or(|bar| now.saturating_sub(bar.ts) > 180)
             {
+                self.record_execution_block(
+                    &sym,
+                    "unknown",
+                    "signal_evaluation",
+                    "DATA",
+                    "CANDLE_DATA_STALE_OR_UNAVAILABLE",
+                );
                 self.status_message =
                     "PAPER PAUSED: candle data is stale or unavailable".to_string();
+                self.paper_market_data_status = "paper_cache_stale".to_string();
                 // The recovery helper already rate-limits REST attempts, but
                 // without the bot-level pause this branch is reached on every
                 // runner tick and repeatedly scans the cache/logs the same
@@ -5203,9 +5735,12 @@ impl PaperTradingBot {
             let has_gap = quality_tail
                 .windows(2)
                 .any(|pair| pair[1].ts - pair[0].ts != 60);
+            let mut repaired_storage: Vec<Bar> = Vec::new();
             if has_gap {
                 tracing::warn!(symbol = %sym, "candle gap detected; forcing REST repair before signal evaluation");
-                let repaired = self.fetch_1m_bybit(&sym, 2_000, true).await;
+                let repaired = self
+                    .fetch_1m_bybit_from_cache(&sym, 2_000, true, PAPER_CACHE_FILENAME)
+                    .await;
                 let repaired = self.merge_candles(&sym, repaired);
                 let repaired_tail: Vec<&Bar> = repaired
                     .iter()
@@ -5215,15 +5750,27 @@ impl PaperTradingBot {
                     .windows(2)
                     .any(|pair| pair[1].ts - pair[0].ts != 60)
                 {
+                    let suffix = Self::validated_contiguous_suffix(&repaired);
+                    if suffix.len() < 300 {
+                        self.status_message =
+                            "PAPER PAUSED: candle series has an unrepaired gap".to_string();
+                        self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
+                        tracing::error!(symbol = %sym, "paper decision blocked because candle gap repair failed");
+                        continue;
+                    }
+                    repaired_storage = suffix.to_vec();
+                    self.research_data_quality = "degraded_single_missing_candle".to_string();
                     self.status_message =
-                        "PAPER PAUSED: candle series has an unrepaired gap".to_string();
-                    self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
-                    tracing::error!(symbol = %sym, "paper decision blocked because candle gap repair failed");
-                    continue;
+                        "PAPER RUNNING · DEGRADED DATA: using contiguous candle suffix while repair runs".to_string();
                 }
             }
+            let execution_bars = if repaired_storage.is_empty() {
+                &accumulated
+            } else {
+                &repaired_storage
+            };
             self.persist_all_intervals(&sym, &accumulated, Some(32));
-            let bars = aggregate_bars(&accumulated, strat_interval);
+            let bars = aggregate_bars(execution_bars, strat_interval);
             if bars.is_empty() {
                 continue;
             }
@@ -5342,6 +5889,15 @@ impl PaperTradingBot {
                             || direction_mode.allows_short_entry(signal)
                     });
             let is_short_mode = matches!(direction_mode, PaperDirectionMode::Short);
+            if entry_signal.is_none() {
+                self.record_execution_block(
+                    &sym,
+                    "unknown",
+                    "entry_signal",
+                    "SIGNAL",
+                    "NO_ACTIONABLE_SIGNAL",
+                );
+            }
 
             // Alternative JEPA strategies are executed exclusively from the
             // canonical replay transition stream. Do not let the legacy risk
@@ -5571,6 +6127,14 @@ impl PaperTradingBot {
                         .await
                     {
                         self.status_message = format!("LIVE EXIT BLOCKED: {error}");
+                        let reason = self.status_message.clone();
+                        self.record_execution_block(
+                            &sym,
+                            if position_is_short { "SHORT" } else { "LONG" },
+                            "EXIT",
+                            "live_route",
+                            &reason,
+                        );
                         tracing::error!(%error, symbol = %sym, "paper exit was not finalized because the live mirror failed");
                         self.positions.insert(sym.clone(), pos);
                         continue;
@@ -5840,6 +6404,14 @@ impl PaperTradingBot {
                             self.status_message =
                                 "ENTRY BLOCKED: live Bybit balance is stale or unavailable"
                                     .to_string();
+                            let reason = self.status_message.clone();
+                            self.record_execution_block(
+                                &sym,
+                                if is_short_mode { "SHORT" } else { "LONG" },
+                                "ENTRY",
+                                "balance",
+                                &reason,
+                            );
                             continue;
                         }
                     }
@@ -5853,6 +6425,41 @@ impl PaperTradingBot {
                         );
                         continue;
                     }
+                    let (spread_bps, mark_divergence_bps) = live_bbo
+                        .map(|(bid, ask)| {
+                            let mid = (bid + ask) / 2.0;
+                            (
+                                ((ask - bid) / mid.max(f64::MIN_POSITIVE) * 10_000.0).max(0.0),
+                                ((current_price - mid) / mid.max(f64::MIN_POSITIVE) * 10_000.0)
+                                    .abs(),
+                            )
+                        })
+                        .unwrap_or((0.0, 0.0));
+                    let governor = crate::risk_governor::authorize_entry(
+                        crate::risk_governor::GovernorInput {
+                            uncertainty: self.jepa_state.mean_error.clamp(0.0, 1.0),
+                            spread_bps,
+                            mark_divergence_bps,
+                            data_delay_secs: 0,
+                            missing_candles: 0,
+                            stale_secs: 0,
+                        },
+                    );
+                    if !governor.allowed {
+                        self.status_message = format!(
+                            "ENTRY ABSTAINED: independent safety governor — {}",
+                            governor.reason
+                        );
+                        let reason = self.status_message.clone();
+                        self.record_execution_block(
+                            &sym,
+                            if is_short_mode { "SHORT" } else { "LONG" },
+                            "ENTRY",
+                            "safety_governor",
+                            &reason,
+                        );
+                        continue;
+                    }
                     // Direction comes only from the active long signal.
                     // TECHNICAL telemetry remains persisted for research and exits,
                     // but cannot create an independent trading decision.
@@ -5860,6 +6467,14 @@ impl PaperTradingBot {
                         let Some((bid, ask)) = live_bbo else {
                             self.status_message =
                                 "ENTRY BLOCKED: Bybit BBO unavailable".to_string();
+                            let reason = self.status_message.clone();
+                            self.record_execution_block(
+                                &sym,
+                                if is_short_mode { "SHORT" } else { "LONG" },
+                                "ENTRY",
+                                "market_data",
+                                &reason,
+                            );
                             tracing::warn!(symbol = %sym, "paper entry skipped because Bybit WebSocket and REST BBO are unavailable");
                             continue;
                         };
@@ -5896,7 +6511,10 @@ impl PaperTradingBot {
                         );
                     // Bybit BTCUSDT quantity step is 0.001.
                     let mut qty = if unit_cost > 0.0 {
-                        (available_cash / unit_cost / tr_data::EXECUTION_QTY_STEP).floor()
+                        (available_cash * governor.sizing_multiplier
+                            / unit_cost
+                            / tr_data::EXECUTION_QTY_STEP)
+                            .floor()
                             * tr_data::EXECUTION_QTY_STEP
                     } else {
                         0.0
@@ -5952,6 +6570,14 @@ impl PaperTradingBot {
                                 .await
                             {
                                 self.status_message = format!("LIVE ENTRY BLOCKED: {error}");
+                                let reason = self.status_message.clone();
+                                self.record_execution_block(
+                                    &sym,
+                                    if is_short_mode { "SHORT" } else { "LONG" },
+                                    "ENTRY",
+                                    "live_route",
+                                    &reason,
+                                );
                                 tracing::error!(%error, symbol = %sym, "paper entry was not finalized because the live mirror failed");
                                 continue;
                             }
@@ -6238,6 +6864,44 @@ mod tests {
     }
 
     #[test]
+    fn bounded_delta_range_caps_bybit_requests_at_one_thousand_minutes() {
+        let now = 1_800_000_000;
+        assert_eq!(bounded_1m_delta_range(now - 60, now), None);
+        assert_eq!(
+            bounded_1m_delta_range(now - 120, now),
+            Some((now - 60, now - 60, 1))
+        );
+        assert!(bounded_1m_delta_range(now - 1_002 * 60, now).is_none());
+        let (_, _, count) = bounded_1m_delta_range(now - 999 * 60, now).unwrap();
+        assert!(count <= BYBIT_KLINE_MAX_PAGE);
+    }
+
+    #[test]
+    fn near_complete_one_missing_candle_still_selects_bounded_repair() {
+        let bars = (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
+            .take(tr_data::REQUIRED_ONE_MINUTE_BARS - 1)
+            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+
+        assert!(tr_data::has_near_complete_contiguous_source(&bars));
+        assert!(!PaperTradingBot::complete_research_source(&bars));
+        assert!(PaperTradingBot::next_candle_repair_range(&bars).is_some());
+    }
+
+    #[test]
+    fn one_internal_missing_candle_allows_degraded_paper_suffix_only() {
+        let mut bars = (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
+            .map(|index| Bar::new((index * 60) as i64, 1.0, 1.0, 1.0, 1.0, 1.0))
+            .collect::<Vec<_>>();
+        bars.remove(1_000);
+        assert!(tr_data::has_near_complete_single_gap_source(&bars));
+        assert!(!PaperTradingBot::complete_research_source(&bars));
+        let suffix = PaperTradingBot::validated_contiguous_suffix(&bars);
+        assert_eq!(suffix.first().unwrap().ts, bars[1_000].ts);
+        assert!(suffix.len() > 300);
+    }
+
+    #[test]
     fn historical_repair_is_bounded_to_one_thousand_candles() {
         let bars = [2_000_000, 2_000_000 + 2_000 * 60]
             .into_iter()
@@ -6264,6 +6928,42 @@ mod tests {
             .collect::<Vec<_>>();
         bars[3_001].ts += 60;
         assert!(!PaperTradingBot::complete_research_source(&bars));
+    }
+
+    #[test]
+    fn failed_delta_keeps_exact_cached_window_usable() {
+        assert_eq!(
+            PaperTradingBot::delta_failure_status(true),
+            "Live delta unavailable; exact cached window usable; retrying in background"
+        );
+    }
+
+    #[test]
+    fn failed_delta_on_incomplete_cache_remains_historical_repair_failure() {
+        assert_eq!(
+            PaperTradingBot::delta_failure_status(false),
+            "Historical candle repair unavailable; retrying"
+        );
+    }
+
+    #[test]
+    fn failed_live_delta_defers_research_without_blocking_paper_cache_use() {
+        assert!(!PaperTradingBot::ingestion_allows_research(
+            "Live delta unavailable; exact cached window usable; retrying in background"
+        ));
+        assert!(PaperTradingBot::ingestion_allows_research(
+            "Up-to-date (1/1)"
+        ));
+        assert!(PaperTradingBot::ingestion_allows_research(
+            "Backfill complete (71960/71960)"
+        ));
+    }
+
+    #[test]
+    fn paper_and_research_cache_files_are_disjoint() {
+        assert_ne!(PAPER_CACHE_FILENAME, RESEARCH_CACHE_FILENAME);
+        assert_eq!(PAPER_CACHE_FILENAME, "paper_bars.sqlite3");
+        assert_eq!(RESEARCH_CACHE_FILENAME, "bars.sqlite3");
     }
 
     #[test]
@@ -6351,7 +7051,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_terminal_failure_is_remediated_fail_closed() {
+    fn scheduler_terminal_failure_is_remediated_without_stopping_paper() {
         let root = std::env::temp_dir().join(format!(
             "paper_remediation_terminal_failure_{}",
             std::process::id()
@@ -6364,13 +7064,16 @@ mod tests {
             )
             .expect("terminal scheduler failure must be handled")
         );
-        assert!(!bot.running, "retry exhaustion must pause paper trading");
+        assert!(
+            bot.running,
+            "research retry exhaustion must not stop paper trading"
+        );
         assert_eq!(
             bot.last_remediation_report
                 .as_ref()
                 .and_then(|report| report.results.first())
                 .map(|result| result.action),
-            Some(RemediationAction::PauseFailClosed)
+            Some(RemediationAction::RetainTelemetryAndMutateCandidate)
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6429,11 +7132,61 @@ mod tests {
             .collect();
         assert!(!PaperTradingBot::valid_1m_window(&stale, required, 180));
 
-        let fresh_start = now - (required as i64 - 1) * 60;
+        let fresh_start = now - required as i64 * 60;
         let fresh: Vec<_> = (0..required)
             .map(|i| Bar::new(fresh_start + i as i64 * 60, 100.0, 101.0, 99.0, 100.0, 1.0))
             .collect();
         assert!(PaperTradingBot::valid_1m_window(&fresh, required, 180));
+    }
+
+    #[test]
+    fn forming_current_minute_is_rejected_without_lookahead() {
+        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let required = 4;
+        let forming: Vec<_> = (0..required)
+            .map(|i| {
+                Bar::new(
+                    now - (required as i64 - 1 - i as i64) * 60,
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.0,
+                    1.0,
+                )
+            })
+            .collect();
+        assert!(!PaperTradingBot::valid_1m_window(&forming, required, 180));
+    }
+
+    #[test]
+    fn exact_cache_fallback_keeps_paper_data_available_when_delta_is_larger() {
+        let now = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let exact_required = tr_data::REQUIRED_ONE_MINUTE_BARS;
+        let cached: Vec<_> = (0..exact_required)
+            .map(|i| {
+                Bar::new(
+                    now - 60 - (exact_required as i64 - 1 - i as i64) * 60,
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let requested = tr_data::REQUIRED_ONE_MINUTE_BARS + 70;
+        let fallback = PaperTradingBot::validated_execution_fallback(
+            &cached,
+            requested.min(exact_required),
+            180,
+        )
+        .expect("validated exact cache must remain usable for paper execution");
+        assert_eq!(fallback.len(), exact_required);
+        assert!(PaperTradingBot::valid_1m_window(
+            &fallback,
+            exact_required,
+            180
+        ));
     }
 
     #[test]
@@ -6574,6 +7327,7 @@ mod tests {
         bot.start_backtest_scheduler(false);
         assert_eq!(bot.research_cycle, 1);
         assert!(bot.research_trigger_reason.contains("new completed candle"));
+        assert_eq!(bot.backtest_cycle_status, "Research cycle running");
         while bot.optimization_runtime.inflight.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -6600,6 +7354,94 @@ mod tests {
         bot.optimization_runtime
             .inflight
             .store(false, Ordering::Release);
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn timed_out_worker_does_not_block_a_fresh_cycle() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_data_trigger_quarantined_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.pending_full_universe_test = false;
+        bot.optimization_runtime
+            .pending_completed_data_ts
+            .store(1_800_000_000, Ordering::Release);
+        // This is the state left while an old synchronous worker is unwinding.
+        // A quarantined worker must not prevent a new ownership generation.
+        bot.optimization_runtime
+            .worker_active
+            .store(true, Ordering::Release);
+        bot.start_backtest_scheduler(false);
+        assert_eq!(bot.research_cycle, 1);
+        assert!(bot.research_trigger_reason.contains("new completed candle"));
+        for _ in 0..100 {
+            if !bot.optimization_runtime.inflight.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn late_worker_cannot_clear_a_newer_worker_liveness_flag() {
+        let runtime = OptimizationRuntime::default();
+        runtime.worker_active.store(true, Ordering::Release);
+        runtime.worker_active_generation.store(9, Ordering::Release);
+        assert!(
+            runtime
+                .worker_active_generation
+                .compare_exchange(8, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        );
+        assert!(runtime.worker_active.load(Ordering::Acquire));
+        assert!(
+            runtime
+                .worker_active_generation
+                .compare_exchange(9, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
+        runtime.worker_active.store(false, Ordering::Release);
+        assert!(!runtime.worker_active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn orphaned_shared_running_state_is_terminalized_with_exact_failure() {
+        let root =
+            std::env::temp_dir().join(format!("orphaned_research_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.staged_research.begin("running.json");
+        let mut shared = bot.staged_research.clone();
+        shared.error = Some("research worker timed out after 180 seconds".into());
+        bot.optimization_runtime
+            .staged_research
+            .lock()
+            .unwrap()
+            .clone_from(&shared);
+        bot.optimization_runtime
+            .inflight
+            .store(false, Ordering::Release);
+        bot.reconcile_orphaned_research_state();
+        assert_eq!(
+            bot.staged_research.phase,
+            crate::staged_telemetry::StagedResearchPhase::Failed
+        );
+        assert_eq!(
+            bot.staged_research.error.as_deref(),
+            Some("research worker timed out after 180 seconds")
+        );
+        assert!(!bot.research_inflight());
+        assert_eq!(
+            bot.optimization_runtime
+                .staged_research
+                .lock()
+                .unwrap()
+                .phase,
+            crate::staged_telemetry::StagedResearchPhase::Failed
+        );
         remove_test_root(root);
     }
 
@@ -6633,6 +7475,195 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terminated_worker_failure_clears_live_candidates_and_promotion_state() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_worker_failure_cleanup_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.top_six_candidates.push(BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 1.0,
+            win_rate: 1.0,
+            profit_factor: 1.0,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 0.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+            opportunity_count: 1,
+        });
+        bot.staged_research.begin("stale-report.json");
+        bot.staged_research.research_leader_id = Some("leader".into());
+        bot.staged_research.promotion_candidate_id = Some("winner".into());
+        bot.staged_research.promotion_evidence_complete = true;
+        bot.record_research_failure("research worker terminated unexpectedly");
+        assert!(bot.top_six_candidates.is_empty());
+        assert!(bot.staged_research.research_leader_id.is_none());
+        assert!(bot.staged_research.promotion_candidate_id.is_none());
+        assert!(!bot.staged_research.promotion_evidence_complete);
+        assert_eq!(
+            bot.staged_research.phase,
+            crate::staged_telemetry::StagedResearchPhase::Failed
+        );
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn worker_without_terminal_publication_is_failed_and_retried() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_worker_missing_terminal_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.top_six_candidates.push(BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 35,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 1.0,
+            win_rate: 1.0,
+            profit_factor: 1.0,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 0.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+            opportunity_count: 1,
+        });
+        bot.staged_research.begin("running.json");
+        assert!(!bot.reconcile_worker_terminal_publication(true));
+        assert_eq!(
+            bot.staged_research.phase,
+            crate::staged_telemetry::StagedResearchPhase::Failed
+        );
+        assert!(
+            bot.staged_research
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("without terminal"))
+        );
+        assert!(bot.top_six_candidates.is_empty());
+        assert!(bot.next_research_retry_ts.is_some());
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn transient_research_worker_failure_does_not_classify_as_safety_stop() {
+        assert!(!PaperTradingBot::research_failure_is_safety_critical(
+            "research worker terminated unexpectedly"
+        ));
+        assert!(!PaperTradingBot::research_failure_is_safety_critical(
+            "research worker timed out after 180 seconds"
+        ));
+        assert!(PaperTradingBot::research_failure_is_safety_critical(
+            "parity failure: paper ledger diverged"
+        ));
+        assert!(PaperTradingBot::research_failure_is_safety_critical(
+            "liquidation observed during replay"
+        ));
+    }
+
+    #[test]
+    fn research_failure_remediation_keeps_paper_running() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_transient_research_running_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.running = true;
+        bot.research_retry_count = 3;
+        bot.optimization_runtime
+            .status
+            .lock()
+            .unwrap()
+            .clone_from(&"Research failed: research worker terminated unexpectedly".to_string());
+        bot.optimization_runtime.retry_after_ts.store(
+            (chrono::Utc::now().timestamp() + 60) as u64,
+            Ordering::Release,
+        );
+        let status = bot.optimization_runtime.status.lock().unwrap().clone();
+        let action = bot.remediate_research_failure(&status);
+        assert!(action.is_ok());
+        assert!(
+            bot.running,
+            "research failure must not stop paper execution"
+        );
+        assert!(bot.pending_full_universe_test);
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn admitted_retry_cannot_return_early_from_recent_completion_guard() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_admitted_worker_guard_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut worker = PaperTradingBot::new(root.clone());
+        worker.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
+        worker.pending_full_universe_test = false;
+        PaperTradingBot::prepare_admitted_research_worker(&mut worker, false);
+        assert!(worker.last_backtest_completed_ts.is_none());
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn research_worker_is_not_authorized_for_manual_promotion() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_manual_promotion_guard_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut worker = PaperTradingBot::new(root.clone());
+        worker.research_worker = true;
+        assert!(!worker.manual_promotion_authorized());
+        worker.research_worker = false;
+        assert!(worker.manual_promotion_authorized());
+        remove_test_root(root);
+    }
+
+    #[test]
+    fn restart_restores_active_promotion_baseline_and_schedules_retry() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_restart_promotion_baseline_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.active_alternative_params = Some(AlternativeGridParams::default());
+        bot.staged_evidence_hash = Some("evidence-digest".into());
+        bot.backtest_cycle_status = "Research cycle failed: old failure".into();
+        bot.last_research_error = Some("old failure".into());
+        bot.staged_research.fail("old failure");
+        bot.restore_active_promotion_baseline();
+        assert_eq!(
+            bot.staged_research.promotion_status,
+            crate::staged_telemetry::StagedPromotionStatus::Promoted
+        );
+        assert_eq!(
+            bot.staged_research.phase,
+            crate::staged_telemetry::StagedResearchPhase::Completed
+        );
+        assert!(bot.next_research_retry_ts.is_some());
+        assert!(bot.last_research_error.is_none());
+        assert!(
+            !bot.backtest_cycle_status
+                .to_ascii_lowercase()
+                .contains("failed")
+        );
+        assert!(
+            !bot.optimization_runtime
+                .status
+                .lock()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("failed")
+        );
+        remove_test_root(root);
     }
 
     #[test]
@@ -6842,6 +7873,29 @@ mod tests {
             PaperTradingBot::paper_mark_price(Some((100.0, 101.0))),
             Some(100.0)
         );
+    }
+
+    #[test]
+    fn execution_audit_is_bounded_and_does_not_create_fills() {
+        let root = std::env::temp_dir().join(format!("execution_audit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        for index in 0..(MAX_RECENT_EXECUTION_AUDIT_EVENTS + 25) {
+            bot.record_execution_block(
+                "BTCUSDT",
+                "unknown",
+                "paper_tick",
+                "BBO",
+                &format!("BBO_UNAVAILABLE_{index}"),
+            );
+        }
+        assert_eq!(
+            bot.execution_audit_events.len(),
+            MAX_RECENT_EXECUTION_AUDIT_EVENTS
+        );
+        assert!(bot.positions.is_empty());
+        assert!(bot.trade_history.is_empty());
+        remove_test_root(root);
     }
 
     #[test]
@@ -7747,6 +8801,50 @@ mod tests {
         bot.persist_state().unwrap();
         let restored = load_persisted_state(&root).unwrap().unwrap();
         assert_eq!(restored.last_position_closed_ts, Some(42));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn promoted_staged_telemetry_survives_state_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "promotion_telemetry_restart_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.staged_research.promotion_candidate_id = Some("candidate-42".into());
+        bot.staged_research.promotion_status =
+            crate::staged_telemetry::StagedPromotionStatus::Promoted;
+        bot.staged_research.promotion_detail =
+            "Qualified full-window winner promoted to PAPER".into();
+        bot.staged_research.full_window =
+            Some(crate::staged_telemetry::StagedFullWindowTelemetry {
+                total_return_pct: 12.5,
+                profit_factor: 2.0,
+                max_drawdown_pct: 3.2,
+                campaign_count: 2,
+                fill_count: 3,
+                weak_evidence: true,
+                trade_count: 3,
+            });
+        bot.persist_state().unwrap();
+        let restored = load_persisted_state(&root).unwrap().unwrap();
+        assert_eq!(
+            restored.staged_research.promotion_candidate_id.as_deref(),
+            Some("candidate-42")
+        );
+        assert_eq!(
+            restored.staged_research.promotion_status,
+            crate::staged_telemetry::StagedPromotionStatus::Promoted
+        );
+        assert_eq!(
+            restored
+                .staged_research
+                .full_window
+                .unwrap()
+                .total_return_pct,
+            12.5
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
